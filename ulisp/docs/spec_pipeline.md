@@ -65,11 +65,12 @@ graph TD
         P130["Pass 130: generate-lir (L_lifted / L-Residual-ANF -> L_lir_managed)<br/>(lir/130_lir.scm & Pass 123-129)"]
         P131["Pass 131: lower-managed-dialect (L_lir_managed -> L_lir_core)<br/>(lir/131_lower_managed_dialect.scm)"]
         P132M["Pass 132: lir-to-mir-ssa (L_lir_core -> L_mir_ssa)<br/>(lir/132_lir_braun_ssa.scm)"]
+        P132OPT["Pass 132a/a2/a4/a3: MIR SSA 最適化群<br/>(SCCP, GVN, Loop/LICM, ADCE / L_mir_ssa)"]
         P132B["Pass 132b: lower-mir-ssa-to-mach-lir (L_mir_ssa -> L_lir_mach)<br/>(lir/132_lir_braun_ssa.scm & lir_parallel_move.scm)"]
         subgraph LIRFix ["Unified L_lir_core Fixpoint Loop (run-lir-core-fixpoint-pipeline / -O2+)"]
             P132C["Pass 132 (C99): c99-lir-mem2reg-optimize<br/>(lir/132_lir_braun_ssa.scm)"]
             P128["Pass 128: lir-fuse-branches & Hot/Cold Split<br/>(lir/128_lir_branch_fusion.scm)"]
-            P133["Pass 133: lir-peephole-optimize<br/>(lir/133_lir_peephole.scm)"]
+            P133["Pass 133 (133a..133g): lir-peephole-optimize<br/>(lir/133_lir_peephole.scm)"]
             P132C --> P128 --> P133
         end
         VERIFY_LIR["validate-lir / validate-core-lir / validate-mir-ssa / validate-mach-lir<br/>(lir/lir_verifier.scm)"]
@@ -89,7 +90,7 @@ graph TD
     P060 --> P070 --> P075
     P075 --> P080 --> P090 --> P100 --> P110 --> P120 --> P130
     P075 -.->|二村射影・残余プログラム直接 Lowering| P130
-    P130 -->|L_lir_managed| P131 -->|L_lir_core| P132M -->|L_mir_ssa| P132B -->|L_lir_mach| P128
+    P130 -->|L_lir_managed| P131 -->|L_lir_core| P132M -->|L_mir_ssa| P132OPT -->|L_mir_ssa| P132B -->|L_lir_mach| P128
     CSRC --> CAST
     CASM -->|L_lir_core 合流| P132C
     P133 --> VERIFY_LIR
@@ -236,15 +237,21 @@ graph TD
 #### Pass 131 (Safepoint Helper): GC Safepoint & スタックマップ生成 (`lir/131_lir_safepoint.scm` - Issue #519)
 - **責務**: 関数呼び出し地点における GC Safepoint の自動追跡および正確なスタックマップ（Exact GC Stackmap Bitmap）の生成。
 
-#### Pass 132 / 132b: Braun MIR SSA ＆ Machine LIR 2 層分離・C99 スカラ昇格 (`lir/132_lir_braun_ssa.scm`, `lir/lir_parallel_move.scm` - Issues #523, #827, #966, #969)
+#### Pass 132 / 132a〜132b: Braun MIR SSA・ループ解析・SCCP/GVN/LICM/ADCE ＆ Machine LIR 2 層分離 (`lir/132_lir_braun_ssa.scm`, `lir/lir_parallel_move.scm` - Issues #523, #827, #966, #969, #973, #976, #983)
 - **責務**:
   - **Pass 132 (`pass-132-mir-ssa` / `lir-to-mir-ssa`: `L_lir_core -> L_mir_ssa`)**: Braun et al. (2013) に基づくオンザフライ SSA 構築・仮想レジスタ ＆ 基本ブロック引数生成（検証: `verify-mir-ssa`）。
+  - **`L_mir_ssa` 解析・最適化パス群 (`opt-level 2`, Issues #973, #976)**:
+    - **`'loop-info` 解析プロパティ (`pm-compute-loop-info` / `braun-detect-natural-loops`)**: `cfg-dominators` を前提に自然ループ・最内優先ネスト深度を検出。
+    - **`pass-132a-mir-sccp` (`mir-ssa-sccp-optimize`)**: Sparse Conditional Constant Propagation による定数畳み込みと到達不能枝刈り。
+    - **`pass-132a2-mir-gvn` (`mir-ssa-gvn-optimize`)**: 支配木スコープ値番号付け（可換演算・メモリエポック追跡による冗長ロード除去）。
+    - **`pass-132a4-mir-licm` (`mir-ssa-licm-optimize`)**: 自然ループ Preheader 挿入および副作用・トラップ安全性を検証したループ不変コード移動。
+    - **`pass-132a3-mir-adce` (`mir-ssa-adce-optimize`)**: 不要命令および未使用 SSA ブロック引数・分岐引数の積極的デッドコード除去。
   - **Pass 132b (`pass-132b-lower-mir-to-mach` / `lower-mir-ssa-to-mach-lir`: `L_mir_ssa -> L_lir_mach`)**: 仮想レジスタの線形走査レジスタ割り付けと `lir/lir_parallel_move.scm`（Parallel Move Resolver / 記号検証付きシャッフル計画）を用いた物理レジスタ機械 LIR への Lowering（検証: `verify-mach-lir`）。`L_lir_mach` は `L_lir_core` の厳密部分言語として後続 `L_lir_core` パスに接続する。
-  - **C99 モジュラー 3 分割パス (`frontend_c/c99_lower_mir.scm`, `c99_lower_abi.scm`, `c99_lower_inline_asm.scm` - Issue #967)**: `pass-c99-lower-mir`（`L_lir_core -> L_mir_ssa`）→ `pass-c99-lower-abi`（`L_mir_ssa -> L_lir_core`）→ `pass-c99-lower-inline-asm`（`L_lir_core -> L_lir_core`）の連続パスチェーンおよび C99 スカラ昇格 `pass-132-c99-mem2reg`。
+  - **C99 モジュラー 3 分割パス (`frontend_c/c99_lower_mir.scm`, `c99_lower_abi.scm`, `c99_lower_inline_asm.scm` - Issues #967, #983)**: `pass-c99-lower-mir`（`L_lir_core -> L_mir_ssa`）→ `pass-c99-lower-abi`（`L_mir_ssa -> L_lir_core`）→ `pass-c99-lower-inline-asm`（`L_lir_core -> L_lir_core`）の連続パスチェーン、アグリゲート／エスケープ変数の上位フレーム事前配置、および C99 スカラ昇格 `pass-132-c99-mem2reg`（部分エスケープ床・`%r12` 含む 6 本の Callee-Saved プール対応）。
 
-#### Pass 133 & 統一 `L_lir_core` 不動点最適化ループ (`lir/133_lir_peephole.scm`, `compiler/pass_manager.scm` - Issues #577, #979, #981)
+#### Pass 133 (`133a`〜`133g`) ＆ 統一 `L_lir_core` 不動点最適化ループ (`lir/133_lir_peephole.scm`, `compiler/pass_manager.scm` - Issues #577, #973, #979, #981, #983)
 - **責務**:
-  - `lir-peephole-optimize`（`pass-133-lir-peephole`: `L_lir_core -> L_lir_core`, `verifier-phase = 'core-lir'`）：不要 `move` 除去、Store-Load Forwarding、DCE、ジャンプ連鎖短縮の最適化と `verify-core-lir` による managed 命令残存ゼロ保証。
+  - `lir-peephole-optimize`（`pass-133-lir-peephole`: `L_lir_core -> L_lir_core`, `verifier-phase = 'core-lir'`）：単一責務化された `'lir-subpass` 群（`pass-133a-const-fold` 定数畳み込み、`pass-133b-forward-slots` ブロック内 Load-Store Forwarding、`pass-133c-cfg-dse` 部分エスケープ追跡付き CFG 死ストア除去、`pass-133d-window-peephole` 窓覗き穴最適化、`pass-133e-branch-simplify` 分岐・ジャンプ連鎖短縮、`pass-133f-regalloc` Linear Scan（x86-64 C99 モード `%r12` 含む 12bit マスク）＋スロット圧縮、`pass-133g-reg-coalesce` レジスタコアレシング）を `pipeline-disabled-passes` 連携付きで実行し、`verify-core-lir` による managed 命令残存ゼロを保証。
   - **統一 `L_lir_core` 不動点ループ (`run-lir-core-fixpoint-pipeline`)**: `-O2` 以上において、Scheme 経路では `pass-128-lir-branch-fusion` ↔ `pass-133-lir-peephole`、C99 経路では `pass-132-c99-mem2reg` → `pass-128-lir-branch-fusion` → `pass-133-lir-peephole` を最大 4 反復の有界不動点（`equal?` 収束）として共通実行する。
 
 ---

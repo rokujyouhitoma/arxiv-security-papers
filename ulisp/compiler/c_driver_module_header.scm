@@ -3220,6 +3220,27 @@
   lir-to-mir-ssa
   braun-ssa-transform-program
   lower-mir-ssa-to-mach-lir
+  braun-dominates?
+  braun-detect-natural-loops
+  pm-compute-loop-info
+  braun-ensure-loop-preheader
+  mir-ssa-licm-optimize
+  braun-ssa-licm
+  mir-ssa-sccp-optimize
+  braun-ssa-sccp
+  mir-ssa-gvn-optimize
+  braun-ssa-gvn
+  mir-ssa-adce-optimize
+  braun-ssa-adce
+  lir-compact-stack-slots
+  lir-collect-escaped-stack-ivs
+  lir-pass-133a-const-fold
+  lir-pass-133b-window-peephole
+  lir-pass-133c-ext-fold
+  lir-pass-133d-stack-forward
+  lir-pass-133e-dse
+  lir-pass-133f-linear-scan
+  lir-pass-133g-reg-coalesce
   lir-extract-switch-cases
   lir-extract-switch-case-label
   c99-diff-vm-vs-native

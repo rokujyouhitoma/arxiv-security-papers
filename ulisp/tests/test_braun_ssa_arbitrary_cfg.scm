@@ -383,6 +383,128 @@
   (braun-seal-all-blocks! cfg)
   (assert-true "valid sealed CFG passes verification" (braun-verify-cfg cfg)))
 
+;;; =======================================================================
+;;; Group 8: Natural Loop Detection, Preheader & LICM (Issue #976)
+;;; =======================================================================
+(display "\n--- Group 8: Natural Loop Analysis & LICM (#976) ---\n")
+
+(let* ((nested-blocks
+        '((%block entry ()
+            (%mov (%reg i64 x) 10)
+            (%mov (%reg i64 y) 3)
+            (%jump outer_hdr ()))
+          (%block outer_hdr ()
+            (%jump-if (%reg c1) inner_hdr () exit_b ()))
+          (%block inner_hdr ()
+            (%mov (%reg i64 inv_c) 7)
+            (%shr (%reg i64 inv2) (%reg i64 x) 1)
+            (%jump-if (%reg c2) inner_latch () outer_latch ()))
+          (%block inner_latch ()
+            (%jump inner_hdr ()))
+          (%block outer_latch ()
+            (%jump outer_hdr ()))
+          (%block exit_b ()
+            (%mov %rax (%reg i64 inv2))
+            (%return %rax))))
+       (loops (braun-detect-natural-loops nested-blocks)))
+  (assert-equal "2 natural loops detected in nested loop CFG" 2 (length loops))
+  (assert-equal "innermost loop sorted first (inner_hdr)" 'inner_hdr (cdr (assq 'header (car loops))))
+  (assert-equal "outermost loop sorted second (outer_hdr)" 'outer_hdr (cdr (assq 'header (cadr loops))))
+  (assert-equal "inner loop nesting depth is 2" 2 (cdr (assq 'depth (car loops))))
+  (assert-equal "outer loop nesting depth is 1" 1 (cdr (assq 'depth (cadr loops))))
+  (let* ((licm-blocks (mir-ssa-licm-optimize nested-blocks))
+         (after-inner (assq 'inner_hdr (map (lambda (b) (cons (cadr b) b)) licm-blocks)))
+         (after-entry (assq 'entry (map (lambda (b) (cons (cadr b) b)) licm-blocks))))
+    (assert-true "LICM produces valid %block list" (and after-inner after-entry))
+    ;; Multi-level innermost-first hoisting moves pure inv_c & inv2 all the way out to preheader/entry!
+    (assert-false "inv_c hoisted out of inner_hdr"
+                  (member '(%mov (%reg i64 inv_c) 7) (cdddr (cdr after-inner))))
+    (assert-false "inv2 hoisted out of inner_hdr"
+                  (member '(%shr (%reg i64 inv2) (%reg i64 x) 1) (cdddr (cdr after-inner))))))
+
+;; Zero-trip speculative trap guard & aliased store guard (THREAT-976-1 / -2)
+(let* ((guarded-blocks
+        '((%block entry ()
+            (%jump loop_hdr ()))
+          (%block loop_hdr ()
+            (%jump-if (%reg cond) loop_body () loop_exit ()))
+          (%block loop_body ()
+            ;; Must NOT hoist unguarded %load from conditional loop_body over zero-trip edge (THREAT-976-1)
+            (%load (%reg i64 ld_cond) (%reg ptr_p) 8)
+            (%mov (%reg i64 pure_inv) 123)
+            (%jump loop_hdr ()))
+          (%block loop_exit ()
+            (%return 0))))
+       (opt-g (mir-ssa-licm-optimize guarded-blocks))
+       (bmap (map (lambda (b) (cons (cadr b) b)) opt-g))
+       (lbody (cdr (assq 'loop_body bmap))))
+  (assert-true "THREAT-976-1: conditional load NOT speculatively hoisted from loop_body"
+               (and (member '(%load (%reg i64 ld_cond) (%reg ptr_p) 8) (cdddr lbody)) #t))
+  (assert-false "pure non-trapping constant hoisted from loop_body to preheader"
+                (member '(%mov (%reg i64 pure_inv) 123) (cdddr lbody))))
+
+;;; =======================================================================
+;;; Group 9: SSA SCCP, SSA-GVN, and SSA-ADCE (Issue #973)
+;;; =======================================================================
+(display "\n--- Group 9: L_mir_ssa SCCP, GVN & ADCE (#973) ---\n")
+
+;; 9.1 SCCP constant branch folding & unreachable block elimination
+(let* ((sccp-in
+        '((%block entry ()
+            (%mov (%reg i64 c) 10)
+            (%add (%reg i64 c) 5)
+            (%jump-if 1 then_b (c) else_b (0)))
+          (%block then_b (p)
+            (%return p))
+          (%block else_b (q)
+            (%return 999))))
+       (sccp-out (mir-ssa-sccp-optimize sccp-in))
+       (labels (map cadr sccp-out)))
+  (assert-true "SCCP retains reachable then_b" (and (memq 'then_b labels) #t))
+  (assert-false "SCCP prunes unreachable else_b" (memq 'else_b labels))
+  (assert-true "SCCP folds %add to constant %mov 15"
+               (and (member '(%mov (%reg i64 c) 15) (cdddr (car sccp-out))) #t)))
+
+;; 9.2 Dominator-Scoped GVN (commutative CSE + same-epoch load CSE vs store barrier)
+(let* ((gvn-in
+        '((%block entry ()
+            (%mov (%reg i64 v1) (%reg a))
+            (%add (%reg i64 v1) (%reg b))
+            (%mov (%reg i64 v2) (%reg b))
+            (%add (%reg i64 v2) (%reg a))
+            (%load (%reg i64 l1) (%reg p) 16)
+            (%load (%reg i64 l2) (%reg p) 16)
+            (%store (%reg p) 16 42)
+            (%load (%reg i64 l3) (%reg p) 16)
+            (%return l3))))
+       (gvn-out (mir-ssa-gvn-optimize gvn-in))
+       (body (cdddr (car gvn-out))))
+  (assert-true "GVN eliminates commutative duplicate (%add v2 a) -> (%mov v2 (%reg i64 v1))"
+               (and (member '(%mov (%reg i64 v2) (%reg i64 v1)) body) #t))
+  (assert-true "GVN eliminates same-epoch redundant load l2 -> (%mov l2 (%reg i64 l1))"
+               (and (member '(%mov (%reg i64 l2) (%reg i64 l1)) body) #t))
+  (assert-true "THREAT-973-2: GVN preserves post-store reload l3"
+               (and (member '(%load (%reg i64 l3) (%reg p) 16) body) #t)))
+
+;; 9.3 ADCE dead chain elimination & dead block parameter pruning
+(let* ((adce-in
+        '((%block entry ()
+            (%mov (%reg i64 dead1) 77)
+            (%mov (%reg i64 live1) 42)
+            (%jump next_b ((%reg i64 dead1) (%reg i64 live1))))
+          (%block next_b (p_dead p_live)
+            (%mov %rax (%reg p_live))
+            (%return %rax))))
+       (adce-out (mir-ssa-adce-optimize adce-in))
+       (b0 (car adce-out))
+       (b1 (cadr adce-out)))
+  (assert-false "ADCE removes dead computation (%mov dead1 77)"
+                (member '(%mov (%reg i64 dead1) 77) (cdddr b0)))
+  (assert-equal "ADCE prunes dead block parameter p_dead from next_b"
+                '(p_live) (caddr b1))
+  (assert-true "ADCE prunes matching dead argument in incoming %jump"
+               (and (member '(%jump next_b ((%reg i64 live1))) (cdddr b0)) #t)))
+
 ;; Summary
 (display "\n=======================================================\n")
 (display " Tests Run:    ") (display (car *test-count*)) (newline)

@@ -1017,4 +1017,31 @@
                      (member '(%load %rax %rdi 43)
                              (memq '(%block .L_body_981 ()) fn-body)))))
 
+;; 14.22 Issue #973 & #976: loop-info analysis, MIR-SSA passes, and decomposed 133 sub-passes
+(init-default-pass-registry!)
+(assert-true "14.22 loop-info analysis property registered"
+             (and (lookup-analysis-property 'loop-info) #t))
+(assert-true "14.23 pass-132a-mir-sccp/gvn/adce/licm registered in default registry"
+             (and (pass-registered? 'pass-132a-mir-sccp)
+                  (pass-registered? 'pass-132a2-mir-gvn)
+                  (pass-registered? 'pass-132a3-mir-adce)
+                  (pass-registered? 'pass-132a4-mir-licm)))
+(assert-true "14.24 decomposed 133a..133g sub-passes registered with category lir-subpass"
+             (and (pass-registered? 'pass-133a-lir-const-fold)
+                  (pass-registered? 'pass-133b-lir-window-peephole)
+                  (pass-registered? 'pass-133c-lir-ext-fold)
+                  (pass-registered? 'pass-133d-lir-stack-forward)
+                  (pass-registered? 'pass-133e-lir-dse)
+                  (pass-registered? 'pass-133f-lir-linear-scan)
+                  (pass-registered? 'pass-133g-lir-reg-coalesce)
+                  (eq? (pass-category (lookup-pass 'pass-133e-lir-dse)) 'lir-subpass)))
+(let* ((o2-ids (map pass-id (build-pipeline 2 '())))
+       (o0-ids (map pass-id (build-pipeline 0 '()))))
+  (assert-true "14.25 build-pipeline -O2 includes MIR SSA opts & excludes lir-subpass"
+               (and (memq 'pass-132a-mir-sccp o2-ids)
+                    (memq 'pass-132a4-mir-licm o2-ids)
+                    (not (memq 'pass-133e-lir-dse o2-ids))))
+  (assert-false "14.26 build-pipeline -O0 excludes -O2 MIR SSA opts"
+                (memq 'pass-132a-mir-sccp o0-ids)))
+
 (test-end "Unified Pass Manager")

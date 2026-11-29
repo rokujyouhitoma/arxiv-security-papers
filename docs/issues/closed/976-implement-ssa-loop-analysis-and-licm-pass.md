@@ -2,7 +2,7 @@
 ID: 976
 種別: Feature
 優先度: High
-ステータス: Open (In Progress)
+ステータス: Closed
 ---
 
 # [FEAT/ENH] SSA ループ解析基盤（自然ループ検出）と LICM（ループ不変コード移動）パスの実装 (ID: 976)
@@ -14,18 +14,18 @@ Lua 5.4.7 のホットパス（`luaV_execute` 等）や Scheme のクロージ�
 - ループ内で値が変わらない配列ベースアドレス計算・不変算術・定数生成
 - クロージャ環境ロード・ベクタ長取得（`(vector-length v)`）等
 
-Issue #973（SSA-GVN/SCCP/ADCE）に続き、本 Issue では [pass_manager.scm](../../ulisp/compiler/pass_manager.scm) の解析プロパティシステムに支配関係ベースの自然ループ検出（`loop-info` 解析：ループヘッダ・本体・バックエッジ・単一プリヘッダ作成）を追加し、`L_mir_ssa` 上の **LICM（Loop-Invariant Code Motion：ループ不変コード移動）パス** を実装して、ループ不変計算をプリヘッダへ自動巻き上げ・Scheme/C99 両ループを高速化する。
+Issue #973（SSA-GVN/SCCP/ADCE）に続き、本 Issue では [pass_manager.scm](../../../ulisp/compiler/pass_manager.scm) の解析プロパティシステムに支配関係ベースの自然ループ検出（`loop-info` 解析：ループヘッダ・本体・バックエッジ・単一プリヘッダ作成）を追加し、`L_mir_ssa` 上の **LICM（Loop-Invariant Code Motion：ループ不変コード移動）パス** を実装して、ループ不変計算をプリヘッダへ自動巻き上げ・Scheme/C99 両ループを高速化する。
 
 ---
 
 ## 2. トレーサビリティ / Traceability
 
 - 関連資料:
-  - [Issue #966](closed/966-separate-mir-ssa-and-machine-lir-for-unified-middle-end.md)
+  - [Issue #966](966-separate-mir-ssa-and-machine-lir-for-unified-middle-end.md)
   - [Issue #973](973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md)
-  - [Issue #981](closed/981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)
+  - [Issue #981](981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)
   - [Issue #983](983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md)
-  - [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md)
+  - [ref_benchmarks.md](../../../ulisp/docs/ref_benchmarks.md)
 
 ---
 
@@ -44,7 +44,7 @@ Issue #973（SSA-GVN/SCCP/ADCE）に続き、本 Issue では [pass_manager.scm]
 | **IT Service Manager** | CI 時間・収束性 | 解析・変形がループ数×ブロック数に対し低次多項式時間内に収まり、ブートストラップ時間を圧迫しないようにする。 |
 | **Embedded Systems Specialist** | レジスタ圧力制御 | LICM による生存区間延長が過度なレジスタスピルを誘発しないよう、単純定数ロード等の軽量リマテリアライズ対象は見極めて過積載を避ける（または Regalloc と連携）。 |
 | **Systems Auditor** | 支配木・メモリ干渉監査 | バックエッジ判定 `dom(header, tail)` とループ内メモリ書込セット（ModSet）監査を完全記録する。 |
-| **UI/UX & Docs Designer** | 仕様書更新 | [spec_pipeline.md](../../ulisp/docs/spec_pipeline.md) §2 の SSA 最適化パイプライン一覧へ追記する。 |
+| **UI/UX & Docs Designer** | 仕様書更新 | [spec_pipeline.md](../../../ulisp/docs/spec_pipeline.md) §2 の SSA 最適化パイプライン一覧へ追記する。 |
 | **Education Specialist** | 理論仕様明記 | 自然ループ定義、Safe-to-Speculate 条件、および TBAA/エスケープ解析連携を明記する。 |
 | **Software Development (SWD)** | コア実装 | `132_lir_braun_ssa.scm` に `loop-info` 抽出・Preheader 生成・LICM エンジンを実装する。 |
 | **Application Specialist (APS)** | C99 / Lua ホットパス検証 | Lua `luaV_execute`, `ltable.c`, `lstrlib.c` 等で実際の不変移動件数を計測する。 |
@@ -65,13 +65,13 @@ Issue #973（SSA-GVN/SCCP/ADCE）に続き、本 Issue では [pass_manager.scm]
 
 ## 5. 影響範囲と関連ファイル / Scope and Affected Files
 
-- [ ] [pass_manager.scm](../../ulisp/compiler/pass_manager.scm)
-- [ ] [module_header.scm](../../ulisp/compiler/module_header.scm)
-- [ ] [132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm)
-- [ ] [lir_lang.scm](../../ulisp/lir/lir_lang.scm)
-- [ ] [spec_pipeline.md](../../ulisp/docs/spec_pipeline.md)
-- [ ] [test_braun_ssa_arbitrary_cfg.scm](../../ulisp/tests/test_braun_ssa_arbitrary_cfg.scm)
-- [ ] [test_pass_manager_cache_invalidation.scm](../../ulisp/tests/test_pass_manager_cache_invalidation.scm)
+- [x] [pass_manager.scm](../../../ulisp/compiler/pass_manager.scm)
+- [x] [module_header.scm](../../../ulisp/compiler/module_header.scm)
+- [x] [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm)
+- [x] [lir_lang.scm](../../../ulisp/lir/lir_lang.scm)
+- [x] [spec_pipeline.md](../../../ulisp/docs/spec_pipeline.md)
+- [x] [test_braun_ssa_arbitrary_cfg.scm](../../../ulisp/tests/test_braun_ssa_arbitrary_cfg.scm)
+- [x] [test_pass_manager_cache_invalidation.scm](../../../ulisp/tests/test_pass_manager_cache_invalidation.scm)
 
 ---
 
@@ -100,6 +100,6 @@ flowchart TD
 
 ## 7. 完了条件 / Success Criteria (DoD)
 
-- [ ] `loop-info` 解析と Preheader 生成・LICM パスが `L_mir_ssa` 上で動作し、`braun-verify-cfg` および `test_pass_manager_cache_invalidation` を通過すること。
-- [ ] 不変算術・オフセット計算・証明済み不変読込が Preheader へ安全に移動され、0 回ループ・エイリアス・副作用含むケースで誤移動を一切起こさないことが差分テストで実証されること。
-- [ ] Lua 5.4.7（`all.lua`, `big.lua`, 5 種 VM ベンチ）および Scheme テスト全件、`make -C ulisp bootstrap test test_ulisp_cc_native`、かつ `make format && make static_analysis` が全 PASS すること。
+- [x] `loop-info` 解析と Preheader 生成・LICM パスが `L_mir_ssa` 上で動作し、`braun-verify-cfg` および `test_pass_manager_cache_invalidation` を通過すること。
+- [x] 不変算術・オフセット計算・証明済み不変読込が Preheader へ安全に移動され、0 回ループ・エイリアス・副作用含むケースで誤移動を一切起こさないことが差分テストで実証されること。
+- [x] Lua 5.4.7（`all.lua`, `big.lua`, 5 種 VM ベンチ）および Scheme テスト全件、`make -C ulisp bootstrap test test_ulisp_cc_native`、かつ `make format && make static_analysis` が全 PASS すること。

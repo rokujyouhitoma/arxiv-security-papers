@@ -584,6 +584,8 @@
 (define (init-default-analysis-properties!)
   (register-analysis-property! 'cfg-dominators pm-compute-cfg-dominators '()
                                "Control-flow graph dominator sets")
+  (register-analysis-property! 'loop-info pm-compute-loop-info '(cfg-dominators)
+                               "Natural loop nesting tree, headers, latches, exits, and preheaders")
   (register-analysis-property! 'variable-liveness pm-compute-variable-liveness '()
                                "Variable liveness sets across blocks and expressions")
   (register-analysis-property! 'reaching-defs pm-compute-reaching-defs '()
@@ -841,7 +843,7 @@
       (if (null? ps)
           (reverse res)
           (let ((p (car ps)))
-            (if (and (not (memq (pass-category p) '(c99-opt c99-fe)))
+            (if (and (not (memq (pass-category p) '(c99-opt c99-fe lir-subpass)))
                      (pass-enabled? p opt-level disabled-list))
                 (loop (cdr ps) (cons p res))
                 (loop (cdr ps) res)))))))
@@ -1604,6 +1606,10 @@
     pass-130-lir
     pass-131-lower-managed-dialect
     pass-132-mir-ssa
+    pass-132a-mir-sccp
+    pass-132a2-mir-gvn
+    pass-132a4-mir-licm
+    pass-132a3-mir-adce
     pass-132b-lower-mir-to-mach
     pass-128-lir-branch-fusion
     pass-133-lir-peephole))
@@ -1620,6 +1626,10 @@
     pass-130-lir
     pass-131-lower-managed-dialect
     pass-132-mir-ssa
+    pass-132a-mir-sccp
+    pass-132a2-mir-gvn
+    pass-132a4-mir-licm
+    pass-132a3-mir-adce
     pass-132b-lower-mir-to-mach))
 
 (define *static-check-pipeline-passes*
@@ -1742,6 +1752,28 @@
     (make-pass-descriptor 'pass-132-mir-ssa "Construct Virtual-Register Braun MIR SSA" 'middle 0
       (lambda (lir) (lir-to-mir-ssa lir)) 'mir-ssa 'L_lir_core 'L_mir_ssa '(pass-130-lir pass-131-lower-managed-dialect) #t))
   (register-pass!
+    (make-pass-descriptor-with-opts 'pass-132a-mir-sccp "MIR SSA Sparse Conditional Constant Propagation" 'middle 2
+      (lambda (mir) (mir-ssa-sccp-optimize mir)) 'mir-ssa 'L_mir_ssa 'L_mir_ssa '(pass-132-mir-ssa) #f
+      (list ':requires '(cfg-dominators)
+            ':invalidates '(cfg-dominators loop-info variable-liveness reaching-defs alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-132a2-mir-gvn "MIR SSA Dominator-Scoped Global Value Numbering" 'middle 2
+      (lambda (mir) (mir-ssa-gvn-optimize mir)) 'mir-ssa 'L_mir_ssa 'L_mir_ssa '(pass-132-mir-ssa) #f
+      (list ':requires '(cfg-dominators)
+            ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness reaching-defs alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-132a4-mir-licm "MIR SSA Natural Loop Invariant Code Motion" 'middle 2
+      (lambda (mir) (mir-ssa-licm-optimize mir)) 'mir-ssa 'L_mir_ssa 'L_mir_ssa '(pass-132-mir-ssa) #f
+      (list ':requires '(cfg-dominators loop-info)
+            ':preserves '(cfg-dominators)
+            ':invalidates '(loop-info variable-liveness reaching-defs alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-132a3-mir-adce "MIR SSA Aggressive Dead Code Elimination" 'middle 2
+      (lambda (mir) (mir-ssa-adce-optimize mir)) 'mir-ssa 'L_mir_ssa 'L_mir_ssa '(pass-132-mir-ssa) #f
+      (list ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness reaching-defs alias-sets))))
+  (register-pass!
     (make-pass-descriptor 'pass-132b-lower-mir-to-mach "Lower MIR SSA to Physical Machine LIR" 'middle 0
       (lambda (mir) (lower-mir-ssa-to-mach-lir mir)) 'mach-lir 'L_mir_ssa 'L_lir_mach '(pass-132-mir-ssa) #t))
   (register-pass!
@@ -1770,6 +1802,45 @@
       (lambda (lir) (lir-peephole-optimize lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
       (list ':preserves '(cfg-dominators)
             ':invalidates '(variable-liveness alias-sets))))
+  ;; Decomposed Single-Responsibility Sub-Passes of Pass 133 (Issue #973)
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133a-lir-const-fold "LIR Constant Folding and Strength Reduction" 'lir-subpass 1
+      (lambda (lir) (lir-pass-133a-const-fold lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133b-lir-window-peephole "LIR Peephole Instruction Window Optimization" 'lir-subpass 1
+      (lambda (lir) (lir-pass-133b-window-peephole lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133c-lir-ext-fold "LIR Redundant Extension Elimination" 'lir-subpass 1
+      (lambda (lir) (lir-pass-133c-ext-fold lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133d-lir-stack-forward "LIR Intra-Block Stack Load-Store Forwarding" 'lir-subpass 1
+      (lambda (lir) (lir-pass-133d-stack-forward lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':requires '(alias-sets)
+            ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133e-lir-dse "LIR CFG-Wide Dead Stack Store Elimination and Compaction" 'lir-subpass 1
+      (lambda (lir) (lir-pass-133e-dse lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':requires '(variable-liveness alias-sets)
+            ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133f-lir-linear-scan "LIR Linear-Scan Stack-Slot Register Allocator" 'lir-subpass 2
+      (lambda (lir) (lir-pass-133f-linear-scan lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':requires '(variable-liveness)
+            ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133g-lir-reg-coalesce "LIR Register Copy Propagation and Slot Compaction" 'lir-subpass 2
+      (lambda (lir) (lir-pass-133g-reg-coalesce lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':preserves '(cfg-dominators loop-info)
+            ':invalidates '(variable-liveness))))
   ;; Execute external pluggable pass initialization hooks (e.g. Synapse Reduction Safepoints)
   (let loop ((hooks (car *pass-registry-init-hooks*)))
     (if (not (null? hooks))

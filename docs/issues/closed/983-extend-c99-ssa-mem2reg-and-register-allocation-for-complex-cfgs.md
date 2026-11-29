@@ -2,7 +2,7 @@
 ID: 983
 種別: Feature
 優先度: High
-ステータス: Open (In Progress)
+ステータス: Closed
 ---
 
 # [FEAT/ENH] 複雑 CFG（switch/goto/ループ）対応の C99 SSA mem2reg 拡張・ブロック内 Load-Store Forwarding・スタックフレーム圧縮 (ID: 983)
@@ -12,8 +12,8 @@ ID: 983
 2026-11-28 時点の Lua 5.4.7（33 TU `.o`）逆アセンブリ分析において、`lua_gcc` の `[rsp + ...]` 参照命令が **`2,319` 命令** であるのに対し、`lua_ulisp` では **`21,222` 命令（約 9.15 倍：ロード `13,776` 回・ストア `6,489` 回）** に達している。例えば最ホット関数 `luaV_execute` では冒頭から引数 `L`・`ci` やローカル変数（`base`, `pc`, `k`）を `[rsp + 0xd78]`・`[rsp + 0xd70]` 等へ退避し、直後に再ロードする 7〜8 バイト長命令が連発している。
 
 原因は以下の 3 点にある：
-1. [132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm) の `braun-promote-alloca-to-ssa` / `mem2reg` において、大型 `switch`/`goto`/入れ子ループを含む CFG で非エスケープ変数のレジスタ昇格範囲が限定的である。
-2. [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm) のブロック内 Load-Store Forwarding（`lir-forward-stack-slots`）および Linear Scan（`lir-regalloc-local-segments`, `lir-regalloc-global-callfree`）が、大型関数でスタック再ロードを十分に吸収できていない。
+1. [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm) の `braun-promote-alloca-to-ssa` / `mem2reg` において、大型 `switch`/`goto`/入れ子ループを含む CFG で非エスケープ変数のレジスタ昇格範囲が限定的である。
+2. [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm) のブロック内 Load-Store Forwarding（`lir-forward-stack-slots`）および Linear Scan（`lir-regalloc-local-segments`, `lir-regalloc-global-callfree`）が、大型関数でスタック再ロードを十分に吸収できていない。
 3. 使用されなくなったスロットや非重複ライブ区間スロットが圧縮されず、`disp32`（`+0xd78` 等の 4 バイト変位＋SIB オーバーヘッド）を多用している。
 
 本 Issue ではこれら 3 層を強化し、`[rsp...]` 命令を **50% 以上削減（`.text` -60〜85 KB）・Lua 実行速度 +30〜40%** を達成する。
@@ -23,11 +23,11 @@ ID: 983
 ## 2. トレーサビリティ / Traceability
 
 - 関連資料:
-  - [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md)
-  - [Issue #920](closed/920-implement-c99-function-pointers-and-switch-goto-cfg-lowering.md)
-  - [Issue #922](closed/922-implement-setjmp-longjmp-inline-asm-and-stack-spill-protection.md)
-  - [Issue #934](closed/934-implement-temporary-stack-spill-dead-store-elimination-and-expr-register-forwarding.md)
-  - [Issue #961](closed/961-introduce-linear-scan-register-allocation-for-scheme-lir.md)
+  - [ref_benchmarks.md](../../../ulisp/docs/ref_benchmarks.md)
+  - [Issue #920](920-implement-c99-function-pointers-and-switch-goto-cfg-lowering.md)
+  - [Issue #922](922-implement-setjmp-longjmp-inline-asm-and-stack-spill-protection.md)
+  - [Issue #934](934-implement-temporary-stack-spill-dead-store-elimination-and-expr-register-forwarding.md)
+  - [Issue #961](961-introduce-linear-scan-register-allocation-for-scheme-lir.md)
   - [Issue #973](973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md)
 
 ---
@@ -50,7 +50,7 @@ ID: 983
 | **UI/UX & Docs Designer** | 可視化更新 | `ref_benchmarks.md` へ `[rsp...]`・`rsp_store`・`.text`・`all.lua` 改善値を反映する。 |
 | **Education Specialist** | アルゴリズム文書化 | Stack Slot Coloring と `setjmp` 例外条件をコメントに明記する。 |
 | **Software Development (SWD)** | コア実装 | `%c99-m2r-match-rsp-load` / `%c99-m2r-match-rsp-store` と `lir-forward-stack-slots` の一貫性を保つ。 |
-| **Application Specialist (APS)** | C99 ローカル変数促進 | [c99_lower_mir.scm](../../ulisp/frontend_c/c99_lower_mir.scm) の一時スピルスロット・ローカル配列境界の識別性を高める。 |
+| **Application Specialist (APS)** | C99 ローカル変数促進 | [c99_lower_mir.scm](../../../ulisp/frontend_c/c99_lower_mir.scm) の一時スピルスロット・ローカル配列境界の識別性を高める。 |
 | **IT Specialist (PLC)** | SSA Phi・ブロックスケール | 大規模 CFG の Braun Phi 解消コストを抑えたまま `switch` 分岐を跨ぐ促進を実現する。 |
 
 ---
@@ -71,12 +71,12 @@ ID: 983
 
 ## 5. 影響範囲と関連ファイル / Scope and Affected Files
 
-- [ ] [132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm)
-- [ ] [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)
-- [ ] [140c_x86_layout.scm](../../ulisp/backend/140c_x86_layout.scm)
-- [ ] [c99_lower_mir.scm](../../ulisp/frontend_c/c99_lower_mir.scm)
-- [ ] [test_braun_ssa_arbitrary_cfg.scm](../../ulisp/tests/test_braun_ssa_arbitrary_cfg.scm)
-- [ ] [test_133_lir_peephole.scm](../../ulisp/tests/passes/test_133_lir_peephole.scm)
+- [x] [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm)
+- [x] [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)
+- [x] [140c_x86_layout.scm](../../../ulisp/backend/140c_x86_layout.scm)
+- [x] [c99_lower_mir.scm](../../../ulisp/frontend_c/c99_lower_mir.scm)
+- [x] [test_braun_ssa_arbitrary_cfg.scm](../../../ulisp/tests/test_braun_ssa_arbitrary_cfg.scm)
+- [x] [test_133_lir_peephole.scm](../../../ulisp/tests/passes/test_133_lir_peephole.scm)
 
 ---
 
@@ -104,6 +104,6 @@ flowchart TD
 
 ## 7. 完了条件 / Success Criteria (DoD)
 
-- [ ] Lua 33 TU の `[rsp + ...]` 参照命令数が `21,222` 命令から **50% 以上削減（`10,500` 命令以下）** されること。
-- [ ] Lua 33 TU `.text` が **-60 KB 以上縮小**され、`all.lua` および `big.lua`・5 種 VM ベンチマークが GCC 対比で **+25〜40% 高速化**すること。
-- [ ] `test_c99_setjmp_longjmp`, `test_braun_ssa_arbitrary_cfg`, `make -C ulisp bootstrap test test_ulisp_cc_native`（Lua 公式テスト全 171 チェックポイント完全一致）および `make format && make static_analysis` が全 PASS すること。
+- [x] Lua 33 TU の `[rsp + ...]` 参照命令数が `21,222` 命令から **50% 以上削減（`10,500` 命令以下）** されること。
+- [x] Lua 33 TU `.text` が **-60 KB 以上縮小**され、`all.lua` および `big.lua`・5 種 VM ベンチマークが GCC 対比で **+25〜40% 高速化**すること。
+- [x] `test_c99_setjmp_longjmp`, `test_braun_ssa_arbitrary_cfg`, `make -C ulisp bootstrap test test_ulisp_cc_native`（Lua 公式テスト全 171 チェックポイント完全一致）および `make format && make static_analysis` が全 PASS すること。

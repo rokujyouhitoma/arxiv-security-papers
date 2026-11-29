@@ -478,4 +478,51 @@
   (assert-true "CFG-DSE preserves entry stack store read in %switch case arm"
                kept-store?))
 
+;; 25. Issue #983: Fine-grained escaped interval [-32, 0), C99 CFG-DSE across %c-call, & slot compaction
+(let ((prev-c99 (car *lir-c99-mode*))
+      (prev-ls (lir-linear-scan-enabled?)))
+  (dynamic-wind
+    (lambda ()
+      (lir-set-c99-mode! #t)
+      (set-lir-linear-scan-enabled! #t))
+    (lambda ()
+      (let* ((insts-esc '((%mov %rdi %rsp) (%add %rdi -32) (%store %rsp -32 %rax) (%store %rsp -48 %rcx)))
+             (eivs (lir-collect-escaped-stack-ivs insts-esc)))
+        (assert-equal "escaped interval isolates [-32, 0) from non-escaped -48"
+                      '((-32 . 0)) eivs))
+      (let* ((prog-c99
+              '(%lir-program
+                (strings ())
+                (stackmaps ())
+                (%lir-functions
+                 (%lir-function c99_dse_test
+                                (params ())
+                                (frame-size 96)
+                                (body
+                                 (%mov %rdi %rsp)
+                                 (%add %rdi -32)
+                                 (%store %rsp -32 %rsi)    ;; escaped: keep
+                                 (%store %rsp -88 %rax)    ;; dead non-escaped across call: eliminate!
+                                 (%store %rsp -80 %rcx)    ;; live non-escaped at -80 -> compacted to -40!
+                                 (%c-call "helper_fn" 96)
+                                 (%load %rax %rsp -80)
+                                 (%return))))
+                (%lir-main (frame-size 16) (body (%mov %rax 0) (%return)))))
+             (opt (lir-peephole-optimize prog-c99))
+             (fns (cdr (assq '%lir-functions (cdr opt))))
+             (obody (cdr (assq 'body (cdr (car fns)))))
+             (has-dead-88? (let chk ((xs obody))
+                             (and (pair? xs)
+                                  (or (equal? (car xs) '(%store %rsp -88 %rax))
+                                      (chk (cdr xs))))))
+             (compacted-to-40? (let chk ((xs obody))
+                                 (and (pair? xs)
+                                      (or (and (pair? (car xs)) (memv -40 (car xs)))
+                                          (chk (cdr xs)))))))
+        (assert-false "C99 CFG-DSE eliminates dead non-escaped -88 store across %c-call" has-dead-88?)
+        (assert-true "C99 slot compaction packs -80 up to -40 next to esc-top -32" compacted-to-40?)))
+    (lambda ()
+      (lir-set-c99-mode! prev-c99)
+      (set-lir-linear-scan-enabled! prev-ls))))
+
 (test-end "Pass 133 (LIR Peephole & DCE)")

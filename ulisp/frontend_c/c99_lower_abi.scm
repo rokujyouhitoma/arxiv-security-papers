@@ -698,7 +698,7 @@
                        (ploop (cdr pcs) (if (eq? (caar pcs) kind) (+ kk 1) kk))))
                  (loop (cdr ps) k)))))))
 
-(define (%c99-prebind-local-aggregates! ctx stmt)
+(define (%c99-prebind-local-aggregates! ctx stmt escaped-vars)
   (let walk ((x stmt))
     (if (pair? x)
         (cond
@@ -709,7 +709,10 @@
                  (init (list-ref x 5)))
              (if (and (not (eq? linkage 'extern))
                       (not (%c99-lower-lookup-var ctx u-sym))
-                      (> (%c99-lower-type-size ctx dty) 8))
+                      (or (> (%c99-lower-type-size ctx dty) 8)
+                          (c-array-type? dty)
+                          (c-aggregate-ref-type? dty)
+                          (memq u-sym escaped-vars)))
                  (%c99-lower-bind-local! ctx u-sym dty))
              (if init (walk init))))
           (else
@@ -727,6 +730,7 @@
          (ret-plan (car abi))
          (param-plans (cadr abi))
          (named-stack-bytes (caddr abi))
+         (escaped-vars (c99-collect-escaped-bindings fn-node))
          (ret-lbl (%c99-lower-new-label ctx "ret")))
     (lower-ctx-vars-set! ctx '())
     (lower-ctx-insts-set! ctx '())
@@ -747,9 +751,18 @@
      (lambda (g)
        (%c99-lower-bind-data-global! ctx (list-ref g 1) (list-ref g 3)))
      globals)
-    ;; Pre-allocate local aggregates (>8B) at top of frame so scalar locals & params
-    ;; sit near the bottom of the hoisted frame and hit 1-byte disp8 (%rsp) encodings.
-    (%c99-prebind-local-aggregates! ctx body)
+    ;; Pre-allocate escaped parameters, address-taken locals, and local aggregates (>8B)
+    ;; at top of frame so all non-escaped scalar locals & params sit below [min_escaped_off, 0)
+    ;; and hit 1-byte disp8 (%rsp) encodings while remaining isolated from pointer aliasing.
+    (for-each
+     (lambda (p)
+       (let ((u-sym (list-ref p 0))
+             (pty (list-ref p 2)))
+         (if (and (memq u-sym escaped-vars)
+                  (not (%c99-lower-lookup-var ctx u-sym)))
+             (%c99-lower-bind-local! ctx u-sym pty))))
+     params)
+    (%c99-prebind-local-aggregates! ctx body escaped-vars)
     ;; Variadic System V AMD64 Register Save Area prologue (176B at entry before sret/param spills)
     (if variadic?
         (let ((rsa-si (%c99-lower-alloc-bytes! ctx *sysv-va-reg-save-area-size* 16))
@@ -788,7 +801,10 @@
             (lambda (p plan)
               (let* ((u-sym (list-ref p 0))
                      (pty (list-ref p 2))
-                     (si (%c99-lower-bind-local! ctx u-sym pty)))
+                     (existing (%c99-lower-lookup-var ctx u-sym))
+                     (si (if (and existing (eq? (car existing) 'local))
+                             (cadr existing)
+                             (%c99-lower-bind-local! ctx u-sym pty))))
                 (if (and (lower-ctx-sanitize-bounds? ctx) (c-pointer-type? pty))
                     (%c99-san-alloc-ptr-meta! ctx u-sym))
                 (if (eq? (car plan) 'regs)

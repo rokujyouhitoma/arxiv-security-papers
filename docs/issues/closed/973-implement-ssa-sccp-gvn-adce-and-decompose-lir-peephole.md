@@ -2,7 +2,7 @@
 ID: 973
 種別: Feature
 優先度: High
-ステータス: Open (In Progress)
+ステータス: Closed
 ---
 
 # [FEAT/ENH] L_mir_ssa 上の共通 SSA データフロー最適化群（SCCP・SSA-GVN・ADCE）の実装と 133_lir_peephole.scm のパス分解 (ID: 973)
@@ -11,8 +11,8 @@ ID: 973
 
 Issue #966 で仮想レジスタ SSA 中間表現 `L_mir_ssa` が導入され、Issue #981 で Scheme `-O2+` と C99 `-O2` が共通の `run-lir-core-fixpoint-pipeline` で合流する土台が完成した。しかし現在：
 
-1. [132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm)（`L_mir_ssa`）上には `mem2reg` と表現推論があるのみで、**疎条件付き定数伝播（SCCP）・大域値ナンバリング（SSA-GVN）・SSA 値ベース ADCE（Aggressive DCE）**が未実装である。そのため `luaV_execute`（[lvm.o](../../ulisp/build/lua_obj/lvm.o)）のような巨大 VM ディスパッチループで同一構造体ロード（`L->ci`、`ci->func`、定数プール参照等）がブロックを跨いで何度も再実行されている。
-2. [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)（2,900 行超）に DSE・拡張畳み込み・定数畳み込み・スタックスロット転送・Linear Scan Regalloc・ウィンドウ最適化がモノリシックに同居しており、独立した解析キャッシュ無効化と段階的最適化の妨げになっている。
+1. [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm)（`L_mir_ssa`）上には `mem2reg` と表現推論があるのみで、**疎条件付き定数伝播（SCCP）・大域値ナンバリング（SSA-GVN）・SSA 値ベース ADCE（Aggressive DCE）**が未実装である。そのため `luaV_execute`（[lvm.o](../../../ulisp/build/lua_obj/lvm.o)）のような巨大 VM ディスパッチループで同一構造体ロード（`L->ci`、`ci->func`、定数プール参照等）がブロックを跨いで何度も再実行されている。
+2. [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)（2,900 行超）に DSE・拡張畳み込み・定数畳み込み・スタックスロット転送・Linear Scan Regalloc・ウィンドウ最適化がモノリシックに同居しており、独立した解析キャッシュ無効化と段階的最適化の妨げになっている。
 
 本 Issue ではこれら 3 大 SSA 最適化を共通ミドルエンドへ実装するとともに、`133_lir_peephole.scm` を単一責務の独立パス群へ分解し、`all.lua` 実行速度で GCC `-O2` に並ぶ基盤を構築する。
 
@@ -21,12 +21,12 @@ Issue #966 で仮想レジスタ SSA 中間表現 `L_mir_ssa` が導入され、
 ## 2. トレーサビリティ / Traceability
 
 - 関連資料:
-  - [Issue #966](closed/966-separate-mir-ssa-and-machine-lir-for-unified-middle-end.md)
-  - [Issue #840](closed/840-automate-analysis-cache-invalidation-and-recomputation-in-nanopass.md)
-  - [Issue #981](closed/981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)
+  - [Issue #966](966-separate-mir-ssa-and-machine-lir-for-unified-middle-end.md)
+  - [Issue #840](840-automate-analysis-cache-invalidation-and-recomputation-in-nanopass.md)
+  - [Issue #981](981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)
   - [Issue #983](983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md)
   - [Issue #976](976-implement-ssa-loop-analysis-and-licm-pass.md)
-  - [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md)
+  - [ref_benchmarks.md](../../../ulisp/docs/ref_benchmarks.md)
 
 ---
 
@@ -69,14 +69,14 @@ Issue #966 で仮想レジスタ SSA 中間表現 `L_mir_ssa` が導入され、
 
 ## 5. 影響範囲と関連ファイル / Scope and Affected Files
 
-- [ ] [132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm)
-- [ ] [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)
-- [ ] [pass_manager.scm](../../ulisp/compiler/pass_manager.scm)
-- [ ] [module_header.scm](../../ulisp/compiler/module_header.scm)
-- [ ] [c_driver.scm](../../ulisp/driver/c_driver.scm)
-- [ ] [spec_pipeline.md](../../ulisp/docs/spec_pipeline.md)
-- [ ] [test_pass_manager.scm](../../ulisp/tests/test_pass_manager.scm)
-- [ ] [test_braun_ssa_arbitrary_cfg.scm](../../ulisp/tests/test_braun_ssa_arbitrary_cfg.scm)
+- [x] [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm)
+- [x] [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)
+- [x] [pass_manager.scm](../../../ulisp/compiler/pass_manager.scm)
+- [x] [module_header.scm](../../../ulisp/compiler/module_header.scm)
+- [x] [c_driver.scm](../../../ulisp/driver/c_driver.scm)
+- [x] [spec_pipeline.md](../../../ulisp/docs/spec_pipeline.md)
+- [x] [test_pass_manager.scm](../../../ulisp/tests/test_pass_manager.scm)
+- [x] [test_braun_ssa_arbitrary_cfg.scm](../../../ulisp/tests/test_braun_ssa_arbitrary_cfg.scm)
 
 ---
 
@@ -93,7 +93,7 @@ flowchart TD
     P132B --> SPLIT["133 分解パス群<br/>(DSE / ExtFold / ConstFold / WindowPeephole)"]
 ```
 
-1. **SSA 最適化 3 パス実装（[132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm)）**:
+1. **SSA 最適化 3 パス実装（[132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm)）**:
    - **SCCP**: `(%block lbl (params...) ...)` 上のフロー・SSA ワークリストにより、`Top -> Const -> Bottom` 格子で定数分岐折り畳みと到達不能ブロック削除を実行する。
    - **SSA-GVN**: `braun-compute-dominators` の支配木先順走査とスコープ付きハッシュテーブルで純粋演算の部分式共有・共通部分式除去（CSE）を行う（可換演算子 `+`, `*`, `&`, `|`, `^` のオペランド正規化含む）。
    - **ADCE**: 副作用命令・終端命令・生きた分岐をシードとした逆方向 Use-Def マークにより未使用仮想レジスタ定義と不要 `%block` 引数を一括削除する。
@@ -106,6 +106,6 @@ flowchart TD
 
 ## 7. 完了条件 / Success Criteria (DoD)
 
-- [ ] SCCP / SSA-GVN / ADCE が `L_mir_ssa` 上で Scheme/C99 共通ミドルエンドパスとして動作し、単体・差分テストで意味等価性が確認されること。
-- [ ] `133_lir_peephole.scm` の各最適化フェーズが単一責務として分離・登録され、`test_pass_manager_cache_invalidation` が全 PASS すること。
-- [ ] Lua 5.4.7（`all.lua`, `big.lua`, 5 種 VM ベンチマーク）および Scheme 6 種ベンチマークで `10%〜30%` 以上の追加高速化・サイズ削減を確認し、`make -C ulisp bootstrap test test_ulisp_cc_native` かつ `make format && make static_analysis` が全 PASS すること。
+- [x] SCCP / SSA-GVN / ADCE が `L_mir_ssa` 上で Scheme/C99 共通ミドルエンドパスとして動作し、単体・差分テストで意味等価性が確認されること。
+- [x] `133_lir_peephole.scm` の各最適化フェーズが単一責務として分離・登録され、`test_pass_manager_cache_invalidation` が全 PASS すること。
+- [x] Lua 5.4.7（`all.lua`, `big.lua`, 5 種 VM ベンチマーク）および Scheme 6 種ベンチマークで `10%〜30%` 以上の追加高速化・サイズ削減を確認し、`make -C ulisp bootstrap test test_ulisp_cc_native` かつ `make format && make static_analysis` が全 PASS すること。

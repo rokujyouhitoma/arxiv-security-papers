@@ -946,11 +946,13 @@
         (%c99-m2r-free-callee-pool-scan used))))
 
 (define (%c99-m2r-free-callee-pool-scan used)
-  (begin
-    (let loop ((rs '(%rbx %rbp %r13 %r14 %r15)) (acc '()))
-      (if (null? rs)
-          (reverse acc)
-          (loop (cdr rs) (if (memq (car rs) used) acc (cons (car rs) acc)))))))
+  (let loop ((rs (if (car *lir-c99-mode*)
+                     '(%rbx %r12 %rbp %r13 %r14 %r15)
+                     '(%rbx %rbp %r13 %r14 %r15)))
+             (acc '()))
+    (if (null? rs)
+        (reverse acc)
+        (loop (cdr rs) (if (memq (car rs) used) acc (cons (car rs) acc))))))
 
 (define (%c99-m2r-intervals-overlap? lo1 hi1 lo2 hi2)
   (and (< lo1 hi2) (< lo2 hi1)))
@@ -1068,6 +1070,10 @@
                                              (cons (* 8 (quotient (car st) 8)) window)
                                              window)
                                          acc))))))))
+               (esc-min
+                (and (pair? escaped-offs)
+                     (let mloop ((es (cdr escaped-offs)) (m (car escaped-offs)))
+                       (if (null? es) m (mloop (cdr es) (min m (car es)))))))
                (eligible
                 (let loop ((xs stats) (acc '()))
                   (if (null? xs)
@@ -1081,11 +1087,13 @@
                              (s-kinds (car (list-ref rec 4)))
                              (hi (+ off w))
                              (escaped?
-                              (or (memv off escaped-offs)
-                                  (let chk-e ((es escaped-offs))
-                                    (and (pair? es)
-                                         (or (%c99-m2r-intervals-overlap? off hi (car es) (+ (car es) 8))
-                                             (chk-e (cdr es)))))))
+                              (and esc-min
+                                   (or (> hi esc-min)
+                                       (memv off escaped-offs)
+                                       (let chk-e ((es escaped-offs))
+                                         (and (pair? es)
+                                              (or (%c99-m2r-intervals-overlap? off hi (car es) (+ (car es) 8))
+                                                  (chk-e (cdr es))))))))
                              (overlaps?
                               (let chk ((ys stats))
                                 (if (null? ys)
@@ -1295,12 +1303,45 @@
               (loop (cdr xs) acc)
               (loop (cdr xs) (cons (car xs) acc)))))))
 
+(define (%c99-m2r-compute-escape-floor insts)
+  ;; Returns 'all if returns-twice or unanalyzable %rsp escape exists;
+  ;; otherwise returns min_escaped_off <= 0 (0 if no negative %rsp leas exist).
+  (if (braun-cfg-has-returns-twice? (list (cons 'blocks (list (cons 'entry insts)))))
+      'all
+      (let loop ((xs insts) (min-off 0))
+        (if (null? xs)
+            min-off
+            (let ((inst (car xs))
+                  (nxt (and (pair? (cdr xs)) (cadr xs))))
+              (if (not (%c99-m2r-rsp-escape-inst? inst))
+                  (loop (cdr xs) min-off)
+                  (let ((lea-off (%c99-m2r-rsp-lea-offset inst nxt)))
+                    (if lea-off
+                        (loop (cddr xs) (min min-off lea-off))
+                        'all))))))))
+
+(define (%c99-m2r-slot-escaped? off width esc-floor)
+  (cond
+    ((eq? esc-floor 'all) #t)
+    ((>= esc-floor 0) #f)
+    (else (> (+ off width) esc-floor))))
+
+(define (%c99-m2r-slot-env-drop-escaped env esc-floor)
+  (cond
+    ((eq? esc-floor 'all) '())
+    ((>= esc-floor 0) env)
+    (else
+     (let loop ((xs env) (acc '()))
+       (if (null? xs)
+           (reverse acc)
+           (let ((e (car xs)))
+             (if (%c99-m2r-slot-escaped? (list-ref e 0) (list-ref e 1) esc-floor)
+                 (loop (cdr xs) acc)
+                 (loop (cdr xs) (cons e acc)))))))))
+
 (define (%c99-m2r-forward-blocks insts)
-  (let* ((has-escape?
-          (let loop ((xs insts))
-            (and (pair? xs) (or (%c99-m2r-rsp-escape-inst? (car xs)) (loop (cdr xs))))))
-         (has-rt? (braun-cfg-has-returns-twice? (list (cons 'blocks (list (cons 'entry insts))))))
-         (safe-across-calls? (and (not has-escape?) (not has-rt?))))
+  (let* ((esc-floor (%c99-m2r-compute-escape-floor insts))
+         (has-rt? (braun-cfg-has-returns-twice? (list (cons 'blocks (list (cons 'entry insts)))))))
     (let loop ((xs insts) (slot-env '()) (reg-env '()) (acc '()))
       (if (null? xs)
           (reverse acc)
@@ -1316,12 +1357,14 @@
                          (lir-inst-terminates-block? inst))
                      (loop (cdr xs) '() '() (cons inst acc)))
 
-                    ;; 2. Calls preserve non-escaped constant stack slots if no setjmp/rsp-escape
+                    ;; 2. Calls preserve non-escaped constant/callee-saved stack slots when no setjmp
                     ((%c99-m2r-call-inst? inst)
                      (loop (cdr xs)
-                           (if safe-across-calls?
-                               (%c99-m2r-slot-env-kill-caller-regs slot-env #t)
-                               '())
+                           (if has-rt?
+                               '()
+                               (%c99-m2r-slot-env-drop-escaped
+                                (%c99-m2r-slot-env-kill-caller-regs slot-env #t)
+                                esc-floor))
                            '()
                            (cons inst acc)))
 
@@ -1358,10 +1401,10 @@
                                         s-env0)))
                        (loop (cdr xs) s-env1 reg-env (cons inst acc))))
 
-                    ;; 5. Store to non-%rsp memory may alias if %rsp escaped
+                    ;; 5. Store to non-%rsp memory only aliases slots in [esc-floor, 0)
                     ((memq op '(%store %store-byte %store-typed))
                      (loop (cdr xs)
-                           (if safe-across-calls? slot-env '())
+                           (%c99-m2r-slot-env-drop-escaped slot-env esc-floor)
                            reg-env
                            (cons inst acc)))
 
@@ -1467,11 +1510,7 @@
     ))
 
 (define (%c99-m2r-elim-dead-stores-intra-block insts)
-  (let* ((has-escape?
-          (let loop ((xs insts))
-            (and (pair? xs) (or (%c99-m2r-rsp-escape-inst? (car xs)) (loop (cdr xs))))))
-         (has-rt? (braun-cfg-has-returns-twice? (list (cons 'blocks (list (cons 'entry insts))))))
-         (safe-across-calls? (and (not has-escape?) (not has-rt?))))
+  (let* ((esc-floor (%c99-m2r-compute-escape-floor insts)))
     (let loop ((xs (reverse insts)) (dead-ivs '()) (acc '()))
       (if (null? xs)
           acc
@@ -1484,9 +1523,9 @@
                    (lir-inst-terminates-block? inst))
                (loop (cdr xs) '() (cons inst acc)))
               ((%c99-m2r-call-inst? inst)
-               ;; Outside the outgoing call frame, stores strictly overwritten LATER in subsequent blocks aren't tracked here;
-               ;; reset dead-ivs at calls conservatively.
-               (loop (cdr xs) (if safe-across-calls? '() '()) (cons inst acc)))
+               ;; Outside the outgoing call frame, stores overwritten later in subsequent blocks
+               ;; aren't tracked in intra-block DSE; reset dead-ivs at calls conservatively.
+               (loop (cdr xs) '() (cons inst acc)))
               ((lir-inst-memory-barrier? inst)
                (loop (cdr xs) '() (cons inst acc)))
               ((and st (< (car st) 0) (<= (+ (car st) (cadr st)) 0))
@@ -1501,10 +1540,14 @@
                (let ((off (cadr ld))
                      (w (caddr ld)))
                  (loop (cdr xs) (lir-iv-remove dead-ivs off (+ off w)) (cons inst acc))))
-              ((and has-escape?
-                    (or (%c99-m2r-tree-has? inst '%load)
-                        (and (pair? inst) (memq (car inst) '(%load-typed %load-byte-zx)))))
-               (loop (cdr xs) '() (cons inst acc)))
+              ((or (%c99-m2r-tree-has? inst '%load)
+                   (and (pair? inst) (memq (car inst) '(%load-typed %load-byte-zx))))
+               (let ((next-dead
+                      (cond
+                        ((eq? esc-floor 'all) '())
+                        ((< esc-floor 0) (lir-iv-remove dead-ivs esc-floor 0))
+                        (else dead-ivs))))
+                 (loop (cdr xs) next-dead (cons inst acc))))
               (else
                (loop (cdr xs) dead-ivs (cons inst acc)))))))))
 
@@ -2136,3 +2179,1530 @@
     ((pair? ir)
      (car (%mir-lower-body-to-mach ir 0)))
     (else ir)))
+
+;;; =======================================================================
+;;; Step 3 / Issues #976 & #973:
+;;; L_mir_ssa Loop Analysis, Preheader Normalization, LICM, SCCP, GVN, ADCE
+;;; =======================================================================
+
+(define (%mir-block-list? xs)
+  (and (pair? xs)
+       (pair? (car xs))
+       (eq? (caar xs) '%block)
+       (pair? (cdar xs))
+       (pair? (cddar xs))))
+
+(define (%mir-transform-fn-blocks ir blocks-fn)
+  (letrec ((tx-fn
+            (lambda (form)
+              (if (not (pair? form))
+                  form
+                  (case (car form)
+                    ((%lir-function %lir-main)
+                     (let ((new-rest
+                            (map (lambda (sub)
+                                   (if (and (pair? sub) (eq? (car sub) 'body) (%mir-block-list? (cdr sub)))
+                                       (let* ((ob (cdr sub))
+                                              (nb (blocks-fn ob)))
+                                         (if (eq? nb ob) sub (cons 'body nb)))
+                                       sub))
+                                 (cdr form))))
+                       (if (equal? new-rest (cdr form))
+                           form
+                           (cons (car form) new-rest))))
+                    ((%lir-functions)
+                     (let ((nfs (map tx-fn (cdr form))))
+                       (if (equal? nfs (cdr form)) form (cons '%lir-functions nfs))))
+                    (else form))))))
+    (cond
+      ((null? ir) '())
+      ((%mir-block-list? ir) (blocks-fn ir))
+      ((and (pair? ir) (eq? (car ir) '%lir-program))
+       (let ((nc (map tx-fn (cdr ir))))
+         (if (equal? nc (cdr ir)) ir (cons '%lir-program nc))))
+      ((and (pair? ir) (memq (car ir) '(%lir-function %lir-main)))
+       (tx-fn ir))
+      (else ir))))
+
+(define (%mir-vreg-id x)
+  (cond
+    ((pair? x)
+     (cond
+       ((and (eq? (car x) '%reg) (pair? (cdr x)))
+        (let ((sym (if (pair? (cddr x)) (caddr x) (cadr x))))
+          (if (and (symbol? sym) (not (lir-physical-register-sym? sym))) sym #f)))
+       ((and (eq? (car x) '%freg) (pair? (cdr x)))
+        (let ((sym (cadr x)))
+          (if (and (symbol? sym) (not (memq sym *canonical-lir-float-registers*))) sym #f)))
+       (else #f)))
+    ((symbol? x)
+     (if (or (lir-physical-register-sym? x)
+             (memq x *canonical-lir-float-registers*)
+             (eq? x '%al))
+         #f
+         x))
+    (else #f)))
+
+(define (%mir-block-last-inst insts)
+  (if (null? insts)
+      #f
+      (let loop ((xs insts))
+        (if (null? (cdr xs)) (car xs) (loop (cdr xs))))))
+
+(define (%mir-block-drop-last insts)
+  (if (or (null? insts) (null? (cdr insts)))
+      '()
+      (cons (car insts) (%mir-block-drop-last (cdr insts)))))
+
+(define (%mir-term-opcode? op)
+  (memq op '(%jump %direct-jump %jump-if %jump-if-false %jump-cond %jump-if-zero %switch %return %ret %raise %tail-call-closure)))
+
+(define (%mir-term-succs term next-lbl valid-lbls)
+  (if (not (pair? term))
+      (if next-lbl (list next-lbl) '())
+      (let ((op (car term)))
+        (case op
+          ((%jump %direct-jump)
+           (let ((t (and (pair? (cdr term)) (cadr term))))
+             (if (and t (memq t valid-lbls)) (list t) '())))
+          ((%jump-if)
+           (let* ((t1 (and (>= (length term) 3) (caddr term)))
+                  (t2 (cond ((= (length term) 4) (cadddr term))
+                            ((>= (length term) 5) (list-ref term 4))
+                            (else #f)))
+                  (s0 (if (and t1 (memq t1 valid-lbls)) (list t1) '())))
+             (if (and t2 (memq t2 valid-lbls) (not (memq t2 s0)))
+                 (append s0 (list t2))
+                 s0)))
+          ((%jump-if-false %jump-cond)
+           (let* ((t1 (and (>= (length term) 3) (caddr term)))
+                  (s0 (if (and t1 (memq t1 valid-lbls)) (list t1) '())))
+             (if (and next-lbl (not (memq next-lbl s0)))
+                 (append s0 (list next-lbl))
+                 s0)))
+          ((%jump-if-zero)
+           (let* ((t1 (and (pair? (cdr term)) (cadr term)))
+                  (s0 (if (and t1 (memq t1 valid-lbls)) (list t1) '())))
+             (if (and next-lbl (not (memq next-lbl s0)))
+                 (append s0 (list next-lbl))
+                 s0)))
+          ((%switch)
+           (let* ((def-lbl (and (>= (length term) 3) (caddr term)))
+                  (raw-cases (cond ((= (length term) 5) (list-ref term 4))
+                                   ((>= (length term) 4) (list-ref term 3))
+                                   (else '())))
+                  (s0 (if (and def-lbl (memq def-lbl valid-lbls)) (list def-lbl) '())))
+             (let loop ((cs (if (list? raw-cases) raw-cases '())) (acc s0))
+               (if (null? cs)
+                   acc
+                   (let* ((c (car cs))
+                          (clbl (if (pair? c) (if (pair? (cdr c)) (cadr c) (cdr c)) #f)))
+                     (loop (cdr cs)
+                           (if (and clbl (memq clbl valid-lbls) (not (memq clbl acc)))
+                               (append acc (list clbl))
+                               acc)))))))
+          ((%return %ret %raise %tail-call-closure)
+           '())
+          (else
+           (if next-lbl (list next-lbl) '()))))))
+
+(define (%mir-build-cfg-graph blocks)
+  ;; Returns (order preds succs idoms) from a list of %block forms.
+  (let* ((order (map cadr blocks))
+         (succs-box (cons '() '()))
+         (preds-box (cons (map (lambda (l) (cons l '())) order) '())))
+    (let loop ((bs blocks))
+      (if (pair? bs)
+          (let* ((b (car bs))
+                 (lbl (cadr b))
+                 (insts (cdddr b))
+                 (last-i (%mir-block-last-inst insts))
+                 (nxt (and (pair? (cdr bs)) (cadadr bs)))
+                 (bsuccs (%mir-term-succs last-i nxt order)))
+            (set-car! succs-box (cons (cons lbl bsuccs) (car succs-box)))
+            (for-each
+             (lambda (s)
+               (let ((pe (assq s (car preds-box))))
+                 (if (and pe (not (memq lbl (cdr pe))))
+                     (set-cdr! pe (append (cdr pe) (list lbl))))))
+             bsuccs)
+            (loop (cdr bs)))))
+    ;; Reverse postorder ordering from entry for Cooper-Harvey-Kennedy dominators
+    (let* ((succs (reverse (car succs-box)))
+           (preds (car preds-box))
+           (visited-box (cons '() '()))
+           (post-box (cons '() '())))
+      (letrec ((dfs
+                (lambda (u)
+                  (if (not (memq u (car visited-box)))
+                      (begin
+                        (set-car! visited-box (cons u (car visited-box)))
+                        (let ((se (assq u succs)))
+                          (if se (for-each dfs (cdr se))))
+                        (set-car! post-box (cons u (car post-box))))))))
+        (if (pair? order) (dfs (car order)))
+        (let* ((rpo (car post-box))
+               (idom (map (lambda (b) (cons b (if (and (pair? rpo) (eq? b (car rpo))) b #f))) rpo)))
+          (let outer ((changed? #t))
+            (if changed?
+                (let inner ((bs (if (pair? rpo) (cdr rpo) '())) (any? #f))
+                  (if (null? bs)
+                      (outer any?)
+                      (let* ((b (car bs))
+                             (ps (let ((pe (assq b preds))) (if pe (cdr pe) '())))
+                             (pps (filter (lambda (p) (let ((c (assq p idom))) (and c (cdr c)))) ps)))
+                        (if (null? pps)
+                            (inner (cdr bs) any?)
+                            (let* ((new-id
+                                    (let foldp ((xs (cdr pps)) (acc (car pps)))
+                                      (if (null? xs) acc
+                                          (foldp (cdr xs) (braun-intersect-doms rpo idom (car xs) acc)))))
+                                   (cur (assq b idom)))
+                              (if (not (eq? (cdr cur) new-id))
+                                  (begin (set-cdr! cur new-id) (inner (cdr bs) #t))
+                                  (inner (cdr bs) any?)))))))
+                (list order preds succs (filter (lambda (e) (cdr e)) idom) rpo))))))))
+
+(define (braun-dominates? idoms a b)
+  (if (eq? a b)
+      #t
+      (let ((limit (+ 1 (length idoms))))
+        (let loop ((cur b) (steps 0))
+          (cond
+            ((eq? cur a) #t)
+            ((>= steps limit) #f)
+            (else
+             (let ((e (assq cur idoms)))
+               (if (or (not e) (not (cdr e)) (eq? (cdr e) cur))
+                   #f
+                   (loop (cdr e) (+ steps 1))))))))))
+
+(define (braun-detect-natural-loops cfg-or-blocks)
+  (let ((graph
+         (cond
+           ((%mir-block-list? cfg-or-blocks)
+            (%mir-build-cfg-graph cfg-or-blocks))
+           ((and (pair? cfg-or-blocks) (assq 'order cfg-or-blocks) (assq 'preds cfg-or-blocks))
+            (let ((order (braun-cfg-ref cfg-or-blocks 'order))
+                  (preds (braun-cfg-ref cfg-or-blocks 'preds))
+                  (succs (braun-cfg-ref cfg-or-blocks 'succs))
+                  (idoms (braun-compute-dominators cfg-or-blocks)))
+              (list order preds succs idoms order)))
+           (else #f))))
+    (if (not graph)
+        '()
+        (let* ((order (list-ref graph 0))
+               (preds (list-ref graph 1))
+               (succs (list-ref graph 2))
+               (idoms (list-ref graph 3))
+               (back-edges-box (cons '() '())))
+          ;; 1. Collect all back-edges grouped by header
+          (for-each
+           (lambda (tail)
+             (let ((se (assq tail succs)))
+               (if se
+                   (for-each
+                    (lambda (hdr)
+                      (if (and (assq hdr idoms) (assq tail idoms)
+                               (braun-dominates? idoms hdr tail))
+                          (let ((he (assq hdr (car back-edges-box))))
+                            (if he
+                                (if (not (memq tail (cdr he)))
+                                    (set-cdr! he (append (cdr he) (list tail))))
+                                (set-car! back-edges-box (cons (list hdr tail) (car back-edges-box)))))))
+                    (cdr se)))))
+           order)
+          ;; 2. Build natural loop body for each header
+          (let* ((raw-loops
+                  (map
+                   (lambda (he)
+                     (let* ((hdr (car he))
+                            (latches (cdr he))
+                            (body
+                             (let bfs ((wl (filter (lambda (t) (not (eq? t hdr))) latches))
+                                       (bset (list hdr)))
+                               (if (null? wl)
+                                   (filter (lambda (lbl) (memq lbl bset)) order)
+                                   (let ((u (car wl)))
+                                     (if (memq u bset)
+                                         (bfs (cdr wl) bset)
+                                         (let* ((ps (let ((pe (assq u preds))) (if pe (cdr pe) '())))
+                                                (new-wl (append ps (cdr wl))))
+                                           (bfs new-wl (cons u bset))))))))
+                            (reducible?
+                             (let chk ((bs body))
+                               (or (null? bs)
+                                   (let ((b (car bs)))
+                                     (and (or (eq? b hdr)
+                                              (let ((ps (let ((pe (assq b preds))) (if pe (cdr pe) '()))))
+                                                (let pchk ((xs ps))
+                                                  (or (null? xs)
+                                                      (and (memq (car xs) body) (pchk (cdr xs)))))))
+                                          (chk (cdr bs)))))))
+                            (outside-preds
+                             (filter (lambda (p) (not (memq p body)))
+                                     (let ((pe (assq hdr preds))) (if pe (cdr pe) '()))))
+                            (exits
+                             (let eloop ((bs body) (acc '()))
+                               (if (null? bs)
+                                   (reverse acc)
+                                   (let* ((b (car bs))
+                                          (se (assq b succs))
+                                          (bsuccs (if se (cdr se) '())))
+                                     (eloop (cdr bs)
+                                            (let sloop ((ss bsuccs) (a2 acc))
+                                              (if (null? ss)
+                                                  a2
+                                                  (if (memq (car ss) body)
+                                                      (sloop (cdr ss) a2)
+                                                      (sloop (cdr ss) (cons (cons b (car ss)) a2))))))))))
+                            (preheader
+                             (if (and (= (length outside-preds) 1)
+                                      (let* ((op (car outside-preds))
+                                             (ose (assq op succs)))
+                                        (and ose (= (length (cdr ose)) 1)
+                                             (eq? (cadr ose) hdr))))
+                                 (car outside-preds)
+                                 #f)))
+                       (list (cons 'header hdr)
+                             (cons 'latches latches)
+                             (cons 'body body)
+                             (cons 'outside-preds outside-preds)
+                             (cons 'exits exits)
+                             (cons 'reducible? reducible?)
+                             (cons 'preheader preheader))))
+                   (reverse (car back-edges-box))))
+                 ;; 3. Compute nesting depth (number of strict enclosing loops + 1)
+                 (with-depth
+                  (map
+                   (lambda (lp)
+                     (let* ((hdr (cdr (assq 'header lp)))
+                            (bset (cdr (assq 'body lp)))
+                            (depth
+                             (+ 1
+                                (let dloop ((others raw-loops) (d 0))
+                                  (if (null? others)
+                                      d
+                                      (let* ((o (car others))
+                                             (oh (cdr (assq 'header o)))
+                                             (ob (cdr (assq 'body o))))
+                                        (dloop (cdr others)
+                                               (if (and (not (eq? oh hdr))
+                                                        (memq hdr ob)
+                                                        (<= (length bset) (length ob)))
+                                                   (+ d 1)
+                                                   d))))))))
+                       (cons (cons 'depth depth) lp)))
+                   raw-loops)))
+            ;; 4. Sort innermost-first (descending depth, then reverse order index)
+            (let sloop ((xs with-depth) (sorted '()))
+              (if (null? xs)
+                  sorted
+                  (let* ((cur (car xs))
+                         (cd (cdr (assq 'depth cur)))
+                         (ch (braun-block-rpo-index order (cdr (assq 'header cur)))))
+                    (let ins ((ys sorted) (hd '()))
+                      (if (null? ys)
+                          (sloop (cdr xs) (reverse (cons cur hd)))
+                          (let* ((yd (cdr (assq 'depth (car ys))))
+                                 (yh (braun-block-rpo-index order (cdr (assq 'header (car ys))))))
+                            (if (or (> cd yd) (and (= cd yd) (> ch yh)))
+                                (sloop (cdr xs) (append (reverse hd) (cons cur ys)))
+                                (ins (cdr ys) (cons (car ys) hd))))))))))))))
+
+(define (pm-compute-loop-info ast)
+  (cond
+    ((%mir-block-list? ast) (braun-detect-natural-loops ast))
+    ((and (pair? ast) (assq 'order ast) (assq 'preds ast))
+     (braun-detect-natural-loops ast))
+    ((and (pair? ast) (eq? (car ast) '%lir-program))
+     (let ((fns-c (assq '%lir-functions (cdr ast)))
+           (main-c (assq '%lir-main (cdr ast))))
+       (let ((acc-box (cons '() '())))
+         (if fns-c
+             (for-each
+              (lambda (fn)
+                (let ((bc (assq 'body (cddr fn))))
+                  (if (and bc (%mir-block-list? (cdr bc)))
+                      (set-car! acc-box (cons (cons (cadr fn) (braun-detect-natural-loops (cdr bc))) (car acc-box))))))
+              (cdr fns-c)))
+         (if (and main-c (assq 'body (cdr main-c)) (%mir-block-list? (cdr (assq 'body (cdr main-c)))))
+             (set-car! acc-box (cons (cons 'main (braun-detect-natural-loops (cdr (assq 'body (cdr main-c))))) (car acc-box))))
+         (reverse (car acc-box)))))
+    ((and (pair? ast) (memq (car ast) '(%lir-function %lir-main)))
+     (let ((bc (assq 'body (cdr ast))))
+       (if (and bc (%mir-block-list? (cdr bc)))
+           (braun-detect-natural-loops (cdr bc))
+           '())))
+    (else '())))
+
+;;; -----------------------------------------------------------------------
+;;; L_mir_ssa Structural Def/Use Inspector & Rewriter
+;;; -----------------------------------------------------------------------
+
+(define (%mir-inst-def-and-uses inst)
+  ;; Returns (def-id use-ids write-only? pure-non-trap? is-load? is-side-effect?)
+  (if (not (pair? inst))
+      (list #f '() #f #f #f #t)
+      (let ((op (car inst))
+            (len (length inst)))
+        (case op
+          ((%mov %not %set-boolean %fmov %sitofp %uitofp %fptosi %fptoui)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                 (u (and (>= len 3) (%mir-vreg-id (list-ref inst 2)))))
+             (list d (if u (list u) '()) #t #t #f (not d))))
+          ((%global-addr %global-ref %code-ref %str-ref)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (list d '() #t #t #f (not d))))
+          ((%trunc %zext %sext %fneg %fpext %fptrunc)
+           (let ((d (and (>= len 3) (%mir-vreg-id (list-ref inst 2))))
+                 (u (and (>= len 4) (%mir-vreg-id (list-ref inst 3)))))
+             (list d (if u (list u) '()) #t #t #f (not d))))
+          ((%load %load-byte-zx)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                 (b (and (>= len 3) (%mir-vreg-id (list-ref inst 2)))))
+             (list d (if b (list b) '()) #t #f #t (not d))))
+          ((%load-typed)
+           (let ((d (and (>= len 3) (%mir-vreg-id (list-ref inst 2))))
+                 (b (and (>= len 4) (%mir-vreg-id (list-ref inst 3)))))
+             (list d (if b (list b) '()) #t #f #t (not d))))
+          ((%add %raw-add %sub %raw-sub %imul %raw-mul %bit-and %bit-or %bit-xor %shl %sar %fadd %fsub %fmul)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                 (u (and (>= len 3) (%mir-vreg-id (list-ref inst 2)))))
+             (let ((uses (append (if d (list d) '()) (if u (list u) '()))))
+               (list d uses #f #t #f (not d)))))
+          ((%shr)
+           (if (>= len 4)
+               (let ((d (%mir-vreg-id (list-ref inst 1)))
+                     (u1 (%mir-vreg-id (list-ref inst 2)))
+                     (u2 (%mir-vreg-id (list-ref inst 3))))
+                 (list d (append (if u1 (list u1) '()) (if u2 (list u2) '())) #t #t #f (not d)))
+               (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                     (u (and (>= len 3) (%mir-vreg-id (list-ref inst 2)))))
+                 (list d (append (if d (list d) '()) (if u (list u) '())) #f #t #f (not d)))))
+          ((%fdiv)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                 (u (and (>= len 3) (%mir-vreg-id (list-ref inst 2)))))
+             (list d (append (if d (list d) '()) (if u (list u) '())) #f #f #f (not d))))
+          ((%neg %inc)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (list d (if d (list d) '()) #f #t #f (not d))))
+          ((%setb %setbe %seta %setae %fcmp-oeq %fcmp-une %fcmp-olt %fcmp-ole %fcmp-ogt %fcmp-oge)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                 (us (let loop ((xs (if (>= len 3) (cddr inst) '())) (acc '()))
+                       (if (null? xs) (reverse acc)
+                           (let ((v (%mir-vreg-id (car xs))))
+                             (loop (cdr xs) (if v (cons v acc) acc)))))))
+             (list d us #t #t #f #t))) ;; reads condition flags unless paired; keep critical
+          ((%jump %direct-jump)
+           (list #f '() #f #f #f #t))
+          ((%jump-if %jump-if-false)
+           (let ((u (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (list #f (if u (list u) '()) #f #f #f #t)))
+          ((%switch)
+           (let ((u (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (list #f (if u (list u) '()) #f #f #f #t)))
+          ((%return)
+           (let ((u (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (list #f (if u (list u) '()) #f #f #f #t)))
+          (else
+           (let ((us-box (cons '() '())))
+             (letrec ((scan (lambda (t)
+                              (cond
+                                ((%mir-vreg-id t)
+                                 => (lambda (v)
+                                      (if (not (memq v (car us-box)))
+                                          (set-car! us-box (cons v (car us-box))))))
+                                ((pair? t)
+                                 (if (not (memq (car t) '(%label %global-addr %code-ref %str-ref)))
+                                     (begin
+                                       (scan (car t))
+                                       (scan (cdr t)))))))))
+               (scan (cdr inst))
+               (list #f (reverse (car us-box)) #f #f #f #t))))))))
+
+(define (%mir-block-param-ids b)
+  (let loop ((ps (caddr b)) (acc '()))
+    (if (null? ps) (reverse acc)
+        (let ((v (%mir-vreg-id (car ps))))
+          (loop (cdr ps) (if v (cons v acc) acc))))))
+
+(define (%mir-rewrite-term-edge term from-old-lbl new-lbl)
+  ;; Rewrites terminator target edge matching from-old-lbl -> new-lbl (preserving args).
+  (if (not (pair? term))
+      term
+      (case (car term)
+        ((%jump %direct-jump)
+         (if (eq? (cadr term) from-old-lbl)
+             (cons (car term) (cons new-lbl (cddr term)))
+             term))
+        ((%jump-if)
+         (let ((t-lbl (caddr term))
+               (e-lbl (if (= (length term) 4) (cadddr term) (list-ref term 4))))
+           (if (= (length term) 4)
+               (list '%jump-if (cadr term)
+                     (if (eq? t-lbl from-old-lbl) new-lbl t-lbl)
+                     (if (eq? e-lbl from-old-lbl) new-lbl e-lbl))
+               (list '%jump-if (cadr term)
+                     (if (eq? t-lbl from-old-lbl) new-lbl t-lbl) (list-ref term 3)
+                     (if (eq? e-lbl from-old-lbl) new-lbl e-lbl) (list-ref term 5)))))
+        ((%jump-if-false %jump-cond)
+         (if (eq? (caddr term) from-old-lbl)
+             (cons (car term) (cons (cadr term) (cons new-lbl (cdddr term))))
+             term))
+        ((%jump-if-zero)
+         (if (eq? (cadr term) from-old-lbl)
+             (cons '%jump-if-zero (cons new-lbl (cddr term)))
+             term))
+        ((%switch)
+         (let* ((def-lbl (caddr term))
+                (new-def (if (eq? def-lbl from-old-lbl) new-lbl def-lbl))
+                (has-dargs? (= (length term) 5))
+                (raw-cases (if has-dargs? (list-ref term 4) (list-ref term 3)))
+                (new-cases
+                 (map (lambda (c)
+                        (cond
+                          ((not (pair? c)) c)
+                          ((pair? (cdr c))
+                           (if (eq? (cadr c) from-old-lbl)
+                               (cons (car c) (cons new-lbl (cddr c)))
+                               c))
+                          (else
+                           (if (eq? (cdr c) from-old-lbl)
+                               (cons (car c) new-lbl)
+                               c))))
+                      raw-cases)))
+           (if has-dargs?
+               (list '%switch (cadr term) new-def (list-ref term 3) new-cases)
+               (list '%switch (cadr term) new-def new-cases))))
+        (else term))))
+
+(define (%mir-term-args-to-target term target)
+  (if (not (pair? term))
+      '()
+      (case (car term)
+        ((%jump %direct-jump)
+         (if (and (eq? (cadr term) target) (pair? (cddr term))) (caddr term) '()))
+        ((%jump-if)
+         (cond
+           ((= (length term) 4) '())
+           ((eq? (caddr term) target) (list-ref term 3))
+           ((eq? (list-ref term 4) target) (list-ref term 5))
+           (else '())))
+        ((%jump-if-false)
+         (if (and (eq? (caddr term) target) (pair? (cdddr term))) (cadddr term) '()))
+        ((%switch)
+         (let* ((has-dargs? (= (length term) 5))
+                (def-lbl (caddr term)))
+           (if (eq? def-lbl target)
+               (if has-dargs? (list-ref term 3) '())
+               (let loop ((cs (if has-dargs? (list-ref term 4) (list-ref term 3))))
+                 (if (null? cs)
+                     '()
+                     (let ((c (car cs)))
+                       (if (and (pair? c) (pair? (cdr c)) (eq? (cadr c) target) (pair? (cddr c)))
+                           (caddr c)
+                           (loop (cdr cs)))))))))
+        (else '()))))
+
+(define (%mir-extract-term-edges term next-lbl)
+  ;; Returns list of (target-lbl . args-list)
+  (if (not (pair? term))
+      (if next-lbl (list (cons next-lbl '())) '())
+      (case (car term)
+        ((%jump %direct-jump)
+         (list (cons (cadr term) (if (pair? (cddr term)) (caddr term) '()))))
+        ((%jump-if)
+         (if (= (length term) 4)
+             (list (cons (caddr term) '()) (cons (cadddr term) '()))
+             (list (cons (caddr term) (list-ref term 3))
+                   (cons (list-ref term 4) (list-ref term 5)))))
+        ((%jump-if-false)
+         (let ((e (cons (caddr term) (if (pair? (cdddr term)) (cadddr term) '()))))
+           (if next-lbl (list (cons next-lbl '()) e) (list e))))
+        ((%jump-cond)
+         (let ((e (cons (caddr term) '())))
+           (if next-lbl (list (cons next-lbl '()) e) (list e))))
+        ((%jump-if-zero)
+         (let ((e (cons (cadr term) '())))
+           (if next-lbl (list (cons next-lbl '()) e) (list e))))
+        ((%switch)
+         (let* ((has-dargs? (= (length term) 5))
+                (d-edge (cons (caddr term) (if has-dargs? (list-ref term 3) '())))
+                (cs (if has-dargs? (list-ref term 4) (list-ref term 3))))
+           (cons d-edge
+                 (map (lambda (c)
+                        (cons (if (pair? (cdr c)) (cadr c) (cdr c))
+                              (if (and (pair? (cdr c)) (pair? (cddr c))) (caddr c) '())))
+                      cs))))
+        ((%return %ret %raise %tail-call-closure) '())
+        (else (if next-lbl (list (cons next-lbl '())) '())))))
+
+;;; -----------------------------------------------------------------------
+;;; Preheader Creation & Loop-Invariant Code Motion (LICM - Issue #976)
+;;; -----------------------------------------------------------------------
+
+(define (%mir-strip-edge-args-to-target term target)
+  (if (not (pair? term))
+      term
+      (case (car term)
+        ((%jump)
+         (if (and (eq? (cadr term) target) (pair? (cddr term)))
+             (list '%jump target '())
+             term))
+        ((%jump-if)
+         (if (and (> (length term) 4) (or (eq? (caddr term) target) (eq? (list-ref term 4) target)))
+             (list '%jump-if (cadr term)
+                   (caddr term) (if (eq? (caddr term) target) '() (list-ref term 3))
+                   (list-ref term 4) (if (eq? (list-ref term 4) target) '() (list-ref term 5)))
+             term))
+        ((%jump-if-false)
+         (if (and (eq? (caddr term) target) (pair? (cdddr term)))
+             (list '%jump-if-false (cadr term) target '())
+             term))
+        (else term))))
+
+(define (braun-ensure-loop-preheader blocks loop-desc)
+  ;; Ensures loop-desc has a dedicated preheader block in `blocks`.
+  ;; Returns (preheader-lbl . new-blocks).
+  (let* ((hdr (cdr (assq 'header loop-desc)))
+         (existing-ph (cdr (assq 'preheader loop-desc)))
+         (outside-preds (cdr (assq 'outside-preds loop-desc))))
+    (cond
+      ((or existing-ph (null? outside-preds))
+       (cons existing-ph blocks))
+      (else
+       (let* ((ph-lbl (unique-label-sym (string-append ".L_pre_" (symbol->string hdr) "_")))
+              (hdr-blk (let loop ((bs blocks)) (if (eq? (cadar bs) hdr) (car bs) (loop (cdr bs)))))
+              (hdr-params (caddr hdr-blk))
+              (multi-out? (pair? (cdr outside-preds))))
+         (if (not multi-out?)
+             ;; Single outside pred (e.g. conditional branch into header): forward its args through preheader
+             (let* ((op-lbl (car outside-preds))
+                    (op-blk (let loop ((bs blocks)) (if (eq? (cadar bs) op-lbl) (car bs) (loop (cdr bs)))))
+                    (op-last (%mir-block-last-inst (cdddr op-blk)))
+                    (out-args (%mir-term-args-to-target op-last hdr))
+                    (ph-block (list '%block ph-lbl '()
+                                    (if (and (null? hdr-params) (null? out-args))
+                                        (list '%jump hdr '())
+                                        (list '%jump hdr out-args))))
+                    (rewritten
+                     (let rloop ((bs blocks) (acc '()))
+                       (if (null? bs)
+                           (reverse acc)
+                           (let ((b (car bs)))
+                             (cond
+                               ((eq? (cadr b) hdr)
+                                (rloop (cdr bs) (cons b (cons ph-block acc))))
+                               ((eq? (cadr b) op-lbl)
+                                (let* ((insts (cdddr b))
+                                       (last-i (%mir-block-last-inst insts)))
+                                  (if (and (pair? last-i) (%mir-term-opcode? (car last-i)))
+                                      (let* ((rew1 (%mir-strip-edge-args-to-target last-i hdr))
+                                             (rew2 (%mir-rewrite-term-edge rew1 hdr ph-lbl))
+                                             (new-insts (append (%mir-block-drop-last insts) (list rew2))))
+                                        (rloop (cdr bs) (cons (cons '%block (cons (cadr b) (cons (caddr b) new-insts))) acc)))
+                                      ;; Implicit fallthrough to header -> append %jump ph-lbl?
+                                      ;; Note: since ph-block is placed RIGHT BEFORE hdr, fallthrough automatically lands in ph-block!
+                                      (rloop (cdr bs) (cons b acc)))))
+                               (else
+                                (rloop (cdr bs) (cons b acc)))))))))
+               (cons ph-lbl rewritten))
+             ;; Multiple outside preds: create fresh preheader params forwarding to header, keeping outside edges routed to ph-lbl
+             (let* ((ph-params (map (lambda (p) (let ((v (%mir-vreg-id p))) (if v (unique-label-sym "ph_") p))) hdr-params))
+                    (ph-args (map (lambda (p) (let ((v (%mir-vreg-id p))) (if v (list '%reg v) p))) ph-params))
+                    (ph-block (list '%block ph-lbl ph-params
+                                    (if (null? hdr-params)
+                                        (list '%jump hdr '())
+                                        (list '%jump hdr ph-args))))
+                    (rewritten
+                     (let rloop ((bs blocks) (acc '()))
+                       (if (null? bs)
+                           (reverse acc)
+                           (let ((b (car bs)))
+                             (cond
+                               ((eq? (cadr b) hdr)
+                                (rloop (cdr bs) (cons b (cons ph-block acc))))
+                               ((memq (cadr b) outside-preds)
+                                (let* ((insts (cdddr b))
+                                       (last-i (%mir-block-last-inst insts)))
+                                  (if (and (pair? last-i) (%mir-term-opcode? (car last-i)))
+                                      (let* ((rew (%mir-rewrite-term-edge last-i hdr ph-lbl))
+                                             (new-insts (append (%mir-block-drop-last insts) (list rew))))
+                                        (rloop (cdr bs) (cons (cons '%block (cons (cadr b) (cons (caddr b) new-insts))) acc)))
+                                      ;; Implicit fallthrough into ph-block inserted immediately before hdr
+                                      (rloop (cdr bs) (cons b acc)))))
+                               (else
+                                (rloop (cdr bs) (cons b acc)))))))))
+               (cons ph-lbl rewritten))))))))
+
+(define (%mir-licm-append-to-block blocks lbl hoisted-insts)
+  (if (null? hoisted-insts)
+      blocks
+      (map (lambda (b)
+             (if (not (eq? (cadr b) lbl))
+                 b
+                 (let* ((insts (cdddr b))
+                        (last-i (%mir-block-last-inst insts)))
+                   (if (and (pair? last-i) (%mir-term-opcode? (car last-i)))
+                       (cons '%block (cons (cadr b) (cons (caddr b)
+                                                          (append (%mir-block-drop-last insts)
+                                                                  (append hoisted-insts (list last-i))))))
+                       (cons '%block (cons (cadr b) (cons (caddr b)
+                                                          (append insts hoisted-insts))))))))
+           blocks)))
+
+(define (%mir-licm-hoist-loop blocks loop-desc)
+  (let* ((hdr (cdr (assq 'header loop-desc)))
+         (body (cdr (assq 'body loop-desc)))
+         (reducible? (cdr (assq 'reducible? loop-desc)))
+         (outside-preds (cdr (assq 'outside-preds loop-desc))))
+    (if (or (not reducible?) (null? outside-preds))
+        blocks
+        (let* ((ph-res (braun-ensure-loop-preheader blocks loop-desc))
+               (ph-lbl (car ph-res))
+               (blks1 (cdr ph-res)))
+          (if (not ph-lbl)
+              blocks
+              ;; Collect def-counts and mod-ref info inside `body`
+              (let* ((def-counts-box (cons '() '()))
+                     (use-before-def-box (cons '() '()))
+                     (seen-def-box (cons '() '()))
+                     (has-mem-writes-box (cons #f '())))
+                (for-each
+                 (lambda (lbl)
+                   (let* ((b (assq lbl (map (lambda (x) (cons (cadr x) x)) blks1)))
+                          (bnode (cdr b)))
+                     (for-each
+                      (lambda (pid)
+                        (let ((e (assq pid (car def-counts-box))))
+                          (if e (set-cdr! e (+ (cdr e) 1))
+                              (set-car! def-counts-box (cons (cons pid 1) (car def-counts-box)))))
+                        (if (not (memq pid (car seen-def-box)))
+                            (set-car! seen-def-box (cons pid (car seen-def-box)))))
+                      (%mir-block-param-ids bnode))
+                     (for-each
+                      (lambda (inst)
+                        (let* ((rw (%mir-inst-def-and-uses inst))
+                               (d (list-ref rw 0))
+                               (us (list-ref rw 1))
+                               (wo? (list-ref rw 2)))
+                          (if (and (pair? inst)
+                                   (memq (car inst)
+                                         '(%store %store-byte %store-typed %global-set!
+                                           %direct-call %c-call %call-foreign %call-indirect %call-closure
+                                           %syscall %atomic-cas! %inline-asm %alloc %managed-alloc
+                                           %alloc-stack %managed-alloc-stack %store-values-buf
+                                           %dispatch-consumer %push %pop)))
+                              (set-car! has-mem-writes-box #t))
+                          (for-each
+                           (lambda (u)
+                             (if (and (not (memq u (car seen-def-box)))
+                                      (not (memq u (car use-before-def-box))))
+                                 (set-car! use-before-def-box (cons u (car use-before-def-box)))))
+                           us)
+                          (if d
+                              (begin
+                                (let ((e (assq d (car def-counts-box))))
+                                  (if e (set-cdr! e (+ (cdr e) 1))
+                                      (set-car! def-counts-box (cons (cons d 1) (car def-counts-box)))))
+                                (if (not (memq d (car seen-def-box)))
+                                    (set-car! seen-def-box (cons d (car seen-def-box))))))))
+                      (cdddr bnode))))
+                 body)
+                ;; Iterate fixed-point picking invariant hoistable instructions in `body`
+                (let* ((def-counts (car def-counts-box))
+                       (use-before-def (car use-before-def-box))
+                       (has-writes? (car has-mem-writes-box))
+                       ;; Track variables originally defined in the loop that remain unhoisted
+                       (remaining-defs-box
+                        (cons (map (lambda (e) (car e)) def-counts) '()))
+                       (hoisted-insts-box (cons '() '()))
+                       (removed-tags-box (cons '() '())))
+                  (let fix ()
+                    (let ((any-new-box (cons #f '())))
+                      (for-each
+                       (lambda (lbl)
+                         (let* ((bnode (let loop ((bs blks1)) (if (eq? (cadar bs) lbl) (car bs) (loop (cdr bs))))))
+                           (let iloop ((is (cdddr bnode)) (idx 0))
+                             (if (pair? is)
+                                 (let* ((inst (car is))
+                                        (tag (cons lbl idx)))
+                                   (if (not (member tag (car removed-tags-box)))
+                                       (let* ((rw (%mir-inst-def-and-uses inst))
+                                              (d (list-ref rw 0))
+                                              (us (list-ref rw 1))
+                                              (wo? (list-ref rw 2))
+                                              (pure? (list-ref rw 3))
+                                              (is-ld? (list-ref rw 4))
+                                              (side? (list-ref rw 5))
+                                              (dc (if d (let ((e (assq d def-counts))) (if e (cdr e) 0)) 0)))
+                                         (if (and d
+                                                  (= dc 1)
+                                                  wo?
+                                                  (not side?)
+                                                  (not (memq d use-before-def))
+                                                  (or pure?
+                                                      ;; Guarantee-to-execute load in header with zero loop stores/calls (THREAT-976-1 & -2)
+                                                      (and is-ld? (not has-writes?) (eq? lbl hdr)))
+                                                  (let uchk ((xs us))
+                                                    (or (null? xs)
+                                                        (and (not (memq (car xs) (car remaining-defs-box)))
+                                                             (uchk (cdr xs))))))
+                                             (begin
+                                               (set-car! removed-tags-box (cons tag (car removed-tags-box)))
+                                               (set-car! hoisted-insts-box (cons inst (car hoisted-insts-box)))
+                                               (set-car! remaining-defs-box
+                                                         (filter (lambda (x) (not (eq? x d))) (car remaining-defs-box)))
+                                               (set-car! any-new-box #t)))))
+                                   (iloop (cdr is) (+ idx 1)))))))
+                       body)
+                      (if (car any-new-box) (fix))))
+                  (let ((hoisted (reverse (car hoisted-insts-box)))
+                        (rem-tags (car removed-tags-box)))
+                    (if (null? hoisted)
+                        blocks
+                        (let* ((stripped
+                                (map (lambda (b)
+                                       (if (not (memq (cadr b) body))
+                                           b
+                                           (let* ((lbl (cadr b))
+                                                  (new-insts
+                                                   (let flt ((xs (cdddr b)) (idx 0) (acc '()))
+                                                     (if (null? xs)
+                                                         (reverse acc)
+                                                         (flt (cdr xs) (+ idx 1)
+                                                              (if (member (cons lbl idx) rem-tags)
+                                                                  acc
+                                                                  (cons (car xs) acc)))))))
+                                             (cons '%block (cons lbl (cons (caddr b) new-insts))))))
+                                     blks1)))
+                          (%mir-licm-append-to-block stripped ph-lbl hoisted)))))))))))
+
+(define (braun-ssa-licm-blocks blocks)
+  (if (not (%mir-block-list? blocks))
+      blocks
+      (let loop ((cur blocks) (iter 0))
+        (if (>= iter 8)
+            cur
+            (let ((loops (braun-detect-natural-loops cur)))
+              (if (null? loops)
+                  cur
+                  (let apply-ls ((ls loops) (b cur) (changed? #f))
+                    (if (null? ls)
+                        cur
+                        (let ((nxt (%mir-licm-hoist-loop b (car ls))))
+                          (if (not (eq? nxt b))
+                              ;; Recompute loop tree after structural preheader insertion / hoisting
+                              (loop nxt (+ iter 1))
+                              (apply-ls (cdr ls) b changed?)))))))))))
+
+(define (mir-ssa-licm-optimize ir)
+  (%mir-transform-fn-blocks ir braun-ssa-licm-blocks))
+
+(define (braun-ssa-licm ir)
+  (mir-ssa-licm-optimize ir))
+
+;;; -----------------------------------------------------------------------
+;;; Sparse Conditional Constant Propagation (SCCP - Issue #973)
+;;; -----------------------------------------------------------------------
+
+(define (%mir-s64-norm n)
+  (let ((m (modulo n 18446744073709551616)))
+    (if (>= m 9223372036854775808)
+        (- m 18446744073709551616)
+        m)))
+
+(define (%mir-lat-join a b)
+  (cond
+    ((eq? a 'top) b)
+    ((eq? b 'top) a)
+    ((eq? a 'bottom) 'bottom)
+    ((eq? b 'bottom) 'bottom)
+    ((and (pair? a) (pair? b) (eq? (car a) 'const) (eq? (car b) 'const))
+     (if (= (cdr a) (cdr b)) a 'bottom))
+    (else 'bottom)))
+
+(define (%mir-lat-eval-opnd opnd env)
+  (cond
+    ((integer? opnd) (cons 'const opnd))
+    ((eq? opnd #f) (cons 'const 47))
+    ((%mir-vreg-id opnd)
+     => (lambda (v)
+          (let ((e (assq v env)))
+            (if e (cdr e) 'top))))
+    (else 'bottom)))
+
+(define (%mir-sccp-eval-inst inst env)
+  ;; Returns (def-id . new-lat) or #f
+  (if (not (pair? inst))
+      #f
+      (let ((op (car inst))
+            (len (length inst)))
+        (case op
+          ((%mov)
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (and d (cons d (%mir-lat-eval-opnd (list-ref inst 2) env)))))
+          ((%neg)
+           (let* ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                  (l (and d (%mir-lat-eval-opnd (list-ref inst 1) env))))
+             (and d (cons d (if (and (pair? l) (eq? (car l) 'const)
+                                     (not (= (cdr l) -9223372036854775808)))
+                                (cons 'const (%mir-s64-norm (- 0 (cdr l))))
+                                (if (eq? l 'top) 'top 'bottom))))))
+          ((%not)
+           (let* ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1))))
+                  (l (and d (%mir-lat-eval-opnd (list-ref inst 2) env))))
+             (and d (cons d (if (and (pair? l) (eq? (car l) 'const))
+                                (cons 'const (if (= (cdr l) 47) 1 47))
+                                (if (eq? l 'top) 'top 'bottom))))))
+          ((%add %raw-add %sub %raw-sub %imul %raw-mul %bit-and %bit-or %bit-xor)
+           (let* ((d (and (>= len 3) (%mir-vreg-id (list-ref inst 1))))
+                  (l1 (and d (%mir-lat-eval-opnd (list-ref inst 1) env)))
+                  (l2 (and d (%mir-lat-eval-opnd (list-ref inst 2) env))))
+             (and d
+                  (cons d
+                        (cond
+                          ((or (eq? l1 'bottom) (eq? l2 'bottom)) 'bottom)
+                          ((or (eq? l1 'top) (eq? l2 'top)) 'top)
+                          (else
+                           (let ((v1 (cdr l1)) (v2 (cdr l2)))
+                             (cons 'const
+                                   (%mir-s64-norm
+                                    (case op
+                                      ((%add %raw-add) (+ v1 v2))
+                                      ((%sub %raw-sub) (- v1 v2))
+                                      ((%imul %raw-mul) (* v1 v2))
+                                      ((%bit-and) (ctfe-bitwise-and (modulo v1 18446744073709551616)
+                                                                    (modulo v2 18446744073709551616)))
+                                      ((%bit-or) (ctfe-bitwise-ior (modulo v1 18446744073709551616)
+                                                                   (modulo v2 18446744073709551616)))
+                                      ((%bit-xor) (ctfe-bitwise-xor (modulo v1 18446744073709551616)
+                                                                    (modulo v2 18446744073709551616)))))))))))))
+          ((%sext %zext %trunc)
+           (let* ((d (and (>= len 4) (%mir-vreg-id (list-ref inst 2))))
+                  (mty (and d (list-ref inst 1)))
+                  (l (and d (%mir-lat-eval-opnd (list-ref inst 3) env))))
+             (and d
+                  (cons d
+                        (if (and (pair? l) (eq? (car l) 'const))
+                            (let ((v (cdr l)))
+                              (cond
+                                ((and (memq op '(%zext %trunc)) (memq mty '(i8 u8 bool)))
+                                 (cons 'const (modulo v 256)))
+                                ((and (memq op '(%zext %trunc)) (memq mty '(i16 u16)))
+                                 (cons 'const (modulo v 65536)))
+                                ((and (memq op '(%zext %trunc)) (memq mty '(i32 u32)))
+                                 (cons 'const (modulo v 4294967296)))
+                                ((and (eq? op '%sext) (eq? mty 'i8))
+                                 (let ((m (modulo v 256)))
+                                   (cons 'const (if (>= m 128) (- m 256) m))))
+                                ((and (eq? op '%sext) (eq? mty 'i16))
+                                 (let ((m (modulo v 65536)))
+                                   (cons 'const (if (>= m 32768) (- m 65536) m))))
+                                ((and (eq? op '%sext) (eq? mty 'i32))
+                                 (let ((m (modulo v 4294967296)))
+                                   (cons 'const (if (>= m 2147483648) (- m 4294967296) m))))
+                                (else 'bottom)))
+                            (if (eq? l 'top) 'top 'bottom))))))
+          ((%idiv %udiv %urem)
+           ;; THREAT-973-1: Never speculate on division by 0 or INT64_MIN / -1
+           (let ((d (and (>= len 2) (%mir-vreg-id (list-ref inst 1)))))
+             (and d (cons d 'bottom))))
+          (else
+           (let* ((rw (%mir-inst-def-and-uses inst))
+                  (d (car rw)))
+             (and d (cons d 'bottom))))))))
+
+(define (braun-ssa-sccp-blocks blocks)
+  (if (or (not (%mir-block-list? blocks)) (null? blocks))
+      blocks
+      (let* ((entry-lbl (cadar blocks))
+             ;; Count defs of each vreg across whole function to know single-def globals
+             (order (map cadr blocks))
+             (exec-blks-box (cons (list entry-lbl) '()))
+             ;; Per-block incoming lattice map: ((lbl . ((param . lat) ...)) ...)
+             (param-lat-box
+              (cons (map (lambda (b)
+                           (let ((lbl (cadr b))
+                                 (ps (%mir-block-param-ids b)))
+                             (cons lbl
+                                   (map (lambda (p) (cons p (if (eq? lbl entry-lbl) 'bottom 'top))) ps))))
+                         blocks)
+                    '()))
+             ;; Outgoing environment snapshot per block (for rewrite)
+             (blk-env-box (cons '() '()))
+             (term-const-box (cons '() '())))
+        ;; Fixed-point iteration over reachable blocks (bounded)
+        (let fix ((iter 0))
+          (if (< iter 32)
+              (let ((chg-box (cons #f '())))
+                (let bloop ((bs blocks))
+                  (if (pair? bs)
+                      (let* ((bnode (car bs))
+                             (nxt-node (and (pair? (cdr bs)) (cadr bs)))
+                             (lbl (cadr bnode))
+                             (nxt-lbl (and nxt-node (cadr nxt-node))))
+                        (if (memq lbl (car exec-blks-box))
+                            (let* ((pin (let ((e (assq lbl (car param-lat-box)))) (if e (cdr e) '())))
+                                   (env0 (map (lambda (x) (cons (car x) (cdr x))) pin))
+                                   (env-out
+                                    (let iloop ((is (cdddr bnode)) (env env0))
+                                      (if (null? is)
+                                          env
+                                          (let* ((inst (car is))
+                                                 (ev (%mir-sccp-eval-inst inst env)))
+                                            (if ev
+                                                (let ((k (assq (car ev) env)))
+                                                  (iloop (cdr is)
+                                                         (if k
+                                                             (map (lambda (p)
+                                                                    (if (eq? (car p) (car ev)) ev p))
+                                                                  env)
+                                                             (cons ev env))))
+                                                (iloop (cdr is) env))))))
+                                   (last-i (%mir-block-last-inst (cdddr bnode))))
+                              (let ((be (assq lbl (car blk-env-box))))
+                                (if be (set-cdr! be env-out)
+                                    (set-car! blk-env-box (cons (cons lbl env-out) (car blk-env-box)))))
+                              (let* ((raw-edges (%mir-extract-term-edges last-i nxt-lbl))
+                                     (edges
+                                      (cond
+                                        ((and (pair? last-i) (memq (car last-i) '(%jump-if %jump-if-false)))
+                                         (let ((clat (%mir-lat-eval-opnd (cadr last-i) env-out)))
+                                           (cond
+                                             ((and (pair? clat) (eq? (car clat) 'const))
+                                              (let* ((is-false? (= (cdr clat) 47))
+                                                     (chosen
+                                                      (cond
+                                                        ((eq? (car last-i) '%jump-if)
+                                                         (if is-false? (list (cadr raw-edges)) (list (car raw-edges))))
+                                                        ((eq? (car last-i) '%jump-if-false)
+                                                         (if is-false?
+                                                             (let ((hit (assq (caddr last-i) raw-edges)))
+                                                               (list (or hit (cons (caddr last-i) '()))))
+                                                             (if nxt-lbl (list (cons nxt-lbl '())) '())))
+                                                        (else raw-edges))))
+                                                (if (pair? chosen)
+                                                    (let ((te (assq lbl (car term-const-box))))
+                                                      (if te (set-cdr! te (cons is-false? (caar chosen)))
+                                                          (set-car! term-const-box (cons (cons lbl (cons is-false? (caar chosen))) (car term-const-box))))))
+                                                chosen))
+                                             ((eq? clat 'top) '())
+                                             (else raw-edges))))
+                                        ((and (pair? last-i) (eq? (car last-i) '%switch))
+                                         (let ((vlat (%mir-lat-eval-opnd (cadr last-i) env-out)))
+                                           (cond
+                                             ((and (pair? vlat) (eq? (car vlat) 'const))
+                                              (let* ((v (cdr vlat))
+                                                     (has-da? (= (length last-i) 5))
+                                                     (cs (if has-da? (list-ref last-i 4) (list-ref last-i 3)))
+                                                     (hit (let cloop ((xs cs))
+                                                            (and (pair? xs)
+                                                                 (if (eqv? (caar xs) v) (car xs) (cloop (cdr xs))))))
+                                                     (tgt (if hit
+                                                              (if (pair? (cdar hit)) (cadar hit) (cdar hit))
+                                                              (caddr last-i)))
+                                                     (e (let eloop ((es raw-edges))
+                                                          (if (null? es) (cons tgt '())
+                                                              (if (eq? (caar es) tgt) (car es) (eloop (cdr es)))))))
+                                                (let ((te (assq lbl (car term-const-box))))
+                                                  (if te (set-cdr! te (cons 'switch e))
+                                                      (set-car! term-const-box (cons (cons lbl (cons 'switch e)) (car term-const-box)))))
+                                                (list e)))
+                                             ((eq? vlat 'top) '())
+                                             (else raw-edges))))
+                                        (else raw-edges))))
+                                (for-each
+                                 (lambda (edge)
+                                   (let ((tgt (car edge))
+                                         (args (cdr edge)))
+                                     (if (memq tgt order)
+                                         (begin
+                                           (if (not (memq tgt (car exec-blks-box)))
+                                               (begin
+                                                 (set-car! exec-blks-box (cons tgt (car exec-blks-box)))
+                                                 (set-car! chg-box #t)))
+                                           (let ((pe (assq tgt (car param-lat-box))))
+                                             (if pe
+                                                 (let ploop ((ps (cdr pe)) (as args))
+                                                   (if (and (pair? ps) (pair? as))
+                                                       (let* ((pcell (car ps))
+                                                              (alat (%mir-lat-eval-opnd (car as) env-out))
+                                                              (joined (%mir-lat-join (cdr pcell) alat)))
+                                                         (if (not (equal? joined (cdr pcell)))
+                                                             (begin
+                                                               (set-cdr! pcell joined)
+                                                               (set-car! chg-box #t)))
+                                                         (ploop (cdr ps) (cdr as)))))))))))
+                                 edges))))
+                        (bloop (cdr bs)))))
+                (if (car chg-box) (fix (+ iter 1))))))
+        ;; Rewrite blocks: filter dead unreachable blocks, fold constant defs & folded branches
+        (let* ((exec-blks (car exec-blks-box))
+               (new-blocks
+                (let rloop ((bs blocks) (acc '()))
+                  (if (null? bs)
+                      (reverse acc)
+                      (let* ((bnode (car bs))
+                             (lbl (cadr bnode)))
+                        (if (not (memq lbl exec-blks))
+                            (rloop (cdr bs) acc)
+                            (let* ((pin (let ((e (assq lbl (car param-lat-box)))) (if e (cdr e) '())))
+                                   (init-env (map (lambda (x) (cons (car x) (cdr x))) pin))
+                                   (last-i (%mir-block-last-inst (cdddr bnode)))
+                                   (tce (assq lbl (car term-const-box)))
+                                   (rewritten-insts
+                                    (let rw-loop ((is (cdddr bnode)) (cenv init-env) (iacc '()))
+                                      (if (null? is)
+                                          (reverse iacc)
+                                          (let* ((inst (car is))
+                                                 (op (and (pair? inst) (car inst))))
+                                            (cond
+                                              ((and (memq op '(%jump-if %jump-if-false %switch))
+                                                    (eq? inst last-i)
+                                                    tce)
+                                               (let ((folded
+                                                      (cond
+                                                        ((eq? (cadr tce) 'switch)
+                                                         (let ((edge (cddr tce)))
+                                                           (list '%jump (car edge) (cdr edge))))
+                                                        ((eq? op '%jump-if)
+                                                         (let* ((is-f? (cadr tce))
+                                                                (tgt (if is-f?
+                                                                         (if (= (length inst) 4) (cadddr inst) (list-ref inst 4))
+                                                                         (caddr inst)))
+                                                                (args (%mir-term-args-to-target inst tgt)))
+                                                           (list '%jump tgt args)))
+                                                        ((eq? op '%jump-if-false)
+                                                         (let ((is-f? (cadr tce)))
+                                                           (if is-f?
+                                                               (list '%jump (caddr inst) (if (pair? (cdddr inst)) (cadddr inst) '()))
+                                                               (let ((nxt-b (let nloop ((xs (cdr bs)))
+                                                                              (and (pair? xs)
+                                                                                   (if (memq (cadar xs) exec-blks)
+                                                                                       (cadar xs)
+                                                                                       (nloop (cdr xs)))))))
+                                                                 (if nxt-b (list '%jump nxt-b '()) inst)))))
+                                                        (else inst))))
+                                                 (rw-loop (cdr is) cenv (cons folded iacc))))
+                                              (else
+                                               (let* ((ev (%mir-sccp-eval-inst inst cenv))
+                                                      (next-env
+                                                       (if ev
+                                                           (if (assq (car ev) cenv)
+                                                               (map (lambda (p) (if (eq? (car p) (car ev)) ev p)) cenv)
+                                                               (cons ev cenv))
+                                                           cenv))
+                                                      (new-inst
+                                                       (if (and ev
+                                                                (not (eq? op '%mov))
+                                                                (pair? (cdr ev))
+                                                                (eq? (car (cdr ev)) 'const))
+                                                           (let* ((rw (%mir-inst-def-and-uses inst))
+                                                                  (dst-opnd (if (memq op '(%trunc %zext %sext %fneg %fpext %fptrunc %load-typed))
+                                                                                (list-ref inst 2)
+                                                                                (list-ref inst 1))))
+                                                             (if (and (not (list-ref rw 4)) (not (list-ref rw 5)))
+                                                                 (list '%mov dst-opnd (cdr (cdr ev)))
+                                                                 inst))
+                                                           inst)))
+                                                 (rw-loop (cdr is) next-env (cons new-inst iacc))))))))))
+                              (rloop (cdr bs)
+                                     (cons (cons '%block (cons lbl (cons (caddr bnode) rewritten-insts))) acc)))))))))
+          (if (equal? new-blocks blocks) blocks new-blocks)))))
+
+(define (mir-ssa-sccp-optimize ir)
+  (%mir-transform-fn-blocks ir braun-ssa-sccp-blocks))
+
+(define (braun-ssa-sccp ir)
+  (mir-ssa-sccp-optimize ir))
+
+;;; -----------------------------------------------------------------------
+;;; Dominator-Scoped SSA Global Value Numbering (GVN - Issue #973)
+;;; -----------------------------------------------------------------------
+
+(define (%mir-opnd-key-str x)
+  (cond
+    ((symbol? x) (symbol->string x))
+    ((number? x) (number->string x))
+    ((pair? x) (string-append "(" (%mir-opnd-key-str (car x)) " " (%mir-opnd-key-str (cdr x)) ")"))
+    ((null? x) "()")
+    (else "?")))
+
+(define (%mir-gvn-norm-commutative op a1 a2)
+  (if (and (memq op '(%add %raw-add %imul %raw-mul %bit-and %bit-or %bit-xor))
+           (string>? (%mir-opnd-key-str a1) (%mir-opnd-key-str a2)))
+      (cons a2 a1)
+      (cons a1 a2)))
+
+(define (%mir-gvn-resolve-leader opnd leaders)
+  (let ((v (%mir-vreg-id opnd)))
+    (if v
+        (let ((hit (assq v leaders)))
+          (if hit (cdr hit) opnd))
+        opnd)))
+
+(define (%mir-gvn-count-defs blocks)
+  (let ((counts-box (cons '() '())))
+    (define (bump! v)
+      (if v
+          (let ((e (assq v (car counts-box))))
+            (if e (set-cdr! e (+ (cdr e) 1))
+                (set-car! counts-box (cons (cons v 1) (car counts-box)))))))
+    (for-each
+     (lambda (b)
+       (for-each bump! (%mir-block-param-ids b))
+       (for-each (lambda (inst) (bump! (car (%mir-inst-def-and-uses inst))))
+                 (cdddr b)))
+     blocks)
+    (car counts-box)))
+
+(define (%mir-gvn-is-single-def? v def-counts)
+  (let ((e (and v (assq v def-counts))))
+    (and e (= (cdr e) 1))))
+
+(define (braun-ssa-gvn-blocks blocks)
+  (if (or (not (%mir-block-list? blocks)) (null? blocks))
+      blocks
+      (let* ((graph (%mir-build-cfg-graph blocks))
+             (order (list-ref graph 0))
+             (idoms (list-ref graph 3))
+             (def-counts (%mir-gvn-count-defs blocks))
+             ;; Build dominator tree children list: ((parent child1 child2 ...) ...)
+             (dom-children
+              (let ((tbl (map (lambda (b) (cons b '())) order)))
+                (for-each
+                 (lambda (e)
+                   (let ((child (car e)) (parent (cdr e)))
+                     (if (and parent (not (eq? child parent)))
+                         (let ((pe (assq parent tbl)))
+                           (if pe (set-cdr! pe (append (cdr pe) (list child))))))))
+                 idoms)
+                tbl))
+             (out-blocks-box (cons '() '()))
+             (changed-box (cons #f '())))
+        ;; Dominator-tree DFS preserving lexically scoped expr-table and leader-map
+        (let dfs ((lbl (car order)) (expr-tbl '()) (leaders '()) (epoch 0))
+          (let* ((bnode (let loop ((bs blocks)) (if (eq? (cadar bs) lbl) (car bs) (loop (cdr bs)))))
+                 (new-insts-box (cons '() '())))
+            (let iloop ((is (cdddr bnode)) (et expr-tbl) (ld leaders) (ep epoch) (acc '()))
+              (if (null? is)
+                  (begin
+                    (set-car! out-blocks-box
+                              (cons (cons lbl (cons '%block (cons lbl (cons (caddr bnode) (reverse acc)))))
+                                    (car out-blocks-box)))
+                    (let ((ce (assq lbl dom-children)))
+                      (if ce
+                          (for-each (lambda (child) (dfs child et ld ep)) (cdr ce)))))
+                  (let* ((inst (car is))
+                         (op (and (pair? inst) (car inst)))
+                         (len (if (pair? inst) (length inst) 0)))
+                    (cond
+                      ;; Memory barriers, calls, stores advance memory epoch
+                      ((and (pair? inst)
+                            (memq op '(%store %store-byte %store-typed %global-set!
+                                       %direct-call %c-call %call-foreign %call-indirect %call-closure
+                                       %syscall %atomic-cas! %inline-asm %alloc %managed-alloc
+                                       %store-values-buf %dispatch-consumer)))
+                       (iloop (cdr is) et ld (+ ep 1) (cons inst acc)))
+                      ;; Copy propagation (%mov dst src) for single-def dst -> leader
+                      ((and (eq? op '%mov) (= len 3)
+                            (%mir-vreg-id (list-ref inst 1))
+                            (%mir-gvn-is-single-def? (%mir-vreg-id (list-ref inst 1)) def-counts))
+                       (let* ((dv (%mir-vreg-id (list-ref inst 1)))
+                              (src (list-ref inst 2))
+                              (sv (%mir-vreg-id src))
+                              (canon-src (if (and sv (assq sv ld)) (cdr (assq sv ld)) src))
+                              (new-inst (if (equal? canon-src src) inst (list '%mov (list-ref inst 1) canon-src)))
+                              (can-alias-src? (or (and (%mir-vreg-id canon-src) (%mir-gvn-is-single-def? (%mir-vreg-id canon-src) def-counts))
+                                                  (integer? canon-src))))
+                         (if (not (equal? new-inst inst)) (set-car! changed-box #t))
+                         (iloop (cdr is) et
+                                (if (and can-alias-src? (%mir-vreg-id canon-src))
+                                    (cons (cons dv canon-src) ld)
+                                    ld)
+                                ep
+                                (cons new-inst acc))))
+                      ;; Pure 2-operand unary/cast/global-addr with single-def vreg destination
+                      ((and (memq op '(%trunc %zext %sext %fneg %fpext %fptrunc %sitofp %uitofp %fptosi %fptoui %global-addr %code-ref %str-ref))
+                            (let ((rw (%mir-inst-def-and-uses inst)))
+                              (and (car rw) (%mir-gvn-is-single-def? (car rw) def-counts))))
+                       (let* ((dv (car (%mir-inst-def-and-uses inst)))
+                              (dst-opnd (if (memq op '(%trunc %zext %sext %fneg %fpext %fptrunc)) (list-ref inst 2) (list-ref inst 1)))
+                              (key (cond
+                                     ((memq op '(%global-addr %code-ref %str-ref))
+                                      (list op (list-ref inst 2)))
+                                     ((memq op '(%trunc %zext %sext %fneg %fpext %fptrunc))
+                                      (list op (list-ref inst 1) (%mir-gvn-resolve-leader (list-ref inst 3) ld)))
+                                     (else
+                                      (list op (%mir-gvn-resolve-leader (list-ref inst 2) ld)))))
+                              (hit (assoc key et)))
+                         (if hit
+                             (begin
+                               (set-car! changed-box #t)
+                               (iloop (cdr is) et (cons (cons dv (cdr hit)) ld) ep
+                                      (cons (list '%mov dst-opnd (cdr hit)) acc)))
+                             (iloop (cdr is) (cons (cons key dst-opnd) et) ld ep (cons inst acc)))))
+                      ;; Pure same-epoch memory load (%load / %load-byte-zx / %load-typed) (THREAT-973-2)
+                      ((and (memq op '(%load %load-byte-zx %load-typed))
+                            (let ((rw (%mir-inst-def-and-uses inst)))
+                              (and (car rw) (%mir-gvn-is-single-def? (car rw) def-counts))))
+                       (let* ((rw (%mir-inst-def-and-uses inst))
+                              (dv (car rw))
+                              (dst-opnd (if (eq? op '%load-typed) (list-ref inst 2) (list-ref inst 1)))
+                              (base (if (eq? op '%load-typed) (list-ref inst 3) (list-ref inst 2)))
+                              (off  (if (eq? op '%load-typed) (list-ref inst 4) (list-ref inst 3)))
+                              (cbase (%mir-gvn-resolve-leader base ld))
+                              (key (list op (if (eq? op '%load-typed) (list-ref inst 1) 'i64) cbase off ep))
+                              (hit (and (not (eq? cbase '%rsp)) (assoc key et))))
+                         (if hit
+                             (begin
+                               (set-car! changed-box #t)
+                               (iloop (cdr is) et (cons (cons dv (cdr hit)) ld) ep
+                                      (cons (list '%mov dst-opnd (cdr hit)) acc)))
+                             (iloop (cdr is)
+                                    (if (eq? cbase '%rsp) et (cons (cons key dst-opnd) et))
+                                    ld ep (cons inst acc)))))
+                      ;; Binary 3/4-arg %shr (write-only dst)
+                      ((and (eq? op '%shr) (= len 4)
+                            (%mir-vreg-id (list-ref inst 1))
+                            (%mir-gvn-is-single-def? (%mir-vreg-id (list-ref inst 1)) def-counts))
+                       (let* ((dst-opnd (list-ref inst 1))
+                              (dv (%mir-vreg-id dst-opnd))
+                              (a1 (%mir-gvn-resolve-leader (list-ref inst 2) ld))
+                              (a2 (%mir-gvn-resolve-leader (list-ref inst 3) ld))
+                              (key (list '%shr a1 a2))
+                              (hit (assoc key et)))
+                         (if hit
+                             (begin
+                               (set-car! changed-box #t)
+                               (iloop (cdr is) et (cons (cons dv (cdr hit)) ld) ep
+                                      (cons (list '%mov dst-opnd (cdr hit)) acc)))
+                             (iloop (cdr is) (cons (cons key dst-opnd) et) ld ep (cons inst acc)))))
+                      ;; 2-address (%mov dst s1) followed immediately by (op dst s2) where def-count(dst) == 2
+                      ((and (memq op '(%add %raw-add %sub %raw-sub %imul %raw-mul %bit-and %bit-or %bit-xor %shl %sar))
+                            (= len 3)
+                            (%mir-vreg-id (list-ref inst 1))
+                            (let ((e (assq (%mir-vreg-id (list-ref inst 1)) def-counts)))
+                              (and e (= (cdr e) 2)))
+                            (pair? acc)
+                            (pair? (car acc))
+                            (eq? (caar acc) '%mov)
+                            (= (length (car acc)) 3)
+                            (eq? (%mir-vreg-id (cadar acc)) (%mir-vreg-id (list-ref inst 1))))
+                       (let* ((dst-opnd (list-ref inst 1))
+                              (s1 (%mir-gvn-resolve-leader (caddar acc) ld))
+                              (s2 (%mir-gvn-resolve-leader (list-ref inst 2) ld))
+                              (np (%mir-gvn-norm-commutative op s1 s2))
+                              (key (list op (car np) (cdr np)))
+                              (hit (assoc key et)))
+                         (if hit
+                             (begin
+                               (set-car! changed-box #t)
+                               (iloop (cdr is) et ld ep
+                                      (cons (list '%mov dst-opnd (cdr hit)) acc)))
+                             (iloop (cdr is) (cons (cons key dst-opnd) et) ld ep (cons inst acc)))))
+                      (else
+                       (iloop (cdr is) et ld ep (cons inst acc)))))))))
+        (if (not (car changed-box))
+            blocks
+            (map (lambda (b)
+                   (let ((hit (assq (cadr b) (car out-blocks-box))))
+                     (if hit (cdr hit) b)))
+                 blocks)))))
+
+(define (mir-ssa-gvn-optimize ir)
+  (%mir-transform-fn-blocks ir braun-ssa-gvn-blocks))
+
+(define (braun-ssa-gvn ir)
+  (mir-ssa-gvn-optimize ir))
+
+;;; -----------------------------------------------------------------------
+;;; Aggressive Dead Code Elimination (ADCE - Issue #973)
+;;; -----------------------------------------------------------------------
+
+(define (braun-ssa-adce-blocks blocks)
+  (if (or (not (%mir-block-list? blocks)) (null? blocks))
+      blocks
+      (let* ((entry-lbl (cadar blocks))
+             (num-blks (length blocks))
+             ;; Collect defs of every vreg id: (vreg-id -> list of (blk-lbl . inst-idx))
+             (def-sites-box (cons '() '()))
+             ;; Collect block params: (blk-lbl -> (p_0 p_1 ...))
+             (blk-params-map (map (lambda (b) (cons (cadr b) (caddr b))) blocks))
+             (param-origin-box (cons '() '())) ;; (vreg-id -> (blk-lbl . param-idx))
+             ;; Critical instruction tags: (blk-lbl . inst-idx)
+             (live-insts-box (cons '() '()))
+             (live-params-box (cons '() '())) ;; (blk-lbl . param-idx)
+             (wl-vregs-box (cons '() '()))
+             (seen-vregs-box (cons '() '())))
+        (define (enqueue-vreg! v)
+          (if (and v (not (memq v (car seen-vregs-box))))
+              (begin
+                (set-car! seen-vregs-box (cons v (car seen-vregs-box)))
+                (set-car! wl-vregs-box (cons v (car wl-vregs-box))))))
+        ;; 1. Index defs & seed critical instructions (THREAT-973-3)
+        (for-each
+         (lambda (bnode)
+           (let ((lbl (cadr bnode))
+                 (params (caddr bnode)))
+             (let ploop ((ps params) (pi 0))
+               (if (pair? ps)
+                   (let ((pv (%mir-vreg-id (car ps))))
+                     (if pv
+                         (begin
+                           (set-car! param-origin-box (cons (cons pv (cons lbl pi)) (car param-origin-box)))
+                           (if (eq? lbl entry-lbl)
+                               (begin
+                                 (set-car! live-params-box (cons (cons lbl pi) (car live-params-box)))
+                                 (enqueue-vreg! pv)))))
+                     (ploop (cdr ps) (+ pi 1)))))
+             (let iloop ((is (cdddr bnode)) (idx 0))
+               (if (pair? is)
+                   (let* ((inst (car is))
+                          (rw (%mir-inst-def-and-uses inst))
+                          (d (list-ref rw 0))
+                          (us (list-ref rw 1))
+                          (side? (list-ref rw 5))
+                          (tag (cons lbl idx)))
+                     (if d
+                         (let ((de (assq d (car def-sites-box))))
+                           (if de
+                               (set-cdr! de (cons tag (cdr de)))
+                               (set-car! def-sites-box (cons (list d tag) (car def-sites-box))))))
+                     (if side?
+                         (begin
+                           (set-car! live-insts-box (cons tag (car live-insts-box)))
+                           (for-each enqueue-vreg! us)))
+                     (iloop (cdr is) (+ idx 1)))))))
+         blocks)
+        ;; Also seed operands of conditional branches / switch / return / jump args to entry or live params
+        ;; Note: terminators have side? = #t EXCEPT (%jump ...) args are only needed if receiver param is live!
+        ;; Re-scan terminators accurately: only enqueue terminator cond/val directly, not dead %jump args.
+        ;; Because generic else clause in %mir-inst-def-and-uses scanned all vregs in terminators,
+        ;; refine worklist by tracking only cond/val of terminators + lazy param-arg edges!
+        (let* ((inst-map
+                (let ml ((bs blocks) (acc '()))
+                  (if (null? bs) acc
+                      (let ((lbl (cadar bs)))
+                        (ml (cdr bs)
+                            (let il ((is (cdddar bs)) (idx 0) (a2 acc))
+                              (if (null? is) a2
+                                  (il (cdr is) (+ idx 1) (cons (cons (cons lbl idx) (car is)) a2)))))))))
+               ;; Incoming edges list: (target-lbl . (args1 args2 ...))
+               (in-edges-box (cons '() '())))
+          (for-each
+           (lambda (bnode)
+             (let ((last-i (%mir-block-last-inst (cdddr bnode))))
+               (for-each
+                (lambda (e)
+                  (let ((tlbl (car e)) (args (cdr e)))
+                    (if (pair? args)
+                        (let ((ee (assq tlbl (car in-edges-box))))
+                          (if ee
+                              (set-cdr! ee (cons args (cdr ee)))
+                              (set-car! in-edges-box (cons (list tlbl args) (car in-edges-box))))))))
+                (%mir-extract-term-edges last-i #f))))
+           blocks)
+          ;; Worklist closure over def-use & live block params
+          (let wl-loop ()
+            (if (pair? (car wl-vregs-box))
+                (let ((v (caar wl-vregs-box)))
+                  (set-car! wl-vregs-box (cdar wl-vregs-box))
+                  ;; 1. Mark all defs of v live
+                  (let ((de (assq v (car def-sites-box))))
+                    (if de
+                        (for-each
+                         (lambda (tag)
+                           (if (not (member tag (car live-insts-box)))
+                               (let* ((inst (cdr (assoc tag inst-map)))
+                                      (us (list-ref (%mir-inst-def-and-uses inst) 1)))
+                                 (set-car! live-insts-box (cons tag (car live-insts-box)))
+                                 (for-each enqueue-vreg! us))))
+                         (cdr de))))
+                  ;; 2. If v is a block parameter (lbl . pi), mark corresponding incoming jump args live
+                  (let ((po (assq v (car param-origin-box))))
+                    (if po
+                        (let ((pblk (cadr po))
+                              (pidx (cddr po)))
+                          (if (not (member (cdr po) (car live-params-box)))
+                              (set-car! live-params-box (cons (cdr po) (car live-params-box))))
+                          (let ((ie (assq pblk (car in-edges-box))))
+                            (if ie
+                                (for-each
+                                 (lambda (args)
+                                   (if (< pidx (length args))
+                                       (enqueue-vreg! (%mir-vreg-id (list-ref args pidx)))))
+                                 (cdr ie)))))))
+                  (wl-loop))))
+          ;; Sweep: keep only live instructions, and prune dead non-entry block params & matching edge args
+          (let* ((live-tags (car live-insts-box))
+                 (live-ps (car live-params-box))
+                 (filter-by-live-params
+                  (lambda (target-lbl vals)
+                    (let* ((pe (assq target-lbl blk-params-map))
+                           (ps (if pe (cdr pe) '())))
+                      (if (or (eq? target-lbl entry-lbl) (not (= (length ps) (length vals))))
+                          vals
+                          (let loop ((xs vals) (pi 0) (acc '()))
+                            (if (null? xs)
+                                (reverse acc)
+                                (loop (cdr xs) (+ pi 1)
+                                      (if (member (cons target-lbl pi) live-ps)
+                                          (cons (car xs) acc)
+                                          acc))))))))
+                 (prune-term-args
+                  (lambda (term)
+                    (if (not (pair? term))
+                        term
+                        (case (car term)
+                          ((%jump)
+                           (if (pair? (cddr term))
+                               (list '%jump (cadr term) (filter-by-live-params (cadr term) (caddr term)))
+                               term))
+                          ((%jump-if)
+                           (if (> (length term) 4)
+                               (list '%jump-if (cadr term)
+                                     (caddr term) (filter-by-live-params (caddr term) (list-ref term 3))
+                                     (list-ref term 4) (filter-by-live-params (list-ref term 4) (list-ref term 5)))
+                               term))
+                          ((%jump-if-false)
+                           (if (pair? (cdddr term))
+                               (list '%jump-if-false (cadr term) (caddr term)
+                                     (filter-by-live-params (caddr term) (cadddr term)))
+                               term))
+                          ((%switch)
+                           (let ((has-da? (= (length term) 5)))
+                             (if has-da?
+                                 (list '%switch (cadr term) (caddr term)
+                                       (filter-by-live-params (caddr term) (list-ref term 3))
+                                       (map (lambda (c)
+                                              (if (and (pair? c) (pair? (cdr c)) (pair? (cddr c)))
+                                                  (list (car c) (cadr c) (filter-by-live-params (cadr c) (caddr c)))
+                                                  c))
+                                            (list-ref term 4)))
+                                 term)))
+                          (else term)))))
+                 (swept
+                  (map (lambda (bnode)
+                         (let* ((lbl (cadr bnode))
+                                (new-params (filter-by-live-params lbl (caddr bnode)))
+                                (new-insts
+                                 (let flt ((xs (cdddr bnode)) (idx 0) (acc '()))
+                                   (if (null? xs)
+                                       (reverse acc)
+                                       (let ((inst (car xs)))
+                                         (flt (cdr xs) (+ idx 1)
+                                              (if (member (cons lbl idx) live-tags)
+                                                  (cons (prune-term-args inst) acc)
+                                                  acc)))))))
+                           (cons '%block (cons lbl (cons new-params new-insts)))))
+                       blocks)))
+            (if (equal? swept blocks) blocks swept))))))
+
+(define (mir-ssa-adce-optimize ir)
+  (%mir-transform-fn-blocks ir braun-ssa-adce-blocks))
+
+(define (braun-ssa-adce ir)
+  (mir-ssa-adce-optimize ir))

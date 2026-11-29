@@ -262,6 +262,15 @@
   lir-fuse-branches
   lir-regalloc-inst-branches-to-cold-slow?
   lir-peephole-optimize
+  lir-compact-stack-slots
+  lir-collect-escaped-stack-ivs
+  lir-pass-133a-const-fold
+  lir-pass-133b-window-peephole
+  lir-pass-133c-ext-fold
+  lir-pass-133d-stack-forward
+  lir-pass-133e-dse
+  lir-pass-133f-linear-scan
+  lir-pass-133g-reg-coalesce
   *x86-cold-asm-insts*
   lir-physical-register-sym?
   lir-virtual-register?
@@ -295,6 +304,18 @@
   lir-to-mir-ssa
   braun-ssa-transform-program
   lower-mir-ssa-to-mach-lir
+  braun-dominates?
+  braun-detect-natural-loops
+  pm-compute-loop-info
+  braun-ensure-loop-preheader
+  mir-ssa-licm-optimize
+  braun-ssa-licm
+  mir-ssa-sccp-optimize
+  braun-ssa-sccp
+  mir-ssa-gvn-optimize
+  braun-ssa-gvn
+  mir-ssa-adce-optimize
+  braun-ssa-adce
   *c99-lower-mir-hook*
   *c99-lower-abi-hook*
   *c99-lower-inline-asm-hook*

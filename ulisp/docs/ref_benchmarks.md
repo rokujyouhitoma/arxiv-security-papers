@@ -1,6 +1,6 @@
 # ULisp ベンチマーク・性能実測リファレンス (`ref_benchmarks.md`)
 
-- **最終計測・更新日**: `2026-11-29`
+- **最終計測・更新日**: `2026-11-30`
 - **関連設計仕様書**:
   - [DSN-33 (ULisp 包括設計仕様書)](../../docs/designs/DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
   - [DSN-33-13 (Typed Machine LIR & マルチターゲットバックエンド設計)](../../docs/designs/DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)
@@ -30,6 +30,9 @@
   - [#985 (`090_rtyper` セーフポイント透過アンボックス化 ＆ TRMC `+` / 帰納基底展開 / Unboxed Fast-Call ABI)](../../docs/issues/closed/985-enable-safepoint-transparent-rtyper-unboxing-and-unboxed-fast-call-abi.md)
   - [#986 (Scheme カウントループ物理レジスタ固定・SCEV 閉形式展開 ＆ インライン境界最適化)](../../docs/issues/closed/986-pin-scheme-counted-loop-registers-and-hoist-cold-safepoints.md)
   - [#987 (Freestanding セクション分割・`--gc-sections` 導入 ＆ Pass 144 Dead Section GC)](../../docs/issues/closed/987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md)
+  - [#973 (`L_mir_ssa` SCCP・GVN・ADCE 実装 ＆ Pass 133 単一責務パス分解)](../../docs/issues/closed/973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md)
+  - [#976 (`'loop-info` 自然ループ解析 ＆ SSA LICM パス導入)](../../docs/issues/closed/976-implement-ssa-loop-analysis-and-licm-pass.md)
+  - [#983 (C99 SSA `mem2reg` 拡張・複雑 CFG レジスタ割付・部分エスケープ DSE・スロット圧縮)](../../docs/issues/closed/983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md)
 
 ---
 
@@ -49,28 +52,30 @@
 
 ### 2.1 バイナリサイズ・ELF セクション・機械語命令数の比較と最適化推移
 
-> **補足（#928 / #987 以降の測定形式と GCC 比較）**: #927 以前はホスト `ld` による動的リンク ELF だったため `lua_ulisp` に Lua 33 TU 分のみのセクションが含まれていました。#928 以降の `lua_ulisp` は Pass 144 自前静的 ELF リンカで ULisp 自前ビルド `musl libc`（220 メンバ）と完全静的リンクし、ELF セクションヘッダを省略した 2 本の `PT_LOAD` セグメント直出力形式（2026-11-29 Step 2 完了時点: `R E`: `368,640 B`, `RW`: ファイル `23,568 B` / メモリ `28,424 B`、**計 `392,208 B`**）となっています。一方 `lua_gcc`（`313,904 B`）は `glibc` 動的リンク版です。Lua 33 TU 単体のオブジェクト `size -B` `.text` 合算値は **`233,383 B`**（`readelf -SW` 純粋 `.text` は **`221,996 B`**、`.rodata = 11,387 B`）であり、同一条件の GCC 13.3 `-O2 -c` 33 TU `size -B` 合算値（**`245,201 B`**）および従来基準 `lua_gcc` `.text`（`267,873 B`）の**双方を下回りました（-4.8% 〜 -12.9%）**。
+> **補足（#928 / #987 / #983 以降の測定形式と GCC 比較）**: #927 以前はホスト `ld` による動的リンク ELF だったため `lua_ulisp` に Lua 33 TU 分のみのセクションが含まれていました。#928 以降の `lua_ulisp` は Pass 144 自前静的 ELF リンカで ULisp 自前ビルド `musl libc`（220 メンバ）と完全静的リンクし、ELF セクションヘッダを省略した 2 本の `PT_LOAD` セグメント直出力形式（2026-11-30 Step 3 完了時点: `R E`: `364,544 B`, `RW`: ファイル `23,568 B` / メモリ `28,424 B`、**計 `388,112 B`**）となっています。一方 `lua_gcc`（`313,904 B`）は `glibc` 動的リンク版です。Lua 33 TU 単体のオブジェクト `size -B` `.text` 合算値は **`227,934 B`**（純粋 `.text` = **`216,547 B`**、`.rodata = 11,387 B`）であり、同一条件の GCC 13.3 `-O2 -c` 33 TU `size -B` 合算値（**`245,201 B`**）および従来基準 `lua_gcc` `.text`（`267,873 B`）の**双方を下回りました（-7.0% 〜 -14.9%）**。
 
-| 指標 (Metric) | `lua_gcc` (GCC 13.3 `-O2`) | `lua_ulisp` (Initial #925) | `lua_ulisp` (After #934) | `lua_ulisp` (After #927) | `#928–#981` (2026-11-28) | **最新 2026-11-29 Step 2 (#982/#984/#987)** | `#928–#981` → 最新 変化 | 現在の対 GCC 比率 |
+| 指標 (Metric) | `lua_gcc` (GCC 13.3 `-O2`) | `lua_ulisp` (Initial #925) | `lua_ulisp` (After #927) | `#928–#981` (2026-11-28) | Step 2 (`#982/#984/#987`) | **最新 2026-11-30 Step 3 (#983/#973/#976)** | Step 2 → 最新 変化 (`#981`比) | 現在の対 GCC 比率 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total ELF File Size** | 313,904 B *(動的)* | 1,048,592 B | 696,336 B | 520,208 B | 667,592 B *(静的 musl 込)* | **392,208 B** *(静的 `musl libc` 込)* | **-275,384 B (-41.2%)** | **1.25x** *(静的 libc 込)* |
-| **`.text` (33 Lua TUs `.o`, `size -B`)** | 267,873 B *(33 `.o` GCC `-O2`: 245,201 B)* | 975,001 B | 622,032 B | 445,141 B | 398,477 B | **233,383 B** *(純 `.text` `221,996 B`)* | **-165,094 B (-41.4%)** | **0.87x** *(対 33 `.o`: **0.95x 勝利**)* |
-| **`.data` (33 Lua TUs `.o`)** | 6,064 B | 6,264 B | 6,264 B | 6,264 B | 4,952 B | **4,952 B** | ±0 B | **0.82x** |
-| **`.bss` (33 Lua TUs `.o`)** | 56 B | 64 B | 64 B | 64 B | 16 B | **16 B** | ±0 B | **0.29x** |
-| **総機械語命令数 (`objdump -d`)** | 50,180 命令 | 322,305 命令 | 148,632 命令 | 102,456 命令 | 98,665 命令 | **57,975 命令** *(Lua 33 `.o`)* | **-40,690 命令 (-41.2%)** | **1.16x** |
-| **`sub/add rsp` 命令数** | 889 命令 | — | — | — | 1,956 命令 | **1,950 命令** *(Lua 33 `.o`)* | -6 命令 | **2.19x** |
-| **`xor r10, r10` / `%al` setup** | 2 / 0 命令 | — | — | 0 / — | 0 / 0 命令 | **0 / 0 命令** | ±0 | **0.00x / 1.00x** |
-| **`%rsp` 相対命令数 (`[rsp...]`)** | 2,319 命令 | — | 23,730 命令 | 22,020 命令 | 21,222 命令 | **13,510 命令 (`23.3%`)** | **-7,712 命令 (-36.3%)** | — |
-| ├ `%rsp` ストア命令数 (`rsp_store`) | 916 命令 | — | 6,955 命令 | 6,802 命令 | 6,489 命令 | **5,448 命令** | **-1,041 命令 (-16.0%)** | — |
-| **`movsxd` 命令数 (`objdump -M intel`)** | — | — | — | — | — | **3,744 命令** *(Lua 33 `.o`)* | — | — |
-| **`nop` パディング命令数** | 2,116 命令 | 130,175 命令 | 8,084 命令 | 7,584 命令 | 8,071 命令 | **0 命令 (`0.00%`)** | **-8,071 命令 (-100%)** | **0.00x** |
+| **Total ELF File Size** | 313,904 B *(動的)* | 1,048,592 B | 520,208 B | 667,592 B *(静的 musl 込)* | 392,208 B | **388,112 B** *(静的 `musl libc` 込)* | -4,096 B **(-41.9%)** | **1.24x** *(静的 libc 込)* |
+| **`.text` (33 Lua TUs `.o`, `size -B`)** | 267,873 B *(33 `.o` GCC `-O2`: 245,201 B)* | 975,001 B | 445,141 B | 398,477 B | 233,383 B | **227,934 B** *(純 `.text` `216,547 B`)* | -5,449 B **(-42.8%)** | **0.85x** *(対 33 `.o`: **0.93x 勝利**)* |
+| **`.data` (33 Lua TUs `.o`)** | 6,064 B | 6,264 B | 6,264 B | 4,952 B | 4,952 B | **4,952 B** | ±0 B | **0.82x** |
+| **`.bss` (33 Lua TUs `.o`)** | 56 B | 64 B | 64 B | 16 B | 16 B | **16 B** | ±0 B | **0.29x** |
+| **総機械語命令数 (`objdump -d`)** | 50,180 命令 | 322,305 命令 | 102,456 命令 | 98,665 命令 | 57,975 命令 | **56,408 命令** *(Lua 33 `.o`)* | -1,567 **(-42.8%)** | **1.12x** |
+| **`sub/add rsp` 命令数** | 889 命令 | — | — | 1,956 命令 | 1,950 命令 | **1,922 命令** *(Lua 33 `.o`)* | -28 命令 | **2.16x** |
+| **`%rsp` 相対命令数 (`[rsp...]`)** | 2,319 命令 | — | 22,020 命令 | 21,222 命令 | 13,510 命令 | **12,283 命令 (`21.8%`)** | -1,227 **(-42.1%)** | — |
+| ├ `%rsp` ストア命令数 (`rsp_store`) | 916 命令 | — | 6,802 命令 | 6,489 命令 | 5,448 命令 | **4,470 命令** | -978 **(-31.1%)** | — |
+| **`movsxd` 命令数 (`objdump -M intel`)** | — | — | — | — | 3,744 命令 | **3,729 命令** *(Lua 33 `.o`)* | -15 命令 | — |
+| **`nop` パディング命令数** | 2,116 命令 | 130,175 命令 | 7,584 命令 | 8,071 命令 | 0 命令 | **0 命令 (`0.00%`)** | **-100%** | **0.00x** |
+
+- **主要重量 TU 別 `%rsp` 命令数内訳（Step 3 完了時、全 33 TU 合計 `12,283` 命令）**:
+  - `lvm.o`: `1,873` / `lcode.o`: `1,086` / `lparser.o`: `1,064` / `lstrlib.o`: `1,040` / `lapi.o`: `748` / `lauxlib.o`: `660` / `lgc.o`: `612` / `ldebug.o`: `505` / `ldo.o`: `456` / `liolib.o`: `398` / `ltable.o`: `378`
 
 ```mermaid
 xychart-beta
     title "Lua 5.4.7 .text Code Size Progression (KB)"
-    x-axis ["lua_gcc", "#925 Init", "After #933", "After #934", "After #935", "After #936", "After #927", "2026-11-28", "2026-11-29 Step 2"]
+    x-axis ["lua_gcc", "#925 Init", "After #933", "After #934", "After #935", "After #936", "After #927", "2026-11-28", "Step 2", "Step 3"]
     y-axis "Code Size (.text KB)" 0 --> 1000
-    bar [261.6, 952.1, 832.2, 607.5, 542.1, 507.5, 434.7, 389.1, 227.9]
+    bar [261.6, 952.1, 832.2, 607.5, 542.1, 507.5, 434.7, 389.1, 227.9, 222.6]
 ```
 
 ---
@@ -81,33 +86,43 @@ xychart-beta
 
 > ※ `lua_ulisp` はホスト `glibc` ではなく **ULisp コンパイル版 `musl libc` (`#928`)** を静的リンクしているため、文字列操作・`malloc`・`libm` 計算も含めて全ユーザ空間コードが ULisp 生成コードとして計測されています。
 
-| スイート / モジュール | `lua_gcc` (GCC `-O2`) | `lua_ulisp` (After #927) | `lua_ulisp` (2026-11-28) | **最新 `lua_ulisp` (2026-11-29 Step 2)** | 対 GCC 比率 (最新) | 検証ステータス |
+| スイート / モジュール | `lua_gcc` (GCC `-O2`) | `lua_ulisp` (2026-11-28) | Step 2 (`2026-11-29`) | **最新 `lua_ulisp` (2026-11-30 Step 3)** | 対 GCC 比率 (最新) | 検証ステータス |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Official `all.lua` (`_U=true`, 全 26 モジュール合計)** | 0.510 s | 0.870 s | 1.280 s | **0.950 s** | **1.86x** | PASS (`final OK !!!`) |
-| **Heavy `big.lua` (非 soft 大規模テーブル＆コルーチン)** | 0.104 s | 0.198 s | 0.363 s | **0.235 s** | **2.25x** | PASS |
-| `all.lua` module: `calls.lua` | 0.0669 s | 0.2011 s | 0.2770 s | **0.1576 s** | **2.36x** | PASS |
-| `all.lua` module: `locals.lua` | 0.1052 s | 0.1266 s | 0.2277 s | **0.2017 s** | **1.92x** | PASS |
-| `all.lua` module: `cstack.lua` | 0.0732 s | 0.0942 s | 0.1304 s | **0.1210 s** | **1.65x** | PASS |
-| `all.lua` module: `constructs.lua` | 0.0301 s | 0.0618 s | 0.0885 s | **0.0807 s** | **2.68x** | PASS |
-| `all.lua` module: `db.lua` | 0.0254 s | 0.0507 s | 0.0623 s | **0.0403 s** | **1.59x** | PASS |
-| `all.lua` module: `math.lua` | 0.0130 s | 0.0410 s | 0.0739 s | **0.0489 s** | **3.76x** | PASS |
-| `all.lua` module: `sort.lua` | 0.0166 s | 0.0388 s | 0.0372 s | **0.0256 s** | **1.54x** | PASS |
-| `all.lua` module: `nextvar.lua` | 0.0143 s | 0.0221 s | 0.0371 s | **0.0355 s** | **2.48x** | PASS |
-| `all.lua` module: `errors.lua` | 0.0047 s | 0.0096 s | 0.0171 s | **0.0128 s** | **2.73x** | PASS |
+| **Official `all.lua` (`_U=true`, 全 26 モジュール合計)** | 0.460 s | 1.280 s | 0.950 s | **0.900 s** | **1.96x** | PASS (`final OK !!!`) |
+| **Heavy `big.lua` (非 soft 大規模テーブル＆コルーチン)** | 0.104 s | 0.363 s | 0.235 s | **0.247 s** | **2.37x** | PASS |
+| `all.lua` module: `calls.lua` | 0.0646 s | 0.2770 s | 0.1576 s | **0.1148 s** | **1.78x** | PASS |
+| `all.lua` module: `locals.lua` | 0.1004 s | 0.2277 s | 0.2017 s | **0.1954 s** | **1.95x** | PASS |
+| `all.lua` module: `cstack.lua` | 0.0751 s | 0.1304 s | 0.1210 s | **0.1212 s** | **1.61x** | PASS |
+| `all.lua` module: `constructs.lua` | 0.0291 s | 0.0885 s | 0.0807 s | **0.0561 s** | **1.93x** | PASS |
+| `all.lua` module: `db.lua` | 0.0227 s | 0.0623 s | 0.0403 s | **0.0368 s** | **1.62x** | PASS |
+| `all.lua` module: `math.lua` | 0.0124 s | 0.0739 s | 0.0489 s | **0.0454 s** | **3.65x** | PASS |
+| `all.lua` module: `sort.lua` | 0.0160 s | 0.0372 s | 0.0256 s | **0.0228 s** | **1.43x** | PASS |
+| `all.lua` module: `nextvar.lua` | 0.0132 s | 0.0371 s | 0.0355 s | **0.0330 s** | **2.49x** | PASS |
+| `all.lua` module: `errors.lua` | 0.0047 s | 0.0171 s | 0.0128 s | **0.0113 s** | **2.39x** | PASS |
 
 ---
 
-### 2.3 決定論的 Lua VM マイクロベンチマーク比較 (`os.clock()`, 2026-11-29 実測)
+### 2.3 決定論的 Lua VM マイクロベンチマーク比較 (`os.clock()`, 2026-11-30 実測)
 
-5 種類の代表的な VM ワークロードにおける `lua_gcc` vs `lua_ulisp`（ULisp 自前ビルド `musl libc` 静的リンク版）の実行時間および出力チェックサム完全一致検証：
+#### (A) 公式 E2E ハーネス (`test_lua_selfhost_e2e.sh`) 5 種ワークロード
 
-| ワークロード | 内容・反復回数 | `lua_gcc` (s) | `lua_ulisp` (After #927) | `lua_ulisp` (2026-11-28) | **最新 `lua_ulisp` (2026-11-29 Step 2)** | 対 GCC 比率 (最新) | チェックサム完全一致検証 |
+| ワークロード | 内容・反復回数 | `lua_gcc` (s) | `lua_ulisp` (2026-11-28) | Step 2 (`2026-11-29`) | **最新 `lua_ulisp` (2026-11-30 Step 3)** | 対 GCC 比率 (最新) | チェックサム完全一致検証 |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| **`table_hash_array`** | 配列 25万件 + ハッシュ表 10万件 挿入＆探索 | 0.0872 s | 0.1229 s | 0.2304 s | **0.1556 s** | **1.78x** | Exact Match (`67500300000`) |
-| **`string_pattern_pack`** | `string.format` + `match` + `pack`/`unpack` 10万回 | 0.0996 s | 0.1924 s | 0.3448 s | **0.2725 s** | **2.74x** | Exact Match (`16250125000`) |
-| **`fib_recursion`** | 再帰関数呼び出し `fib(31)` (2,692,537 回呼び出し) | 0.0910 s | 0.2809 s | 0.3124 s | **0.1614 s** | **1.77x** | Exact Match (`1346269`) |
-| **`coroutine_gc_churn`** | コルーチン `resume`/`yield` + 短命テーブル 20万個 GC | 0.0290 s | 0.0774 s | 0.1269 s | **0.0974 s** | **3.36x** | Exact Match (`40000600000`) |
-| **`vm_arith_loop`** | 整数ビット演算 + IEEE754 浮動小数点ループ 500万回 | 0.0961 s | 0.3417 s | 0.4102 s | **0.1868 s** | **1.94x** | Exact Match (`37491572188592:625001.50`) |
+| **`vm_arith_loop`** | 整数ビット演算 + IEEE754 浮動小数点ループ 500万回 | 0.0927 s | 0.4102 s | 0.1868 s | **0.1699 s** | **1.83x** | Exact Match (`37491572188592:625001.50`) |
+| **`fib_recursion`** | 再帰関数呼び出し `fib(31)` (2,692,537 回呼び出し) | 0.0845 s | 0.3124 s | 0.1614 s | **0.1407 s** | **1.67x** | Exact Match (`1346269`) |
+| **`table_hash_array`** | 配列 25万件 + ハッシュ表 10万件 挿入＆探索 | 0.0830 s | 0.2304 s | 0.1556 s | **0.1560 s** | **1.88x** | Exact Match (`67500300000`) |
+| **`string_pattern_pack`** | `string.format` + `match` + `pack`/`unpack` 10万回 | 0.1053 s | 0.3448 s | 0.2725 s | **0.2266 s** | **2.15x** | Exact Match (`16250125000`) |
+| **`coroutine_gc_churn`** | コルーチン `resume`/`yield` + 短命テーブル 20万個 GC | 0.0270 s | 0.1269 s | 0.0974 s | **0.0892 s** | **3.31x** | Exact Match (`40000600000`) |
+
+#### (B) 計算・メモリ集約 5 種ベンチマーク（3回中央値, `os.clock()`）
+
+| ワークロード | `lua_gcc` (s) | **最新 `lua_ulisp` (s)** | 対 GCC 比率 | チェックサム一致 |
+| :--- | ---: | ---: | ---: | :---: |
+| **`fib(35)`** | 0.4738 s | **0.8074 s** | **1.70x** | Exact Match (`9227465`) |
+| **`mandelbrot(1000)`** | 0.5322 s | **0.9606 s** | **1.81x** | Exact Match (`397380`) |
+| **`sum_loop(50M)`** | 0.2651 s | **0.5405 s** | **2.04x** | Exact Match (`175000000`) |
+| **`table_hash(200k)`** | 0.2301 s | **0.3418 s** | **1.49x** | Exact Match (`60000300000`) |
+| **`closures(5M)`** | 0.4378 s | **1.7497 s** | **4.00x** | Exact Match (`12500040000000`) |
 
 ---
 
@@ -116,9 +131,9 @@ xychart-beta
 | ビルド対象 / 測定モード | 比較ベースライン (`no-PCH` / `gosh`) | 高速化後 (`with-PCH` / `bin/ulisp-cc`) | 高速化率 | バイナリ / `.o` 一致性 |
 | :--- | ---: | ---: | :---: | :--- |
 | **4-TU ヘッダ共有 C99 スイート (`test_c99_pch_and_opt.sh`, 2026-11-28 実測)** | 3,763 ms (`no-PCH`) | **2,796 ms (`with-PCH`)** | **1.35x (-25.7%)** | 全 4 TU `.o` `cmp -s` 100% ビット一致 |
-| **FUZZ_COUNT=500 (`-O2 -c`, `test_ulisp_cc_native`, 2026-11-29 実測)** | 82.218 s (`gosh`) | **3.048 s (`bin/ulisp-cc`)** | **26.97x 高速化** | C99 ファズ全 500 件 PASS |
-| **Lua 5.4.7 全 33 TU ビルド + リンク (`test_ulisp_cc_native`, 2026-11-29 実測)** | 56.093 s (`gosh`) | **4.201 s (`bin/ulisp-cc`)** | **13.35x 高速化** | 全 33 TU `.o` SHA-256 ビット一致・Pass 144 静的バイナリ同等 |
-| **Lua 5.4.7 `PROFILE_PHASES=1` (`JOBS=1` / `JOBS=4`, 2026-11-29 実測)** | 50,104.12 ms (`gosh JOBS=4`) | **7,625.57 ms (`JOBS=1`) / 4,788.59 ms (`JOBS=4`)** | **10.46x (`JOBS=4`)** | 全 33 TU `.o` + 静的バイナリ 34/34 SHA-256 一致・誤差 `< 0.08%` |
+| **FUZZ_COUNT=500 (`-O2 -c`, `test_ulisp_cc_native`, 2026-11-30 実測)** | 85.809 s (`gosh`) | **3.246 s (`bin/ulisp-cc`)** | **26.43x 高速化** | C99 ファズ全 500 件 PASS |
+| **Lua 5.4.7 全 33 TU ビルド + リンク (`test_ulisp_cc_native`, 2026-11-30 実測)** | 51.628 s (`gosh`) | **5.321 s (`bin/ulisp-cc`)** | **9.70x 高速化** | 全 33 TU `.o` SHA-256 ビット一致・Pass 144 静的バイナリ同等 |
+| **Lua 5.4.7 `PROFILE_PHASES=1` (`JOBS=1` / `JOBS=4`, 2026-11-30 実測)** | 45,361.77 ms (`gosh JOBS=4`) | **6,940.19 ms (`JOBS=1`) / 5,131.38 ms (`JOBS=4`)** | **8.84x (`JOBS=4`)** | 全 33 TU `.o` + 静的バイナリ 34/34 SHA-256 一致・誤差 `< 0.08%` |
 
 ---
 
@@ -139,27 +154,28 @@ xychart-beta
 | **[#971](../../docs/issues/closed/971-implement-general-inliner-and-frontend-fixpoint-optimization.md)・[#972](../../docs/issues/closed/972-implement-0-cfa-devirtualization-and-higher-order-monomorphization.md)** | 汎用インライナ + FE 不動点、0-CFA ＆ 高階関数単相化 | [050_cp0.scm](../frontend/050_cp0.scm), [080_annotator.scm](../frontend/080_annotator.scm), [090_rtyper.scm](../frontend/090_rtyper.scm), [110_closure_convert.scm](../frontend/110_closure_convert.scm) | **完了** | `Higher-Order Closure (1M)` **2.99 → 1.42 ms (-52.5%)**、`List (100k)` **1.35 ms** |
 | **[#981](../../docs/issues/closed/981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)** | `L_lir_core` 不動点共通化 ＆ `'core-lir` Verifier / StagePoly 契約厳格化 | [pass_manager.scm](../compiler/pass_manager.scm), [128_lir_branch_fusion.scm](../lir/128_lir_branch_fusion.scm), [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [090_rtyper.scm](../frontend/090_rtyper.scm) | **完了** | 3-Stage モジュラーブートストラップ完全一致・`ulisp-boot` **5.45 MB → 5.33 MB** |
 | **[#985](../../docs/issues/closed/985-enable-safepoint-transparent-rtyper-unboxing-and-unboxed-fast-call-abi.md)・[#986](../../docs/issues/closed/986-pin-scheme-counted-loop-registers-and-hoist-cold-safepoints.md)** | Step 1: Safepoint 透過アンボックス + TRMC `+` / Unboxed ABI / カウントループ SCEV ＆ Freestanding 分割リンク | [090_rtyper.scm](../frontend/090_rtyper.scm), [124_lir_call_abi.scm](../lir/124_lir_call_abi.scm), [125_lir_continuation.scm](../lir/125_lir_continuation.scm), [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [140e_x86_runtime_stubs.scm](../backend/140e_x86_runtime_stubs.scm), [142_backend_x86_freestanding.scm](../backend/142_backend_x86_freestanding.scm) | **完了** | **`fib_30` 1.77ms (0.89x Pure C)**, **`loop_10m` 0.33ms (0.68x)**, **`ack_3_7` 0.33ms (0.34x)**, **全6バイナリ 11,400–12,512 B (0.71–0.78x Pure C)** |
-| **[#982](../../docs/issues/closed/982-fuse-x86-64-addressing-modes-and-eliminate-redundant-mov-chains.md)・[#984](../../docs/issues/closed/984-eliminate-redundant-movsxd-sign-extensions-and-compact-x86-codegen.md)・[#987](../../docs/issues/closed/987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md)** | Step 2: `[base+disp]` 融合・3命令 LEA 融合・ブロックスロット回収・整数定数畳み込み・%rax 呼出前 DCE・アグリゲート事前配置・Pass 144 Section GC | [c99_lower_mir.scm](../frontend_c/c99_lower_mir.scm), [c99_lower_abi.scm](../frontend_c/c99_lower_abi.scm), [lower_to_lir.scm](../frontend_c/lower_to_lir.scm), [132_lir_braun_ssa.scm](../lir/132_lir_braun_ssa.scm), [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [143_backend_x86_peephole.scm](../backend/143_backend_x86_peephole.scm), [elf64_builder.scm](../backend/elf64_builder.scm) | **完了** | **Lua 33 TU `.text` `398,477 → 233,383 B` (GCC `-O2` `245,201 B` / `267,873 B` に勝利!)**, **`lua_ulisp` `667,592 → 392,208 B` (-41.2%, 静的 musl 込)**, **`all.lua` `1.280 → 0.950 s`**, **`vm_arith_loop` `0.410 → 0.187 s` (2.2x 高速化)** |
+| **[#982](../../docs/issues/closed/982-fuse-x86-64-addressing-modes-and-eliminate-redundant-mov-chains.md)・[#984](../../docs/issues/closed/984-eliminate-redundant-movsxd-sign-extensions-and-compact-x86-codegen.md)・[#987](../../docs/issues/closed/987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md)** | Step 2: `[base+disp]` 融合・3命令 LEA 融合・ブロックスロット回収・整数定数畳み込み・%rax 呼出前 DCE・アグリゲート事前配置・Pass 144 Section GC | [c99_lower_mir.scm](../frontend_c/c99_lower_mir.scm), [c99_lower_abi.scm](../frontend_c/c99_lower_abi.scm), [lower_to_lir.scm](../frontend_c/lower_to_lir.scm), [132_lir_braun_ssa.scm](../lir/132_lir_braun_ssa.scm), [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [143_backend_x86_peephole.scm](../backend/143_backend_x86_peephole.scm), [elf64_builder.scm](../backend/elf64_builder.scm) | **完了** | **Lua 33 TU `.text` `398,477 → 233,383 B` (GCC `-O2` に勝利)**、`lua_ulisp` `667,592 → 392,208 B`、`all.lua` `1.280 → 0.950 s` |
+| **[#983](../../docs/issues/closed/983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md)・[#973](../../docs/issues/closed/973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md)・[#976](../../docs/issues/closed/976-implement-ssa-loop-analysis-and-licm-pass.md)** | Step 3: `L_mir_ssa` SCCP/GVN/LICM/ADCE・`'loop-info` 解析・Pass 133 `133a..133g` 分解・C99 `%r12` 昇格・部分エスケープ CFG-DSE・スロット圧縮 | [132_lir_braun_ssa.scm](../lir/132_lir_braun_ssa.scm), [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [pass_manager.scm](../compiler/pass_manager.scm), [c99_lower_mir.scm](../frontend_c/c99_lower_mir.scm), [c99_lower_abi.scm](../frontend_c/c99_lower_abi.scm), [160_backend_c.scm](../backend/160_backend_c.scm) | **完了** | **Lua `%rsp` `21,222 → 12,283 (-42.1%)`・ストア `-31.1%`**, `.text` `227,934 B`, `lua_ulisp` `388,112 B`, `all.lua` `0.900 s`, `calls.lua` `0.115 s (-27%)`, `fib` `0.141 s` |
 
 ---
 
-## 3. Scheme ネイティブ AOT コンパイラ比較計測 (`2026-11-29` Step 2 完了時再計測)
+## 3. Scheme ネイティブ AOT コンパイラ比較計測 (`2026-11-30` Step 3 完了時再計測)
 
 Scheme コア言語（R7RS）の 6 種標準ワークロードについて、`python3 ulisp/benchmarks/benchmark_c_vs_x86.py --iterations 30 --warmup 5 --include-schemes`（30 反復 + 5 ウォームアップ、`bin/ulisp-boot` + GCC 13 `-O2`）で再計測した最新結果は以下の通りです（過去の正典ベースライン初期記録は [benchmarks/BASELINE.md](../benchmarks/BASELINE.md) を参照）。
 
 | ワークロード | ULisp x86-64 Native (ms) | ULisp C `-O2` (ms) | Pure C `-O2` (ms) | Chez Scheme (ms) | Gauche (ms) | 対 Pure C 比率 | x86 / Pure C バイナリサイズ |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
-| **Fibonacci (`fib 30`)** | **1.77 ± 0.12** *(med: 1.74)* | 2.12 ± 0.09 | 1.99 ± 0.25 | 49.96 ± 1.18 | 83.83 ± 7.97 | **0.89x (Pure C 勝利)** | **11,400 B** / 16,048 B (**0.71x**) |
-| **Tail-Recursive Loop (10M)** | **0.33 ± 0.04** *(med: 0.33)* | 0.55 ± 0.05 | 0.49 ± 0.03 | 65.37 ± 2.93 | 204.64 ± 12.32 | **0.68x (Pure C 勝利)** | **11,400 B** / 16,016 B (**0.71x**) |
-| **Ackermann (`ack 3 7`)** | **0.33 ± 0.05** *(med: 0.32)* | 0.57 ± 0.09 | 0.98 ± 0.05 | 50.21 ± 0.96 | 61.16 ± 0.83 | **0.34x (Pure C 勝利)** | **11,400 B** / 16,048 B (**0.71x**) |
-| **Higher-Order Closure (1M)** | 0.58 ± 1.27 *(med: 0.34)* | 0.60 ± 0.19 | 0.50 ± 0.05 | 50.61 ± 1.49 | 60.47 ± 0.76 | **1.16x** *(med: 0.71x)* | **11,408 B** / 16,024 B (**0.71x**) |
-| **List Alloc & Traverse (100k)** | 1.46 ± 0.18 *(med: 1.44)* | 1.69 ± 0.14 | 1.24 ± 0.19 | 50.21 ± 2.60 | 45.35 ± 0.73 | **1.18x** *(対 Chez 34.4倍)* | **12,456 B** / 16,104 B (**0.77x**) |
-| **Vector Indexing & Traverse (100k)** | 1.04 ± 0.20 *(med: 0.98)* | 2.63 ± 1.60 | 0.82 ± 0.09 | 49.83 ± 2.37 | 45.03 ± 0.82 | **1.27x** *(対 Chez 47.9倍)* | **12,512 B** / 16,104 B (**0.78x**) |
+| **Fibonacci (`fib 30`)** | **1.84 ± 0.22** *(med: 1.79)* | 2.14 ± 0.16 | 1.89 ± 0.26 | 49.16 ± 1.94 | 77.16 ± 4.29 | **0.97x (Pure C 勝利)** | **11,400 B** / 16,048 B (**0.71x**) |
+| **Tail-Recursive Loop (10M)** | **0.35 ± 0.05** *(med: 0.34)* | 0.56 ± 0.09 | 0.53 ± 0.06 | 65.35 ± 5.92 | 194.52 ± 22.09 | **0.65x (Pure C 勝利)** | **11,400 B** / 16,016 B (**0.71x**) |
+| **Ackermann (`ack 3 7`)** | **0.35 ± 0.05** *(med: 0.33)* | 0.91 ± 1.02 | 1.00 ± 0.09 | 48.34 ± 2.78 | 75.21 ± 14.95 | **0.34x (Pure C 勝利)** | **11,400 B** / 16,048 B (**0.71x**) |
+| **Higher-Order Closure (1M)** | **0.38 ± 0.06** *(med: 0.37)* | 0.54 ± 0.07 | 0.56 ± 0.07 | 50.50 ± 4.37 | 59.18 ± 3.23 | **0.67x (Pure C 勝利)** | **11,408 B** / 16,024 B (**0.71x**) |
+| **List Alloc & Traverse (100k)** | **1.35 ± 0.17** *(med: 1.31)* | 1.88 ± 0.31 | 1.33 ± 0.15 | 45.77 ± 1.36 | 44.98 ± 1.96 | **1.02x** *(対 Chez 33.9倍)* | **12,456 B** / 16,104 B (**0.77x**) |
+| **Vector Indexing & Traverse (100k)** | **0.93 ± 0.10** *(med: 0.91)* | 1.36 ± 0.17 | 0.83 ± 0.06 | 45.95 ± 0.79 | 42.34 ± 0.85 | **1.12x** *(対 Chez 49.4倍)* | **12,512 B** / 16,104 B (**0.78x**) |
 
-> **2026-11-29 Step 2 完了時の成果（Issues #982・#984・#987）**:
-> - **Lua 5.4.7 33 TU `.text` で GCC `-O2` 撃破**: `398,477 B`（2026-11-28）から **`233,383 B`**（`size -B`, 純粋 `.text = 221,996 B`）へ **-41.4%** 削減し、GCC 13.3 `-O2` 33 TU（`245,201 B`）および `lua_gcc`（`267,873 B`）の双方を上回るコンパクトさを実現。
-> - **Pass 144 Section GC + musl `-O2` 圧縮**: 完全静的リンク `lua_ulisp` 全体（220 メンバの `musl libc.a` 含む）を **`667,592 B → 392,208 B`**（**-275,384 B / -41.2%**）へ削減。動的リンク版 `lua_gcc`（`313,904 B`）に対し `1.25x`（libc 静的同梱状態で約 +78 KB 差）まで肉薄。
-> - **Scheme & C99 双方の実行速度向上**: Scheme 側は `fib_30` **1.77 ms**（0.89x Pure C）、`loop_10m` **0.33 ms**（0.68x）、`ack_3_7` **0.33 ms**（0.34x）と主要計算ベンチで Pure C に連勝、Lua `all.lua` も **1.280 s → 0.950 s**（1.86x GCC）・`vm_arith_loop` **0.410 s → 0.187 s**（2.2x 高速化）へ改善。
+> **2026-11-30 Step 3 完了時の成果（Issues #983・#973・#976）**:
+> - **Lua 5.4.7 33 TU `.text` & 静的 ELF のさらなる圧縮**: `size -B .text` を **`233,383 → 227,934 B`**（純粋 `.text = 216,547 B`、GCC 33 `.o` 比 `-7.0%`）、`lua_ulisp` を **`392,208 → 388,112 B`**、総命令数を **`57,975 → 56,408`**（対 GCC `1.12x`）へ縮小。
+> - **`%rsp` アクセス ＆ ストアの劇的削減**: 33 TU `%rsp` 命令を **`21,222 → 12,283 (-42.1%)`**、`%rsp` ストアを **`6,489 → 4,470 (-31.1%)`** へ削減。
+> - **Lua ＆ Scheme 双方の実行速度向上**: `all.lua` を **0.900 s**（`calls.lua` `0.1576 → 0.1148 s`, `constructs.lua` `0.0807 → 0.0561 s`）、`fib_recursion` を `0.1407 s`、`string_pattern_pack` を `0.2266 s`（`-16.8%`）へ高速化。Scheme 側も **`fib 30` (`0.97x`)・`loop 10M` (`0.65x`)・`ack 3 7` (`0.34x`)・`closure 1M` (`0.67x`)** の 4 種目で Pure C `-O2` を撃破。
 
 ---
 

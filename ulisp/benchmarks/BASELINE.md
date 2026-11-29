@@ -145,3 +145,29 @@ graph TD
 - **完全静的リンク ELF (`lua_ulisp`, musl 220 メンバ + Pass 144 Section GC)**: **`392,208 B`**（`667,592 B` 比 **-41.2% / -275,384 B**; 動的リンク版 `lua_gcc = 313,904 B` 比 `1.25x`）。
 - **Lua 実行性能 / ビルド速度**: `all.lua` **0.950 s**（1.86x GCC）、`big.lua` **0.235 s**（2.25x GCC）、`ulisp-cc JOBS=4` ビルド **4.79 s**（詳細推移は [ref_benchmarks.md](../docs/ref_benchmarks.md) 及び [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md) 参照）。
 
+---
+
+## 10. Step 3 完了時再計測（2026-11-30 / Issues #983・#973・#976）
+
+- **Measurement Timestamp**: `2026-11-30` (`benchmark_c_vs_x86.py --iterations 30 --warmup 5 --include-schemes`, `test_lua_selfhost_e2e.sh`, `profile_lua_build.py`)
+- **Compiler Engine**: `ulisp/bin/ulisp-boot` / `ulisp/bin/ulisp-cc` (`Linux 6.18.58.1-microsoft-standard-WSL2 x86_64`, `i7-1165G7`, `GCC 13`)
+
+### (1) Scheme 6 標準ベンチマーク（`30 反復 + 5 Warmup`）
+
+| ワークロード | x86-64 Native (ms) | ULisp C `-O2` (ms) | Pure C `-O2` (ms) | Chez Scheme (ms) | Gauche (ms) | 対 Pure C 比率 | x86 / Pure C バイナリサイズ |
+| :--- | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
+| **Fibonacci (`fib 30`)** | **1.84 ± 0.22** (med: 1.79) | 2.14 ± 0.16 | 1.89 ± 0.26 | 49.16 ± 1.94 | 77.16 ± 4.29 | **0.97x** | **11,400 B** / 16,048 B (**0.71x**) |
+| **Tail-Recursive Loop (10M)** | **0.35 ± 0.05** (med: 0.34) | 0.56 ± 0.09 | 0.53 ± 0.06 | 65.35 ± 5.92 | 194.52 ± 22.09 | **0.65x** | **11,400 B** / 16,016 B (**0.71x**) |
+| **Ackermann (`ack 3 7`)** | **0.35 ± 0.05** (med: 0.33) | 0.91 ± 1.02 | 1.00 ± 0.09 | 48.34 ± 2.78 | 75.21 ± 14.95 | **0.34x** | **11,400 B** / 16,048 B (**0.71x**) |
+| **Higher-Order Closure (1M)** | **0.38 ± 0.06** (med: 0.37) | 0.54 ± 0.07 | 0.56 ± 0.07 | 50.50 ± 4.37 | 59.18 ± 3.23 | **0.67x** | **11,408 B** / 16,024 B (**0.71x**) |
+| **List Alloc & Traverse (100k)** | **1.35 ± 0.17** (med: 1.31) | 1.88 ± 0.31 | 1.33 ± 0.15 | 45.77 ± 1.36 | 44.98 ± 1.96 | **1.02x** | **12,456 B** / 16,104 B (**0.77x**) |
+| **Vector Indexing & Traverse (100k)** | **0.93 ± 0.10** (med: 0.91) | 1.36 ± 0.17 | 0.83 ± 0.06 | 45.95 ± 0.79 | 42.34 ± 0.85 | **1.12x** | **12,512 B** / 16,104 B (**0.78x**) |
+
+### (2) C99 / Lua 5.4.7 コードサイズ ＆ 実行性能実測（Step 3 完了時点）
+
+- **Lua 5.4.7 33 TU `.o` 合算 (`size -B` `.text`)**: **`227,934 B`**（純粋 `.text = 216,547 B`, `.rodata = 11,387 B`）
+  - Step 2（`233,383 B`）比 **-5,449 B (-2.3%)**、`#928–#981` 基準（`398,477 B`）比 **-42.8% (`-170,543 B`)**、GCC `-O2` 33 `.o`（`245,201 B`）比 **-7.0%**、従来 `lua_gcc`（`267,873 B`）比 **-14.9%**。
+- **`%rsp` 命令数 / ストア数（33 TU `.o`）**: **`12,283` 命令 / `4,470` ストア**（`#928–#981`: `21,222` / `6,489` → **`-42.1%` / `-31.1%`**、Step 2: `13,510` / `5,448` → **`-9.1%` / `-18.0%`**）。
+- **完全静的リンク ELF (`lua_ulisp`, musl 220 メンバ込)**: **`388,112 B`**（Step 2 `392,208 B` 比 **-4,096 B**、`667,592 B` 比 **-41.9%**）。
+- **Lua 実行性能 / ビルド速度**: `all.lua` **0.900 s**（1.96x GCC）、`big.lua` **0.247 s**（2.37x GCC）、`fib_recursion` **0.1407 s**（1.67x）、`vm_arith_loop` **0.1699 s**（1.83x）、`string_pattern_pack` **0.2266 s**（2.15x）、`ulisp-cc JOBS=1` **6.94 s** / `JOBS=4` **5.13 s**（詳細推移は [ref_benchmarks.md](../docs/ref_benchmarks.md) 及び [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md) 参照）。
+
