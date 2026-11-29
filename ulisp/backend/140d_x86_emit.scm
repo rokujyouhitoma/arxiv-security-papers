@@ -75,7 +75,8 @@
                  (emit-inst3 "mov" dst-32 src-str)
                  (emit-inst3 "mov" dst-str src-str)))))
       ((movzx)
-       (emit-inst3 "movzx" (asm-opnd->str (cadr inst)) (asm-opnd->str (caddr inst))))
+       (let ((dst-32 (x86-gp64-opnd->reg32-str (cadr inst))))
+         (emit-inst3 "movzx" (if dst-32 dst-32 (asm-opnd->str (cadr inst))) (asm-opnd->str (caddr inst)))))
       ((lea)
        (emit-inst3 "lea" (asm-opnd->str (cadr inst)) (asm-opnd->str (caddr inst))))
       ((add)
@@ -87,8 +88,7 @@
       ((and)
        (let ((dst-32 (x86-gp64-opnd->reg32-str (cadr inst)))
              (src-imm (x86-extract-imm-int (caddr inst))))
-         (if (and (not (eq? (car *backend-gc-mode*) 'c-tu))
-                  dst-32
+         (if (and dst-32
                   src-imm
                   (>= src-imm 0)
                   (<= (quotient src-imm 4) 536870911))
@@ -397,7 +397,6 @@
           (for-each (lambda (entry)
                       (let* ((lbl-str (asm-label->str (car entry)))
                              (raw-str (cadr entry)))
-                        (emit "    .p2align 3")
                         (emit (string-append lbl-str ":"))
                         (cond
                           ((and (pair? raw-str) (eq? (car raw-str) 'bytes))

@@ -653,8 +653,10 @@
                       (list 'cmp 'rax (* expected-args 4)))
                 '()))
            (init-acc (append guard-insts
-                             (list (list '%label label)
-                                   (list '%p2align 4))))
+                             (if c-tu?
+                                 (list (list '%label label))
+                                 (list (list '%label label)
+                                       (list '%p2align 4)))))
            (base-acc (if is-exported?
                          (if c-tu?
                              (if (or (memq label '(__ulisp_setjmp __ulisp_longjmp __ulisp_san_trap))

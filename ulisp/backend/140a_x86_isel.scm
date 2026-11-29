@@ -673,7 +673,7 @@
        (let* ((dst (cadr inst))
               (base (caddr inst))
               (offset (x86-hoist-mem-offset base (cadddr inst))))
-         (list (list '%raw-asm (string-append "    movzx " (reg->str dst) ", byte ptr " (mem-op->str base offset))))))
+         (list (list '%raw-asm (string-append "    movzx " (reg32->str dst) ", byte ptr " (mem-op->str base offset))))))
 
       ((%add %raw-add)
        (let ((dst (cadr inst))
@@ -721,14 +721,15 @@
               (base (cadddr inst))
               (offset (x86-hoist-mem-offset base (car (cddddr inst)))))
          (let ((dst-str (reg->str dst))
+               (dst32-str (reg32->str dst))
                (mem-str (mem-op->str base offset)))
            (case mty
              ((i8)  (list (list '%raw-asm (string-append "    movsx " dst-str ", byte ptr " mem-str))))
-             ((u8)  (list (list '%raw-asm (string-append "    movzx " dst-str ", byte ptr " mem-str))))
+             ((u8)  (list (list '%raw-asm (string-append "    movzx " dst32-str ", byte ptr " mem-str))))
              ((i16) (list (list '%raw-asm (string-append "    movsx " dst-str ", word ptr " mem-str))))
-             ((u16) (list (list '%raw-asm (string-append "    movzx " dst-str ", word ptr " mem-str))))
+             ((u16) (list (list '%raw-asm (string-append "    movzx " dst32-str ", word ptr " mem-str))))
              ((i32) (list (list '%raw-asm (string-append "    movsxd " dst-str ", dword ptr " mem-str))))
-             ((u32) (list (list '%raw-asm (string-append "    mov " (reg32->str dst) ", dword ptr " mem-str))))
+             ((u32) (list (list '%raw-asm (string-append "    mov " dst32-str ", dword ptr " mem-str))))
              ((f32) (list (list '%raw-asm (string-append "    movss " dst-str ", dword ptr " mem-str))))
              ((f64) (list (list '%raw-asm (string-append "    movsd " dst-str ", qword ptr " mem-str))))
              (else  (list (list '%raw-asm (string-append "    mov " dst-str ", qword ptr " mem-str))))))))
@@ -934,8 +935,8 @@
        (let ((mty (cadr inst)) (dst (caddr inst)) (src (cadddr inst)))
          (case mty
            ((f32)     (list (list '%raw-asm (string-append "    cvtsd2ss " (reg->str dst) ", " (hoist-operand->str src)))))
-           ((i8 u8)   (list (list '%raw-asm (string-append "    movzx " (reg->str dst) ", " (reg8->str src)))))
-           ((i16 u16) (list (list '%raw-asm (string-append "    movzx " (reg->str dst) ", " (reg16->str src)))))
+           ((i8 u8)   (list (list '%raw-asm (string-append "    movzx " (reg32->str dst) ", " (reg8->str src)))))
+           ((i16 u16) (list (list '%raw-asm (string-append "    movzx " (reg32->str dst) ", " (reg16->str src)))))
            ((i32 u32) (list (list '%raw-asm (string-append "    mov " (reg32->str dst) ", " (reg32->str src)))))
            (else      (list (list '%raw-asm (string-append "    mov " (reg->str dst) ", " (reg->str src))))))))
 
@@ -943,8 +944,8 @@
        (let ((mty (cadr inst)) (dst (caddr inst)) (src (cadddr inst)))
          (case mty
            ((f64)     (list (list '%raw-asm (string-append "    cvtss2sd " (reg->str dst) ", " (hoist-operand->str src)))))
-           ((i8 u8)   (list (list '%raw-asm (string-append "    movzx " (reg->str dst) ", " (reg8->str src)))))
-           ((i16 u16) (list (list '%raw-asm (string-append "    movzx " (reg->str dst) ", " (reg16->str src)))))
+           ((i8 u8)   (list (list '%raw-asm (string-append "    movzx " (reg32->str dst) ", " (reg8->str src)))))
+           ((i16 u16) (list (list '%raw-asm (string-append "    movzx " (reg32->str dst) ", " (reg16->str src)))))
            ((i32 u32) (list (list '%raw-asm (string-append "    mov " (reg32->str dst) ", " (reg32->str src)))))
            (else      (list (list '%raw-asm (string-append "    mov " (reg->str dst) ", " (reg->str src))))))))
 

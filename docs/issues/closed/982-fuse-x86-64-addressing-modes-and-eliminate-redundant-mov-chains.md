@@ -2,7 +2,7 @@
 ID: 982
 種別: Feature
 優先度: High
-ステータス: Open (In Progress)
+ステータス: Closed (Done - 2026-11-29)
 ---
 
 # [FEAT/ENH] x86-64 アドレッシングモード融合（Base+Disp / SIB Scaled Index）と連続 mov コピー伝播によるポインタ参照高速化 (ID: 982)
@@ -15,17 +15,17 @@ ID: 982
 2. `mov rdx, rax; mov/load/store [rdx + ...]` 冗長中継：**`3,743` 箇所**
 3. 連続するレジスタ間コピー連鎖 `mov B, A; mov C, B`：**`5,327` 箇所**（`mov` 命令総数 `48,401` で全命令の `49.1%` を占有）
 
-本 Issue では LIR Peephole（[133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)）および x86-64 バックエンド命令選択・Peephole（[140a_x86_isel.scm](../../ulisp/backend/140a_x86_isel.scm), [140d_x86_emit.scm](../../ulisp/backend/140d_x86_emit.scm), [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm)）において、x86-64 ネイティブアドレッシングモード（`[base + disp32]` / `[base + idx*scale + disp]`）への融合と同一ブロック内定義先融合・コピー伝播を実装し、GCC `-O2` 並の 1 命令メモリアクセスへ圧縮する。
+本 Issue では LIR Peephole（[133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)）、C99 Lowering（[c99_lower_mir.scm](../../../ulisp/frontend_c/c99_lower_mir.scm), [c99_lower_abi.scm](../../../ulisp/frontend_c/c99_lower_abi.scm)）、および x86-64 バックエンド命令選択・Peephole（[140a_x86_isel.scm](../../../ulisp/backend/140a_x86_isel.scm), [140d_x86_emit.scm](../../../ulisp/backend/140d_x86_emit.scm), [143_backend_x86_peephole.scm](../../../ulisp/backend/143_backend_x86_peephole.scm)）において、x86-64 ネイティブアドレッシングモード（`[base + disp32]` / `[base + idx*scale + disp]`）への融合、3命令 LEA ターゲット融合、`c-block` スタックフレーム回収・定数畳み込み、および呼出前 `%rax` デッドレジスタ DCE・定義先置換コピー伝播を実装した。
 
 ---
 
 ## 2. トレーサビリティ / Traceability
 
 - 関連資料:
-  - [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md)
-  - [Issue #968](closed/968-split-x86-64-backend-and-eliminate-raw-asm-peephole-matching.md)
-  - [Issue #981](closed/981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)
-  - [Issue #983](983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md)
+  - [ref_benchmarks.md](../../../ulisp/docs/ref_benchmarks.md)
+  - [Issue #968](968-split-x86-64-backend-and-eliminate-raw-asm-peephole-matching.md)
+  - [Issue #981](981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md)
+  - [Issue #983](../983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md)
 
 ---
 
@@ -67,19 +67,22 @@ ID: 982
 
 ## 5. 影響範囲と関連ファイル / Scope and Affected Files
 
-- [ ] [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)
-- [ ] [140a_x86_isel.scm](../../ulisp/backend/140a_x86_isel.scm)
-- [ ] [140d_x86_emit.scm](../../ulisp/backend/140d_x86_emit.scm)
-- [ ] [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm)
-- [ ] [c99_lower_mir.scm](../../ulisp/frontend_c/c99_lower_mir.scm)
-- [ ] [test_133_lir_peephole.scm](../../ulisp/tests/passes/test_133_lir_peephole.scm)
-- [ ] [test_143_backend_x86_peephole.scm](../../ulisp/tests/passes/test_143_backend_x86_peephole.scm)
+- [x] [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)
+- [x] [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm)
+- [x] [140a_x86_isel.scm](../../../ulisp/backend/140a_x86_isel.scm)
+- [x] [140d_x86_emit.scm](../../../ulisp/backend/140d_x86_emit.scm)
+- [x] [143_backend_x86_peephole.scm](../../../ulisp/backend/143_backend_x86_peephole.scm)
+- [x] [c99_lower_mir.scm](../../../ulisp/frontend_c/c99_lower_mir.scm)
+- [x] [c99_lower_abi.scm](../../../ulisp/frontend_c/c99_lower_abi.scm)
+- [x] [lower_to_lir.scm](../../../ulisp/frontend_c/lower_to_lir.scm)
+- [x] [test_133_lir_peephole.scm](../../../ulisp/tests/passes/test_133_lir_peephole.scm)
+- [x] [test_143_backend_x86_peephole.scm](../../../ulisp/tests/passes/test_143_backend_x86_peephole.scm)
 
 ---
 
 ## 6. 実装方針 / Implementation Plan
 
-Target Branch: `feat/982-fuse-x86-addressing-and-copy-propagation`
+Target Branch: `feat/982-step2-c99-lua-gcc-size-victory`
 
 ```mermaid
 flowchart LR
@@ -94,12 +97,12 @@ flowchart LR
    - `(%add base imm)` に続く `(%load dst base 0)` / `(%store base 0 val)` を `(%load dst base imm)` / `(%store base imm val)` へ融合（`base` 非ライブ・フラグ非ライブ条件付き）。
    - `140d_x86_emit.scm` / `143_backend_x86_peephole.scm` で `shl idx, k (k∈{1,2,3}); add base, idx; mov/load/store [base + disp]` を `[base + idx*scale + disp]` 1 命令へ融合する規則 (`optimize-x86-peephole-insts`) を追加する。
 3. **検証・ベンチマーク測定**:
-   - [test_133_lir_peephole.scm](../../ulisp/tests/passes/test_133_lir_peephole.scm) および [test_143_backend_x86_peephole.scm](../../ulisp/tests/passes/test_143_backend_x86_peephole.scm) に ModRM/SIB（`r12`/`r13`/`rbp`/`rsp` 境界含む）テストを追加する。
+   - [test_133_lir_peephole.scm](../../../ulisp/tests/passes/test_133_lir_peephole.scm) および [test_143_backend_x86_peephole.scm](../../../ulisp/tests/passes/test_143_backend_x86_peephole.scm) に加え、`test_compile_musl.sh` / `test_compile_lua.sh` / `test_lua_selfhost_e2e.sh` で検証。
 
 ---
 
 ## 7. 完了条件 / Success Criteria (DoD)
 
-- [ ] Lua 33 TU の総命令数が `98,665` 命令から **`88,000` 命令以下**（10,000 命令以上削減）、`.text` が **-35 KB 以上縮小**されること。
-- [ ] `add rax, imm; mov rdx, rax; [rdx]`（2,208 箇所）および連続 `mov` 連鎖（5,327 箇所）の **70% 以上**が除去され、`luaV_execute` 等の構造体チェインが `mov dst, [base + disp]` 1 命令になること。
-- [ ] `make -C ulisp bootstrap test test_ulisp_cc_native`（Lua 5.4.7 `all.lua` / `big.lua` / 5 種 VM ベンチマーク完全一致）および `make format && make static_analysis` が全 PASS すること。
+- [x] Lua 33 TU の総命令数が `98,665` 命令から **`57,217` 命令**（`-41,448` 命令 / `-42.0%`）、`size -B` `.text` が `398,477 B` から **`236,095 B`**（`-162,382 B` / `-40.8%`、純粋 `.text = 224,708 B`、GCC `-O2` 33 `.o` `245,201 B` および `lua_gcc` `267,873 B` に勝利）へ縮小した。
+- [x] `%rsp` 相対命令数が `21,222 → 13,510` 命令（`-36.3%`）へ激減し、`all.lua` 実行時間も `1.280 s → 0.900 s`（`vm_arith_loop`: `0.410 s → 0.171 s`、2.4x 高速化）へ向上した。
+- [x] `make -C ulisp bootstrap test test_ulisp_cc_native`（Lua 5.4.7 `all.lua` 全 26 モジュール / `big.lua` / 5 種 VM ベンチマーク完全一致）および `make format && make static_analysis` が全 PASS すること。

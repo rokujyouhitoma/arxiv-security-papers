@@ -399,7 +399,7 @@ if [ "${#MISSING_OBJS[@]}" -gt 0 ]; then
     if [ "${#SHARD_SRCS[@]}" -gt 0 ]; then
       if [ -n "${ULISP_CC_BIN:-}" ] && [ -x "${ULISP_CC_BIN}" ]; then
         (
-          "$ULISP_CC_BIN" -D_XOPEN_SOURCE=700 -nostdinc \
+          "$ULISP_CC_BIN" -D_XOPEN_SOURCE=700 -O2 -nostdinc \
             -I "$MUSL_BUILD_DIR/include" \
             -I "$MUSL_DIR/arch/x86_64" \
             -I "$MUSL_DIR/arch/generic" \
@@ -414,7 +414,7 @@ if [ "${#MISSING_OBJS[@]}" -gt 0 ]; then
       else
         SHARD_SCM="$MUSL_BUILD_DIR/musl_shard_${s}.scm"
         sed '$d' "$ULISP_DIR/build/c_driver_runner.scm" > "$SHARD_SCM"
-        printf '(begin\n  (c-driver-main '\''("-D_XOPEN_SOURCE=700" "-nostdinc" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s"' \
+        printf '(begin\n  (c-driver-main '\''("-D_XOPEN_SOURCE=700" "-O2" "-nostdinc" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s"' \
           "$MUSL_BUILD_DIR/include" \
           "$MUSL_DIR/arch/x86_64" \
           "$MUSL_DIR/arch/generic" \

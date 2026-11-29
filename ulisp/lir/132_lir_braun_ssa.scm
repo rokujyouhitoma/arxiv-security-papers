@@ -939,6 +939,19 @@
          (p4 (if (or has-switch? (memq '%r11 used)) p3 (cons '%r11 p3))))
     (reverse p4)))
 
+(define (%c99-m2r-free-callee-pool insts)
+  (let ((used (%c99-m2r-collect-used-gprs insts)))
+    (if (not (car *lir-c99-mode*))
+        '()
+        (%c99-m2r-free-callee-pool-scan used))))
+
+(define (%c99-m2r-free-callee-pool-scan used)
+  (begin
+    (let loop ((rs '(%rbx %rbp %r13 %r14 %r15)) (acc '()))
+      (if (null? rs)
+          (reverse acc)
+          (loop (cdr rs) (if (memq (car rs) used) acc (cons (car rs) acc)))))))
+
 (define (%c99-m2r-intervals-overlap? lo1 hi1 lo2 hi2)
   (and (< lo1 hi2) (< lo2 hi1)))
 
@@ -954,9 +967,20 @@
                     (loop (cdr rem) (append (reverse acc) (cons cur ss)))
                     (ins (cdr ss) (cons (car ss) acc)))))))))
 
-(define (%c99-m2r-find-leaf-slot-map insts pool)
-  ;; Scans all negative %rsp accesses; returns alist of (off . (preg . canon-kind))
+(define (%c99-m2r-rsp-lea-offset inst next-inst)
+  ;; Matches (%mov r %rsp) immediately followed by (%add/%raw-add r k) with integer k < 0; returns k or #f
+  (and (pair? inst) (eq? (car inst) '%mov) (= (length inst) 3)
+       (%c99-m2r-reg? (cadr inst)) (eq? (caddr inst) '%rsp)
+       (pair? next-inst) (memq (car next-inst) '(%add %raw-add)) (= (length next-inst) 3)
+       (eq? (cadr next-inst) (cadr inst))
+       (integer? (caddr next-inst))
+       (< (caddr next-inst) 0)
+       (caddr next-inst)))
+
+(define (%c99-m2r-find-leaf-slot-map insts scratch-pool callee-pool)
+  ;; Scans all negative %rsp accesses; returns list of (off preg canon-kind callee-saved?)
   (let ((stats-box (cons '() '()))
+        (escaped-offs-box (cons '() '()))
         (bad-box (cons #f '())))
     (define (record-acc! off width kind is-load?)
       (let ((cur (assv off (car stats-box))))
@@ -986,27 +1010,64 @@
                                           (cons (if is-load? (list kind) '()) '())
                                           (cons (if is-load? '() (list kind)) '())))
                               (car stats-box)))))))
-    (for-each
-     (lambda (inst)
-       (if (%c99-m2r-tree-has? inst '%stack)
-           (set-car! bad-box #t))
-       (let ((ld (%c99-m2r-match-rsp-load inst))
-             (st (%c99-m2r-match-rsp-store inst)))
-         (cond
-           (ld
-            (if (< (cadr ld) 0)
-                (record-acc! (cadr ld) (caddr ld) (cadddr ld) #t)
-                (set-car! bad-box #t)))
-           (st
-            (if (< (car st) 0)
-                (record-acc! (car st) (cadr st) (caddr st) #f)
-                (set-car! bad-box #t)))
-           ((%c99-m2r-tree-has? inst '%rsp)
-            (set-car! bad-box #t)))))
-     insts)
+    (let scan-xs ((xs insts))
+      (if (and (pair? xs) (not (car bad-box)))
+          (let ((inst (car xs))
+                (nxt (and (pair? (cdr xs)) (cadr xs))))
+            (if (%c99-m2r-tree-has? inst '%stack)
+                (begin (set-car! bad-box #t) (scan-xs (cdr xs)))
+                (let ((lea-off (%c99-m2r-rsp-lea-offset inst nxt)))
+                  (if lea-off
+                      (begin
+                        (if (not (memv lea-off (car escaped-offs-box)))
+                            (set-car! escaped-offs-box (cons lea-off (car escaped-offs-box))))
+                        (scan-xs (cddr xs)))
+                      (let ((ld (%c99-m2r-match-rsp-load inst))
+                            (st (%c99-m2r-match-rsp-store inst)))
+                        (cond
+                          (ld
+                           (if (< (cadr ld) 0)
+                               (record-acc! (cadr ld) (caddr ld) (cadddr ld) #t)
+                               (set-car! bad-box #t)))
+                          (st
+                           (if (< (car st) 0)
+                               (record-acc! (car st) (cadr st) (caddr st) #f)
+                               (set-car! bad-box #t)))
+                          ((%c99-m2r-tree-has? inst '%rsp)
+                           (set-car! bad-box #t)))
+                        (scan-xs (cdr xs)))))))))
     (if (car bad-box)
         '()
         (let* ((stats (car stats-box))
+               (escaped-offs (car escaped-offs-box))
+               ;; Outgoing stack-argument slots: for each call with frame-shift S, the contiguous run
+               ;; of stored slots starting at -S (within the straight-line window before the call)
+               ;; is read implicitly by the callee and must never be promoted to a register.
+               (unsafe-offs
+                (let scan-calls ((xs insts) (window '()) (acc '()))
+                  (if (null? xs)
+                      acc
+                      (let ((inst (car xs)))
+                        (cond
+                          ((%c99-m2r-call-inst? inst)
+                           (let* ((shift (and (pair? (cdr inst)) (pair? (cddr inst)) (integer? (caddr inst)) (caddr inst)))
+                                  (run
+                                   (if (and shift (> shift 0))
+                                       (let run-loop ((off (- 0 shift)) (r '()))
+                                         (if (and (< off 0) (memv off window))
+                                             (run-loop (+ off 8) (cons off r))
+                                             r))
+                                       '())))
+                             (scan-calls (cdr xs) '() (append run acc))))
+                          ((or (not (pair? inst)) (lir-label-inst? inst) (lir-inst-terminates-block? inst))
+                           (scan-calls (cdr xs) '() acc))
+                          (else
+                           (let ((st (%c99-m2r-match-rsp-store inst)))
+                             (scan-calls (cdr xs)
+                                         (if (and st (< (car st) 0))
+                                             (cons (* 8 (quotient (car st) 8)) window)
+                                             window)
+                                         acc))))))))
                (eligible
                 (let loop ((xs stats) (acc '()))
                   (if (null? xs)
@@ -1019,6 +1080,12 @@
                              (l-kinds (car (list-ref rec 3)))
                              (s-kinds (car (list-ref rec 4)))
                              (hi (+ off w))
+                             (escaped?
+                              (or (memv off escaped-offs)
+                                  (let chk-e ((es escaped-offs))
+                                    (and (pair? es)
+                                         (or (%c99-m2r-intervals-overlap? off hi (car es) (+ (car es) 8))
+                                             (chk-e (cdr es)))))))
                              (overlaps?
                               (let chk ((ys stats))
                                 (if (null? ys)
@@ -1032,6 +1099,8 @@
                                           #t
                                           (chk (cdr ys))))))))
                         (if (and (> w 0)
+                                 (not (memv off unsafe-offs))
+                                 (not escaped?)
                                  (not overlaps?)
                                  (> lds 0)
                                  (> sts 0)
@@ -1048,65 +1117,113 @@
                                   (loop (cdr xs) (cons (cons (list off lk) (+ lds sts)) acc))
                                   (loop (cdr xs) acc)))
                             (loop (cdr xs) acc))))))
+               (min-call-sh
+                (let mloop ((xs insts) (m #f))
+                  (if (null? xs)
+                      m
+                      (let ((inst (car xs)))
+                        (if (and (pair? inst)
+                                 (memq (car inst) '(%direct-call %c-call %call-foreign %call-indirect))
+                                 (pair? (cddr inst))
+                                 (integer? (caddr inst))
+                                 (> (caddr inst) 0))
+                            (let ((sh (caddr inst)))
+                              (mloop (cdr xs) (if m (min m sh) sh)))
+                            (mloop (cdr xs) m))))))
                (ranked (%c99-m2r-insert-sort-candidates eligible)))
-          (let assign ((cs ranked) (ps pool) (res '()))
-            (if (or (null? cs) (null? ps))
+          (let assign ((cs ranked) (sps scratch-pool) (cps callee-pool) (res '()))
+            (if (null? cs)
                 (reverse res)
-                (let ((off (caaar cs))
-                      (kind (cadar (car cs)))
-                      (preg (car ps)))
-                  (assign (cdr cs) (cdr ps)
-                          (cons (list off preg kind) res)))))))))
+                (let* ((off (caaar cs))
+                       (kind (cadar (car cs)))
+                       (cnt (cdar cs)))
+                  (cond
+                    ((pair? sps)
+                     (assign (cdr cs) (cdr sps) cps
+                             (cons (list off (car sps) kind #f) res)))
+                    ((and (pair? cps)
+                          (>= cnt 3)
+                          (or (not min-call-sh) (> off (- 0 min-call-sh))))
+                     (assign (cdr cs) sps (cdr cps)
+                             (cons (list off (car cps) kind #t) res)))
+                    (else
+                     (assign (cdr cs) sps cps res))))))))))
 
 (define (%c99-m2r-promote-leaf-slots insts)
   (let* ((has-call?
           (let loop ((xs insts))
             (and (pair? xs) (or (%c99-m2r-call-inst? (car xs)) (loop (cdr xs))))))
-         (has-escape?
-          (let loop ((xs insts))
-            (and (pair? xs) (or (%c99-m2r-rsp-escape-inst? (car xs)) (loop (cdr xs)))))))
-    (if (or has-call? has-escape?)
+         (has-raw-or-rt?
+          (or (braun-cfg-has-returns-twice? (list (cons 'blocks (list (cons 'entry insts)))))
+              (let loop ((xs insts))
+                (and (pair? xs)
+                     (or (and (pair? (car xs)) (eq? (caar xs) '%raw-asm))
+                         (loop (cdr xs))))))))
+    (if (or has-raw-or-rt? (not (car *lir-c99-m2r-first-iter*)))
         insts
-        (let ((pool (%c99-m2r-free-scratch-pool insts)))
-          (if (null? pool)
+        (let* ((scratch-pool (if has-call? '() (%c99-m2r-free-scratch-pool insts)))
+               (callee-pool (%c99-m2r-free-callee-pool insts)))
+          (if (and (null? scratch-pool) (null? callee-pool))
               insts
-              (let ((slot-map (%c99-m2r-find-leaf-slot-map insts pool)))
+              (let ((slot-map (%c99-m2r-find-leaf-slot-map insts scratch-pool callee-pool)))
                 (if (null? slot-map)
                     insts
-                    (let loop ((xs insts) (acc '()))
-                      (if (null? xs)
-                          (reverse acc)
-                          (let* ((inst (car xs))
-                                 (ld (%c99-m2r-match-rsp-load inst))
-                                 (st (%c99-m2r-match-rsp-store inst)))
-                            (cond
-                              ((and ld (assv (cadr ld) slot-map))
-                               => (lambda (slot)
-                                    (let ((dst (car ld))
-                                          (preg (cadr slot)))
-                                      (loop (cdr xs)
-                                            (if (eq? dst preg)
-                                                acc
-                                                (cons (list '%mov dst preg) acc))))))
-                              ((and st (assv (car st) slot-map))
-                               => (lambda (slot)
-                                    (let* ((preg (cadr slot))
-                                           (kind (caddr slot))
-                                           (src (cadddr st))
-                                           (new-inst
-                                            (cond
-                                              ((integer? src)
-                                               (list '%mov preg (%c99-m2r-norm-int kind src)))
-                                              ((eq? kind 'i64)
-                                               (if (eq? preg src) #f (list '%mov preg src)))
-                                              ((memq kind '(i8 i16 i32))
-                                               (list '%sext kind preg src))
-                                              (else
-                                               (list '%zext kind preg src)))))
-                                      (loop (cdr xs)
-                                            (if new-inst (cons new-inst acc) acc)))))
-                              (else
-                               (loop (cdr xs) (cons inst acc))))))))))))))
+                    (let* ((callee-saves
+                            (let collect ((sm slot-map) (acc '()))
+                              (if (null? sm)
+                                  (reverse acc)
+                                  (if (list-ref (car sm) 3)
+                                      (collect (cdr sm) (cons (list '%store '%rsp (caar sm) (cadar sm)) acc))
+                                      (collect (cdr sm) acc)))))
+                           (callee-restores
+                            (let collect ((sm slot-map) (acc '()))
+                              (if (null? sm)
+                                  acc
+                                  (if (list-ref (car sm) 3)
+                                      (collect (cdr sm) (cons (list '%load (cadar sm) '%rsp (caar sm)) acc))
+                                      (collect (cdr sm) acc)))))
+                           (rewritten
+                            (let loop ((xs insts) (acc '()))
+                              (if (null? xs)
+                                  (reverse acc)
+                                  (let* ((inst (car xs))
+                                         (ld (%c99-m2r-match-rsp-load inst))
+                                         (st (%c99-m2r-match-rsp-store inst)))
+                                    (cond
+                                      ((and (pair? inst) (memq (car inst) '(%return %ret))
+                                            (pair? callee-restores))
+                                       (loop (cdr xs)
+                                             (cons inst (append callee-restores acc))))
+                                      ((and ld (assv (cadr ld) slot-map))
+                                       => (lambda (slot)
+                                            (let ((dst (car ld))
+                                                  (preg (cadr slot)))
+                                              (loop (cdr xs)
+                                                    (if (eq? dst preg)
+                                                        acc
+                                                        (cons (list '%mov dst preg) acc))))))
+                                      ((and st (assv (car st) slot-map))
+                                       => (lambda (slot)
+                                            (let* ((preg (cadr slot))
+                                                   (kind (caddr slot))
+                                                   (src (cadddr st))
+                                                   (new-inst
+                                                    (cond
+                                                      ((integer? src)
+                                                       (list '%mov preg (%c99-m2r-norm-int kind src)))
+                                                      ((eq? kind 'i64)
+                                                       (if (eq? preg src) #f (list '%mov preg src)))
+                                                      ((memq kind '(i8 i16 i32))
+                                                       (list '%sext kind preg src))
+                                                      (else
+                                                       (list '%zext kind preg src)))))
+                                              (loop (cdr xs)
+                                                    (if new-inst (cons new-inst acc) acc)))))
+                                      (else
+                                       (loop (cdr xs) (cons inst acc)))))))))
+                      (if (null? callee-saves)
+                          rewritten
+                          (append callee-saves rewritten))))))))))
 
 (define (%c99-m2r-inst-reads-any-reg? inst regs)
   ;; Over-approximation: check if any symbol in regs appears in rhs operands or implicit uses
@@ -1384,7 +1501,9 @@
                (let ((off (cadr ld))
                      (w (caddr ld)))
                  (loop (cdr xs) (lir-iv-remove dead-ivs off (+ off w)) (cons inst acc))))
-              ((and has-escape? (%c99-m2r-tree-has? inst '%load))
+              ((and has-escape?
+                    (or (%c99-m2r-tree-has? inst '%load)
+                        (and (pair? inst) (memq (car inst) '(%load-typed %load-byte-zx)))))
                (loop (cdr xs) '() (cons inst acc)))
               (else
                (loop (cdr xs) dead-ivs (cons inst acc)))))))))
@@ -1433,18 +1552,21 @@
         (else form))))
 
 (define (c99-lir-mem2reg-optimize ir)
-  (cond
-    ((null? ir) '())
-    ((and (pair? ir) (eq? (car ir) '%lir-program))
-     (let ((new-body (map %c99-m2r-transform-clause (cdr ir))))
-       (if (equal? new-body (cdr ir))
-           ir
-           (cons '%lir-program new-body))))
-    ((pair? ir)
-     (if (memq (car ir) '(%lir-function %lir-main))
-         (%c99-m2r-transform-clause ir)
-         (c99-lir-mem2reg-function-body ir)))
-    (else ir)))
+  (let ((res
+         (cond
+           ((null? ir) '())
+           ((and (pair? ir) (eq? (car ir) '%lir-program))
+            (let ((new-body (map %c99-m2r-transform-clause (cdr ir))))
+              (if (equal? new-body (cdr ir))
+                  ir
+                  (cons '%lir-program new-body))))
+           ((pair? ir)
+            (if (memq (car ir) '(%lir-function %lir-main))
+                (%c99-m2r-transform-clause ir)
+                (c99-lir-mem2reg-function-body ir)))
+           (else ir))))
+    (set-car! *lir-c99-m2r-first-iter* #f)
+    res))
 
 ;;; -----------------------------------------------------------------------
 ;;; Unified L_mir_ssa <-> L_lir_mach Transformations (Issue #966)

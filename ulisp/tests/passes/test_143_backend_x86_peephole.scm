@@ -234,8 +234,8 @@
                   (cmp rax (%imm 0))
                   (set e al)
                   (ret))))
-(assert-equal "and + cmp 0 + signed jl preserves cmp 0 (OF check)"
-              '((and rax (%imm 255)) (cmp rax 0) (jcc jl L_neg) (ret))
+(assert-equal "and + cmp 0 + signed jl compacts cmp 0 to test rax rax (#984)"
+              '((and rax (%imm 255)) (test rax rax) (jcc jl L_neg) (ret))
               (optimize-x86-peephole-insts
                 '((and rax (%imm 255))
                   (cmp rax 0)

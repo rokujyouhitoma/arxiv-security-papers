@@ -497,6 +497,7 @@
                     #x83 #xc0 #x1e
                     #x89 #xc7
                     #xb8 #x3c #x00 #x00 #x00
+                    #x48 #x8d #x0d #x00 #x00 #x00 #x00
                     #x0f #x05)))
        (tdata-bv (elf64-list->bytevector '(#x11 #x22 #x33 #x44))) ;; 4 bytes
        (tbss-bv (make-bytevector 4 0))
@@ -506,7 +507,7 @@
                      (list ".tdata" 1 1027 tdata-bv 4)    ;; SHF_WRITE|ALLOC|TLS = 1027
                      (list ".tbss" 8 1027 tbss-bv 4 4)   ;; SHT_NOBITS + TLS = 1027
                      (list ".data" 1 3 data-bv 8))
-               (list (list "_start" 1 2 1 0 24)
+               (list (list "_start" 1 2 1 0 31)
                      (list "tls_a" 1 6 2 0 4)
                      (list "tls_b" 1 6 3 0 4)
                      (list "__bss_start" 1 0 0 0 0)
@@ -514,9 +515,11 @@
                      (list "_end" 1 0 0 0 0)
                      (list "__ehdr_start" 1 0 0 0 0)
                      (list "__fini_array_start" 1 0 0 0 0)
-                     (list "_DYNAMIC" 2 0 0 0 0))
+                     (list "_DYNAMIC" 2 0 0 0 0)
+                     (list "synth_data" 1 1 4 0 32))
                (list (list 1 1 23 2 0)   ;; TPOFF32 tls_a
                      (list 1 6 23 3 0)   ;; TPOFF32 tls_b
+                     (list 1 25 2 10 -4) ;; R_X86_64_PC32 synth_data (.data reachable root)
                      (list 4 0 1 4 0)    ;; .data[0] = __bss_start
                      (list 4 8 1 5 0)    ;; .data[8] = _edata
                      (list 4 16 1 6 0)   ;; .data[16] = _end

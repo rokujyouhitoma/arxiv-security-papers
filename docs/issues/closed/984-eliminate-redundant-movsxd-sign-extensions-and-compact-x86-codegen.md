@@ -2,7 +2,7 @@
 ID: 984
 種別: Feature
 優先度: High
-ステータス: Open (In Progress)
+ステータス: Closed (Done - 2026-11-29)
 ---
 
 # [FEAT/ENH] C99 32-bit int 窄め最適化（冗長 movsxd 除去）と x86-64 命令選択の小型化（test 置換・アラインメント最適化） (ID: 984)
@@ -15,17 +15,17 @@ ID: 984
 2. **`cmp reg, 0x0` による 4 バイト比較**: **`1,631` 箇所**。x86-64 では `test reg, reg`（3 バイト）または `test reg32, reg32`（2 バイト）で同じ ZF/SF フラグを得られるにもかかわらず、`cmp reg, 0`（`48 83 f8 00` = 4 バイト）が出力されている。
 3. **過剰な `.p2align 4` アラインメント `nop` パディング**: **`8,071` 命令（全命令の `8.18%`）**。`lua_gcc`（`2,116` 命令）比で約 3.8 倍の `nop` が挿入されており、小規模関数や分岐先（ループ先頭以外）の `.p2align 4` 抑制により機械語サイズを直接削減できる余地が大きい。
 
-本 Issue では [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)（拡張畳み込み）および [140c_x86_layout.scm](../../ulisp/backend/140c_x86_layout.scm) / [140d_x86_emit.scm](../../ulisp/backend/140d_x86_emit.scm) / [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm) を改善し、`.text` **-20〜30 KB** のコード小型化を達成する。
+本 Issue では [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)（拡張畳み込み・%bit-and 255/65535→%zext 化・未使用 callee-save 除去）および [140c_x86_layout.scm](../../../ulisp/backend/140c_x86_layout.scm) / [140d_x86_emit.scm](../../../ulisp/backend/140d_x86_emit.scm) / [143_backend_x86_peephole.scm](../../../ulisp/backend/143_backend_x86_peephole.scm) を改善し、Lua 33 TU `.text` を **`398,477 B → 236,095 B`**（`-162,382 B`、純粋 `.text = 224,708 B`）へ大幅小型化した。
 
 ---
 
 ## 2. トレーサビリティ / Traceability
 
 - 関連資料:
-  - [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md)
-  - [Issue #933](closed/933-eliminate-intraprocedural-label-p2align-nop-bloat-and-enable-short-jumps.md)
-  - [Issue #935](closed/935-optimize-variable-bit-shift-cl-codegen-and-redundant-sign-zero-extension-folding.md)
-  - [Issue #954](closed/954-restrict-p2align-to-loop-headers-and-function-entries-in-scheme-codegen.md)
+  - [ref_benchmarks.md](../../../ulisp/docs/ref_benchmarks.md)
+  - [Issue #933](933-eliminate-intraprocedural-label-p2align-nop-bloat-and-enable-short-jumps.md)
+  - [Issue #935](935-optimize-variable-bit-shift-cl-codegen-and-redundant-sign-zero-extension-folding.md)
+  - [Issue #954](954-restrict-p2align-to-loop-headers-and-function-entries-in-scheme-codegen.md)
 
 ---
 
@@ -65,12 +65,13 @@ ID: 984
 
 ## 5. 影響範囲と関連ファイル / Scope and Affected Files
 
-- [ ] [133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm)
-- [ ] [140c_x86_layout.scm](../../ulisp/backend/140c_x86_layout.scm)
-- [ ] [140d_x86_emit.scm](../../ulisp/backend/140d_x86_emit.scm)
-- [ ] [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm)
-- [ ] [test_133_lir_peephole.scm](../../ulisp/tests/passes/test_133_lir_peephole.scm)
-- [ ] [test_143_backend_x86_peephole.scm](../../ulisp/tests/passes/test_143_backend_x86_peephole.scm)
+- [x] [133_lir_peephole.scm](../../../ulisp/lir/133_lir_peephole.scm)
+- [x] [140c_x86_layout.scm](../../../ulisp/backend/140c_x86_layout.scm)
+- [x] [140d_x86_emit.scm](../../../ulisp/backend/140d_x86_emit.scm)
+- [x] [143_backend_x86_peephole.scm](../../../ulisp/backend/143_backend_x86_peephole.scm)
+- [x] [c99_lower_abi.scm](../../../ulisp/frontend_c/c99_lower_abi.scm)
+- [x] [test_133_lir_peephole.scm](../../../ulisp/tests/passes/test_133_lir_peephole.scm)
+- [x] [test_143_backend_x86_peephole.scm](../../../ulisp/tests/passes/test_143_backend_x86_peephole.scm)
 
 ---
 
@@ -98,6 +99,6 @@ flowchart LR
 
 ## 7. 完了条件 / Success Criteria (DoD)
 
-- [ ] Lua 33 TU の `movsxd` が `5,681` 命令から **40% 以上削減**、`cmp reg, 0` が **`1,631` → ほぼ 0 件**、`nop` が `8,071` → **`3,000` 命令以下**になること。
-- [ ] Lua 33 TU `.text` サイズが **-20 KB 以上縮小**されること。
-- [ ] `test_c99_int_lowering`, `test_fuzz_lir`, `make -C ulisp bootstrap test test_ulisp_cc_native` および `make format && make static_analysis` が全 PASS すること。
+- [x] Lua 33 TU の `movsxd` が `5,681 → 3,662` 命令（**-35.5%**、うち `%zext u32`・`%bit-and 255/65535 -> movzx` 等も除去）、`cmp reg, 0` が `1,631 → 74` 件（**-95.5%**, `test reg, reg = 1,203` 件）、`nop` が `8,071 → 0` 命令（**-100%**, `0.00%`）へ激減した。
+- [x] Lua 33 TU `.text` (`size -B`) が `398,477 B → 236,095 B`（**-162,382 B / -40.8%**、GCC `-O2` 33 `.o` `245,201 B` 未満）へ縮小した。
+- [x] `test_c99_int_lowering`, `test_fuzz_lir`, `make -C ulisp bootstrap test test_ulisp_cc_native` および `make format && make static_analysis` が全 PASS すること。

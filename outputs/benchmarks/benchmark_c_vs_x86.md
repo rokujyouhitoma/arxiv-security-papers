@@ -1,6 +1,6 @@
 # ULisp Canonical Benchmark Report: x86-64 vs ULisp C vs Pure C
 
-- **Timestamp**: `2026-11-28T10:57:06.271404+00:00`
+- **Timestamp**: `2026-11-29T08:18:16.550745+00:00`
 - **Environment**: `Linux x86_64 (6.18.58.1-microsoft-standard-WSL2)`, `GCC 13`
 - **CPU**: `11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz` (4 cores)
 - **Memory**: `12251696 kB`
@@ -11,12 +11,12 @@
 
 | ワークロード | x86-64 Native (ms) | ULisp C -O2 (ms) | Pure C -O2 (ms) | 対 Pure C 比率 (x86 / Pure) | 対 ULisp C 比率 (x86 / ULisp C) |
 |---|---|---|---|---|---|
-| **Fibonacci (fib 30)** | 2.05 ± 0.25 (min: 1.79) | 2.38 ± 0.15 (min: 2.16) | 2.20 ± 0.34 (min: 1.89) | **0.93x** | **0.86x** |
-| **Tail-Recursive Loop (10M)** | 0.35 ± 0.05 (min: 0.27) | 1.92 ± 5.70 (min: 0.54) | 0.56 ± 0.10 (min: 0.45) | **0.62x** | **0.18x** |
-| **Ackermann (ack 3 7)** | 0.38 ± 0.08 (min: 0.27) | 0.60 ± 0.11 (min: 0.50) | 1.04 ± 0.09 (min: 0.92) | **0.37x** | **0.64x** |
-| **Higher-Order Closure (1M)** | 0.40 ± 0.05 (min: 0.31) | 0.58 ± 0.10 (min: 0.48) | 0.50 ± 0.04 (min: 0.46) | **0.79x** | **0.68x** |
-| **List Alloc & Traverse (100k)** | 1.50 ± 0.21 (min: 1.25) | 1.90 ± 0.31 (min: 1.61) | 1.22 ± 0.19 (min: 1.02) | **1.23x** | **0.79x** |
-| **Vector Indexing & Traverse (100k)** | 1.40 ± 0.42 (min: 1.03) | 1.41 ± 0.15 (min: 1.21) | 0.82 ± 0.06 (min: 0.69) | **1.71x** | **0.99x** |
+| **Fibonacci (fib 30)** | 1.77 ± 0.12 (min: 1.57) | 2.12 ± 0.09 (min: 1.95) | 1.99 ± 0.25 (min: 1.73) | **0.89x** | **0.84x** |
+| **Tail-Recursive Loop (10M)** | 0.33 ± 0.04 (min: 0.28) | 0.55 ± 0.05 (min: 0.50) | 0.49 ± 0.03 (min: 0.46) | **0.68x** | **0.60x** |
+| **Ackermann (ack 3 7)** | 0.33 ± 0.05 (min: 0.27) | 0.57 ± 0.09 (min: 0.49) | 0.98 ± 0.05 (min: 0.90) | **0.34x** | **0.58x** |
+| **Higher-Order Closure (1M)** | 0.58 ± 1.27 (min: 0.30) | 0.60 ± 0.19 (min: 0.48) | 0.50 ± 0.05 (min: 0.46) | **1.16x** | **0.97x** |
+| **List Alloc & Traverse (100k)** | 1.46 ± 0.18 (min: 1.20) | 1.69 ± 0.14 (min: 1.49) | 1.24 ± 0.19 (min: 1.00) | **1.18x** | **0.87x** |
+| **Vector Indexing & Traverse (100k)** | 1.04 ± 0.20 (min: 0.86) | 2.63 ± 1.60 (min: 1.45) | 0.82 ± 0.09 (min: 0.69) | **1.27x** | **0.39x** |
 
 ## 2. バイナリフットプリント（Binary Size）
 

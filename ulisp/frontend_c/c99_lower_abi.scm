@@ -165,6 +165,13 @@
       (c-fn-variadic? fty)
       (and (null? (c-fn-params fty)) (pair? arg-nodes))))
 
+(define *c99-zero-stack-calls* (cons '() '()))
+
+(define (%c99-emit-call-inst! ctx inst zero-stack?)
+  (%c99-lower-emit! ctx inst)
+  (if zero-stack?
+      (set-car! *c99-zero-stack-calls* (cons inst (car *c99-zero-stack-calls*)))))
+
 (define (%c99-lower-call! ctx inner call-ret-ty . maybe-dst-ptr-si)
   (let* ((fn-node (cadr inner))
          (arg-nodes (cddr inner))
@@ -352,14 +359,14 @@
                     (begin
                       (if needs-al?
                           (%c99-lower-emit! ctx (list '%mov '%rax (min 8 xmm-used))))
-                      (%c99-lower-emit! ctx (list '%direct-call resolved-fn-sym shift)))
+                      (%c99-emit-call-inst! ctx (list '%direct-call resolved-fn-sym shift) #t))
                     (if needs-al?
-                        (%c99-lower-emit! ctx (list '%c-call (symbol->string resolved-fn-sym) shift (min 8 xmm-used)))
-                        (%c99-lower-emit! ctx (list '%c-call (symbol->string resolved-fn-sym) shift)))))
+                        (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift (min 8 xmm-used)) #t)
+                        (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift) #t))))
               (begin
                 (if (eq? (car fn-ptr-loc) 'slot)
                     (%c99-lower-emit! ctx (list '%load '%r11 '%rsp (cdr fn-ptr-loc))))
-                (%c99-lower-emit! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used)))))
+                (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used)) #t)))
           (if (and (not (eq? call-ret-ty 'void)) (not (c-float-type? call-ret-ty)))
               (%c99-lower-emit-cast! ctx call-ret-ty))
           (lower-ctx-next-si-set! ctx saved-si)
@@ -440,22 +447,23 @@
                 (or (and (pair? maybe-dst-ptr-si) (pair? (cdr maybe-dst-ptr-si)) (cadr maybe-dst-ptr-si))
                     (c-typed-span fn-node)
                     (and (pair? arg-nodes) (c-typed-span (car arg-nodes))))))
-          (if direct-fn-sym
-              (let* ((resolved-fn-sym (%c99-lower-resolve-runtime-fn! ctx direct-fn-sym))
-                     (internal? (or (memq resolved-fn-sym (lower-ctx-internal-fns ctx))
-                                    (c99-builtin-weak-fn-sym? resolved-fn-sym)))
-                     (needs-al? (%c99-call-needs-al? fty arg-nodes)))
-                (if internal?
-                    (begin
+          (let ((zero-stk? (= stack-arg-bytes 0)))
+            (if direct-fn-sym
+                (let* ((resolved-fn-sym (%c99-lower-resolve-runtime-fn! ctx direct-fn-sym))
+                       (internal? (or (memq resolved-fn-sym (lower-ctx-internal-fns ctx))
+                                      (c99-builtin-weak-fn-sym? resolved-fn-sym)))
+                       (needs-al? (%c99-call-needs-al? fty arg-nodes)))
+                  (if internal?
+                      (begin
+                        (if needs-al?
+                            (%c99-lower-emit! ctx (list '%mov '%rax (min 8 xmm-used))))
+                        (%c99-emit-call-inst! ctx (list '%direct-call resolved-fn-sym shift) zero-stk?))
                       (if needs-al?
-                          (%c99-lower-emit! ctx (list '%mov '%rax (min 8 xmm-used))))
-                      (%c99-lower-emit! ctx (list '%direct-call resolved-fn-sym shift)))
-                    (if needs-al?
-                        (%c99-lower-emit! ctx (list '%c-call (symbol->string resolved-fn-sym) shift (min 8 xmm-used)))
-                        (%c99-lower-emit! ctx (list '%c-call (symbol->string resolved-fn-sym) shift)))))
-              (begin
-                (%c99-lower-emit! ctx (list '%load '%r11 '%rsp fn-ptr-si))
-                (%c99-lower-emit! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used)))))
+                          (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift (min 8 xmm-used)) zero-stk?)
+                          (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift) zero-stk?))))
+                (begin
+                  (%c99-lower-emit! ctx (list '%load '%r11 '%rsp fn-ptr-si))
+                  (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used)) zero-stk?))))
           ;; Handle aggregate or scalar return value
           (cond
             ((and (%c99-lower-aggregate-like? call-ret-ty)
@@ -690,6 +698,24 @@
                        (ploop (cdr pcs) (if (eq? (caar pcs) kind) (+ kk 1) kk))))
                  (loop (cdr ps) k)))))))
 
+(define (%c99-prebind-local-aggregates! ctx stmt)
+  (let walk ((x stmt))
+    (if (pair? x)
+        (cond
+          ((and (eq? (car x) 'c-typed-decl) (>= (length x) 6))
+           (let ((u-sym (list-ref x 1))
+                 (dty (list-ref x 3))
+                 (linkage (list-ref x 4))
+                 (init (list-ref x 5)))
+             (if (and (not (eq? linkage 'extern))
+                      (not (%c99-lower-lookup-var ctx u-sym))
+                      (> (%c99-lower-type-size ctx dty) 8))
+                 (%c99-lower-bind-local! ctx u-sym dty))
+             (if init (walk init))))
+          (else
+           (walk (car x))
+           (walk (cdr x)))))))
+
 (define (%c99-lower-function ctx fn-node globals)
   (let* ((fn-sym (list-ref fn-node 1))
          (ret-ty  (list-ref fn-node 2))
@@ -705,6 +731,7 @@
     (lower-ctx-vars-set! ctx '())
     (lower-ctx-insts-set! ctx '())
     (lower-ctx-cold-insts-set! ctx '())
+    (set-car! *c99-zero-stack-calls* '())
     (lower-ctx-next-si-set! ctx -16)
     (lower-ctx-min-si-set! ctx -16)
     (lower-ctx-user-labels-set! ctx '())
@@ -720,6 +747,9 @@
      (lambda (g)
        (%c99-lower-bind-data-global! ctx (list-ref g 1) (list-ref g 3)))
      globals)
+    ;; Pre-allocate local aggregates (>8B) at top of frame so scalar locals & params
+    ;; sit near the bottom of the hoisted frame and hit 1-byte disp8 (%rsp) encodings.
+    (%c99-prebind-local-aggregates! ctx body)
     ;; Variadic System V AMD64 Register Save Area prologue (176B at entry before sret/param spills)
     (if variadic?
         (let ((rsa-si (%c99-lower-alloc-bytes! ctx *sysv-va-reg-save-area-size* 16))
@@ -785,12 +815,20 @@
                  (%c99-lower-memcpy-regs! ctx '%rsp si '%rsp (+ 8 st-off) psz)))))
        param-slots))
     (%c99-lower-stmt! ctx body)
-    (%c99-lower-emit! ctx '(%mov %rax 0))
+    (if (and (pair? (lower-ctx-insts ctx))
+             (equal? (car (lower-ctx-insts ctx)) (list '%direct-jump ret-lbl)))
+        (lower-ctx-insts-set! ctx (cdr (lower-ctx-insts ctx)))
+        (if (not (eq? ret-ty 'void))
+            (%c99-lower-emit! ctx '(%mov %rax 0))))
     (%c99-lower-emit! ctx (list '%label ret-lbl))
     (%c99-lower-emit! ctx '(%return))
     (let* ((used (- 0 (lower-ctx-min-si ctx)))
+           (final-shift (align-frame-shift (+ (max 16 used) 8)))
            (frame-sz (c-type-align-up (max 16 used) 16))
            (param-names (map cadr params))
+           (_ (for-each (lambda (c) (set-car! (cddr c) final-shift))
+                        (car *c99-zero-stack-calls*)))
+           (_2 (set-car! *c99-zero-stack-calls* '()))
            (meta-inits
             (if (lower-ctx-sanitize-bounds? ctx)
                 (let mloop ((ms (lower-ctx-san-ptr-meta ctx)) (acc '()))

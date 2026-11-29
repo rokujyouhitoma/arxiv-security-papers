@@ -232,6 +232,58 @@
      (cons (list 'and r1 mask)
            (cons (list 'set scc dst) rest)))))
 
+;; Rule 8: cmp reg, 0 -> test reg, reg (Issue #984)
+;; Saves 1 byte per cmp reg, 0 followed by signed/equality/sign flags consumers
+(define-picopass rule-x86-cmp-zero-to-test
+  (InstWindow
+    (((cmp ,r ,zero) (jcc ,cc ,lbl) . ,rest)
+     (guard (and (x86-asm-reg? r)
+                 (x86-asm-zero-imm? zero)
+                 (memq cc '(je jne jz jnz jl jge jle jg js jns))))
+     (cons (list 'test r r)
+           (cons (list 'jcc cc lbl) rest)))
+    (((cmp ,r ,zero) (set ,scc ,dst) . ,rest)
+     (guard (and (x86-asm-reg? r)
+                 (x86-asm-zero-imm? zero)
+                 (memq scc '(e ne z nz l ge le g s ns sete setne setz setnz setl setge setle setg sets setns))))
+     (cons (list 'test r r)
+           (cons (list 'set scc dst) rest)))))
+
+;; Rule 9: lea + load disp fusion into same reg (Issue #982)
+;; (lea r1 (%disp d1 base)) (mov r1 (%disp d2 r1)) -> (mov r1 (%disp (+ d1 d2) base))
+(define-picopass rule-x86-lea-mem-disp-fuse
+  (InstWindow
+    (((lea ,r1 (%disp ,d1 ,base)) (mov ,r2 (%disp ,d2 ,r3)) . ,rest)
+     (guard (and (x86-asm-reg? r1)
+                 (x86-asm-reg? base)
+                 (equal? r1 r2)
+                 (equal? r1 r3)
+                 (integer? d1)
+                 (integer? d2)
+                 (x86-disp32-int? (+ d1 d2))))
+     (cons (list 'mov r1 (list '%disp (+ d1 d2) base)) rest))))
+
+;; Rule 10: String literal LEA + sub 3 fusion (Issue #982)
+;; (%raw-asm "    lea reg, [rip + .L_cstr_N + 3]") (sub reg (%imm 3)) -> (%raw-asm "    lea reg, [rip + .L_cstr_N]")
+;; (lea reg (%rip-disp lbl 3)) (sub reg (%imm 3)) -> (lea reg (%rip-disp lbl 0))
+(define-picopass rule-x86-str-lea-sub-fuse
+  (InstWindow
+    (((%raw-asm ,s) (sub ,reg ,imm) . ,rest)
+     (guard (and (string? s)
+                 (x86-asm-reg? reg)
+                 (equal? (x86-imm-int imm) 3)
+                 (or (null? rest) (not (x86-asm-reads-flags? (car rest))))
+                 (let ((rname (symbol->string (if (pair? reg) (cadr reg) reg))))
+                   (and (string-starts-with? s (string-append "    lea " rname ", [rip + "))
+                        (string-ends-with? s " + 3]")))))
+     (cons (list '%raw-asm (string-append (substring s 0 (- (string-length s) 5)) "]")) rest))
+    (((lea ,reg (%rip-disp ,lbl 3)) (sub ,r2 ,imm) . ,rest)
+     (guard (and (x86-asm-reg? reg)
+                 (equal? reg r2)
+                 (equal? (x86-imm-int imm) 3)
+                 (or (null? rest) (not (x86-asm-reads-flags? (car rest))))))
+     (cons (list 'lea reg (list '%rip-disp lbl 0)) rest))))
+
 ;;; -----------------------------------------------------------------------
 ;;; Nanopass DSL Pass: x86-peephole-pass (fuse-window-rules)
 ;;; -----------------------------------------------------------------------
@@ -241,10 +293,13 @@
     rule-x86-self-mov-elim
     rule-x86-roundtrip-mov-elim
     rule-x86-zero-xor
+    rule-x86-cmp-zero-to-test
     rule-x86-jump-next-label
     rule-x86-jump-p2align-next-label
     rule-x86-lea-optimize
     rule-x86-lea-add-fold
+    rule-x86-lea-mem-disp-fuse
+    rule-x86-str-lea-sub-fuse
     rule-x86-overflow-branch-fuse
     rule-x86-and-cmp-zero-branch-fuse
     rule-x86-unreachable-dce

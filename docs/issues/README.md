@@ -12,15 +12,15 @@
 | **976** | SSA ループ解析基盤（自然ループ検出）と LICM（ループ不変コード移動）パスの実装 | Feature | In Progress | [976-implement-ssa-loop-analysis-and-licm-pass.md](976-implement-ssa-loop-analysis-and-licm-pass.md) |
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
-| **982** | x86-64 アドレッシングモード融合（Base+Disp / SIB Scaled Index）と連続 mov コピー伝播によるポインタ参照高速化 | Feature | In Progress | [982-fuse-x86-64-addressing-modes-and-eliminate-redundant-mov-chains.md](982-fuse-x86-64-addressing-modes-and-eliminate-redundant-mov-chains.md) |
 | **983** | 複雑 CFG（switch/goto/ループ）対応の C99 SSA mem2reg 拡張・ブロック内 Load-Store Forwarding・スタックフレーム圧縮 | Feature | In Progress | [983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md](983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md) |
-| **984** | C99 32-bit int 窄め最適化（冗長 movsxd 除去）と x86-64 命令選択の小型化（test 置換・アラインメント最適化） | Feature | In Progress | [984-eliminate-redundant-movsxd-sign-extensions-and-compact-x86-codegen.md](984-eliminate-redundant-movsxd-sign-extensions-and-compact-x86-codegen.md) |
-| **987** | Freestanding ランタイムスタブ (140e) の関数別セクション分割（Step 1 完了）と Pass 144 自前 ELF64 静的リンカの到達可能性 Dead Section GC（Step 2） | Feature | In Progress | [987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md](987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **987** | Freestanding ランタイムスタブ (140e) の関数別セクション分割（Step 1）と Pass 144 自前 ELF64 静的リンカの到達可能性 Dead Section GC（Step 2） | Feature | 2026-11-29 | [987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md](closed/987-implement-per-symbol-section-splitting-and-pass-144-dead-section-gc.md) |
+| **984** | C99 32-bit int 窄め最適化（冗長 movsxd 除去）と x86-64 命令選択の小型化（test 置換・アラインメント最適化） | Feature | 2026-11-29 | [984-eliminate-redundant-movsxd-sign-extensions-and-compact-x86-codegen.md](closed/984-eliminate-redundant-movsxd-sign-extensions-and-compact-x86-codegen.md) |
+| **982** | x86-64 アドレッシングモード融合（Base+Disp / SIB Scaled Index）と連続 mov コピー伝播によるポインタ参照高速化 | Feature | 2026-11-29 | [982-fuse-x86-64-addressing-modes-and-eliminate-redundant-mov-chains.md](closed/982-fuse-x86-64-addressing-modes-and-eliminate-redundant-mov-chains.md) |
 | **986** | Scheme カウントループ（loop_10m / closure_1m）の物理レジスタピン留めと Cold セーフポイント分離・SCEV 閉形式化 | Feature | 2026-11-28 | [986-pin-scheme-counted-loop-registers-and-hoist-cold-safepoints.md](closed/986-pin-scheme-counted-loop-registers-and-hoist-cold-safepoints.md) |
 | **985** | 090_rtyper のセーフポイント透過アンボックス化と非アロケート純粋整数関数の Unboxed Direct Fast-Call ABI・TRMC 導入 | Feature | 2026-11-28 | [985-enable-safepoint-transparent-rtyper-unboxing-and-unboxed-fast-call-abi.md](closed/985-enable-safepoint-transparent-rtyper-unboxing-and-unboxed-fast-call-abi.md) |
 | **981** | L_lir_core 不動点最適化ループの Scheme / C99 共通化と LIR / StagePoly 言語契約・仕様書統合是正 | Feature | 2026-11-28 | [981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md](closed/981-unify-lir-core-fixpoint-optimization-for-scheme-and-c99.md) |

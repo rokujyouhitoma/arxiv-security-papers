@@ -430,10 +430,13 @@
 
 (define (%c-drv-optimize-lir lir opts)
   (let ((lvl (c-drv-opt-level opts)))
-    (cond
-      ((<= lvl 0) lir)
-      ((= lvl 1) (optimize-peephole-fixpoint lir))
-      (else (run-c99-o2-fixpoint-pipeline lir)))))
+    (lir-set-c99-mode! #t)
+    (let ((res (cond
+                 ((<= lvl 0) lir)
+                 ((= lvl 1) (optimize-peephole-fixpoint lir))
+                 (else (run-c99-o2-fixpoint-pipeline lir)))))
+      (lir-set-c99-mode! #f)
+      res)))
 
 (define *c99-pch-memory-cache* (cons '() '()))
 (define *c99-pch-batch-mode* (cons #f '()))
