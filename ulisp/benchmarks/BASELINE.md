@@ -171,3 +171,53 @@ graph TD
 - **完全静的リンク ELF (`lua_ulisp`, musl 220 メンバ込)**: **`388,112 B`**（Step 2 `392,208 B` 比 **-4,096 B**、`667,592 B` 比 **-41.9%**）。
 - **Lua 実行性能 / ビルド速度**: `all.lua` **0.900 s**（1.96x GCC）、`big.lua` **0.247 s**（2.37x GCC）、`fib_recursion` **0.1407 s**（1.67x）、`vm_arith_loop` **0.1699 s**（1.83x）、`string_pattern_pack` **0.2266 s**（2.15x）、`ulisp-cc JOBS=1` **6.94 s** / `JOBS=4` **5.13 s**（詳細推移は [ref_benchmarks.md](../docs/ref_benchmarks.md) 及び [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md) 参照）。
 
+
+---
+
+## 11. Step 3 最終再計測（2026-12-01 / Issues #983・#973・#976、スタック圧縮・ABI 引数マスク修正後）
+
+- **Measurement Timestamp**: `2026-12-01`（`test_lua_selfhost_e2e.sh`、`profile_lua_build.py --runs 3 --gosh-runs 1`、`benchmark_c_vs_x86.py --iterations 30 --warmup 5 --include-schemes`）
+- 本節は §10 以降の追加修正（`lir-color-stack-slots`、C99 呼び出し引数マスクの ABI 修正、Scheme LIR 側の C99 専用最適化の無効化）を反映した実測値です。§10 の値は修正前の履歴として残します。
+
+### (1) C99 / Lua 5.4.7 静的指標（33 TU）
+
+| 指標 | ULisp `-O2` | GCC 13 `-O2 -c`（同 33 TU） | 備考 |
+| :--- | ---: | ---: | :--- |
+| `size -B` `.text` 合算 | 227,623 B | 235,900 B | ULisp が -3.5% |
+| 純粋 `.text` セクション合算 | 216,236 B | 183,482 B | ULisp が +17.9%（GCC の方が小さい） |
+| `.rodata` 合算 | 11,387 B | 6,239 B | — |
+| `%rsp` 相対命令数 | 11,559 | — | 基線 21,222 から **-45.5%** |
+| `%rsp` ストア数 | 3,932 | — | 基線 6,489 から **-39.4%** |
+| `lua_ulisp` ELF サイズ | 388,112 B | `lua_gcc` 313,904 B | 1.24x |
+
+- `%rsp` 最多 TU: `lvm.o` 1,336、`lparser.o` 1,059、`lcode.o` 1,053、`lstrlib.o` 1,047、`lapi.o` 715。
+- `luaV_execute` のフレームは 1,736 B から 600 B へ縮小（`lvm.c` 単体のドライラン計測。ABI 引数マスク修正後の再計測値は未取得）。
+- **目標未達**: `%rsp` 命令の 80% 削減（実測 -45.5%）、および純粋 `.text` での GCC 超えは達成していません。
+
+### (2) Lua 実行性能（`lua_gcc` 対 `lua_ulisp`）
+
+| ワークロード | `lua_gcc` (s) | `lua_ulisp` (s) | 比率 |
+| :--- | ---: | ---: | ---: |
+| `all.lua` | 0.440 | 0.790 | 1.80x |
+| `big.lua` | 0.106 | 0.231 | 2.18x |
+| `vm_arith_loop` | 0.1047 | 0.1372 | 1.31x |
+| `fib_recursion` | 0.0846 | 0.1268 | 1.50x |
+| `table_hash_array` | 0.1364 | 0.1527 | 1.12x |
+| `string_pattern_pack` | 0.1062 | 0.2301 | 2.17x |
+| `coroutine_gc_churn` | 0.0253 | 0.0863 | 3.41x |
+
+- **実行速度で GCC を上回る目標は未達**（全ワークロードで GCC が速い）。
+- 出典は `ulisp/build/lua_perf_comparison.md`（`test_lua_selfhost_e2e.sh` の出力）です。
+
+### (3) Scheme 6 標準ベンチマーク（`benchmark_c_vs_x86.py`、x86-64 Native 対 Pure C `-O2`）
+
+| ワークロード | x86-64 Native (ms) | ULisp C `-O2` (ms) | Pure C `-O2` (ms) | x86 / Pure C |
+| :--- | ---: | ---: | ---: | :---: |
+| Fibonacci (`fib 30`) | 1.81 | 2.31 | 2.05 | 0.88x |
+| Tail-Recursive Loop (10M) | 0.31 | 0.67 | 0.51 | 0.62x |
+| Ackermann (`ack 3 7`) | 0.35 | 0.60 | 1.06 | 0.33x |
+| Higher-Order Closure (1M) | 0.37 | 0.54 | 0.55 | 0.68x |
+| List Alloc & Traverse (100k) | 1.48 | 1.84 | 1.25 | 1.19x |
+| Vector Indexing & Traverse (100k) | 0.95 | 1.43 | 0.86 | 1.09x |
+
+- ビルド時間の詳細は [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md)（`profile_lua_build.py` が自動生成）を参照してください。

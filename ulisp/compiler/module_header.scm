@@ -263,6 +263,9 @@
   lir-regalloc-inst-branches-to-cold-slow?
   lir-peephole-optimize
   lir-compact-stack-slots
+  lir-compact-stack-slots-in-ir
+  lir-color-stack-slots
+  lir-color-stack-slots-in-ir
   lir-collect-escaped-stack-ivs
   lir-pass-133a-const-fold
   lir-pass-133b-window-peephole

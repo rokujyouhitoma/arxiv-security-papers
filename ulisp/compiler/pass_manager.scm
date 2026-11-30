@@ -1851,7 +1851,8 @@
   #t)
 
 (define (run-c99-o2-fixpoint-pipeline lir)
-  (run-lir-core-fixpoint-pipeline lir #t))
+  (lir-color-stack-slots-in-ir
+   (run-lir-core-fixpoint-pipeline lir #t)))
 
 ;;; -----------------------------------------------------------------------
 ;;; 10. Rule-level Auto-Bisect (Delta Debugging) Engine (DSN-33-01 T6.2)

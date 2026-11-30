@@ -2976,19 +2976,8 @@
          (cond
            ((not (pair? x)) #t)
            ((and (symbol? (car x))
-                 (memq (car x) '(c-label c-case c-default c-case-labeled c-compound-lit)))
+                 (memq (car x) '(c-label c-case c-default c-case-labeled c-compound-lit c-typed-decl c-typed-decls)))
             #f)
-           ((and (eq? (car x) 'c-typed-decl) (>= (length x) 6))
-            (let ((u-sym (list-ref x 1))
-                  (dty (list-ref x 3))
-                  (init (list-ref x 5)))
-              (and (or (not (c-array-type? dty))
-                       (%c99-lower-lookup-var ctx u-sym))
-                   (or (not (c-aggregate-ref-type? dty))
-                       (%c99-lower-lookup-var ctx u-sym))
-                   (or (<= (%c99-lower-type-size ctx dty) 8)
-                       (%c99-lower-lookup-var ctx u-sym))
-                   (if init (walk init) #t))))
            (else
             (and (walk (car x)) (walk (cdr x))))))))
 

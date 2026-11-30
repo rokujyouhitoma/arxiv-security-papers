@@ -525,4 +525,53 @@
       (lir-set-c99-mode! prev-c99)
       (set-lir-linear-scan-enabled! prev-ls))))
 
+;; 26. Post-fixpoint stack slot coloring across mutually exclusive branches
+(let ((prev-c99 (car *lir-c99-mode*)))
+  (dynamic-wind
+    (lambda () (lir-set-c99-mode! #t))
+    (lambda ()
+      (let* ((insts-disjoint
+              '((%jump-cond %rdi .L_arm2)
+                (%label .L_arm1)
+                (%store %rsp -40 %rax)
+                (%load %rcx %rsp -40)
+                (%jump .L_join)
+                (%label .L_arm2)
+                (%store %rsp -88 %rbx)
+                (%load %rcx %rsp -88)
+                (%label .L_join)
+                (%mov %rax %rcx)
+                (%return)))
+             (colored-disjoint (lir-color-stack-slots insts-disjoint))
+             (uses-only-neg8?
+              (let chk ((xs colored-disjoint))
+                (if (null? xs)
+                    #t
+                    (let* ((inst (car xs))
+                           (has-neg40-or-88? (and (pair? inst) (or (memv -40 inst) (memv -88 inst)))))
+                      (and (not has-neg40-or-88?)
+                           (chk (cdr xs)))))))
+             (has-neg8?
+              (let chk ((xs colored-disjoint))
+                (and (pair? xs)
+                     (or (and (pair? (car xs)) (memv -8 (car xs)))
+                         (chk (cdr xs))))))
+             (insts-overlap
+              '((%store %rsp -40 %rax)
+                (%store %rsp -88 %rbx)
+                (%load %rcx %rsp -40)
+                (%load %rdx %rsp -88)
+                (%return)))
+             (colored-overlap (lir-color-stack-slots insts-overlap))
+             (has-neg16?
+              (let chk ((xs colored-overlap))
+                (and (pair? xs)
+                     (or (and (pair? (car xs)) (memv -16 (car xs)))
+                         (chk (cdr xs)))))))
+        (assert-true "lir-color-stack-slots folds disjoint branch slots to -8(%rsp)"
+                     (and uses-only-neg8? has-neg8?))
+        (assert-true "lir-color-stack-slots keeps overlapping slots distinct (-8 and -16)"
+                     has-neg16?)))
+    (lambda () (lir-set-c99-mode! prev-c99))))
+
 (test-end "Pass 133 (LIR Peephole & DCE)")
