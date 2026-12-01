@@ -296,7 +296,17 @@
   (if (not (pair? inst))
       (lir-report-error "Instruction must be a non-empty pair" inst)
       (let ((op (car inst)))
-        (case op
+        (cond
+          ((not (lir-op-registered? op))
+           (lir-report-error (string-append "Unknown Canonical LIR opcode: "
+                                            (if (symbol? op) (symbol->string op) "?"))
+                             inst))
+          ((not (lir-op-arity-ok? inst))
+           (lir-report-error (string-append "Instruction arity mismatch against define-lir-op for "
+                                            (symbol->string op))
+                             inst))
+          (else
+           (case op
           ;; Control Flow
           ((%label)
            (if (and (= (length inst) 2) (symbol? (cadr inst)))
@@ -589,7 +599,7 @@
                #t
                (lir-report-error (string-append (symbol->string op) " must have exactly 2 valid operands") inst)))
 
-          ((%neg %inc)
+          ((%neg %inc %not)
            (if (and (= (length inst) 2) (lir-valid-operand? (cadr inst)))
                #t
                (lir-report-error (string-append (symbol->string op) " must have 1 operand") inst)))
@@ -893,10 +903,32 @@
                #t
                (lir-report-error "%store-values-buf takes base-si and count integers" inst)))
 
+          ((%bitcast-f64-to-i64)
+           (if (and (= (length inst) 3)
+                    (lir-valid-register? (cadr inst))
+                    (lir-float-register? (caddr inst)))
+               #t
+               (lir-report-error "%bitcast-f64-to-i64 format must be (%bitcast-f64-to-i64 <dst-gpr> <src-freg>)" inst)))
+
+          ((%bitcast-i64-to-f64)
+           (if (and (= (length inst) 3)
+                    (lir-float-register? (cadr inst))
+                    (lir-valid-operand? (caddr inst)))
+               #t
+               (lir-report-error "%bitcast-i64-to-f64 format must be (%bitcast-i64-to-f64 <dst-freg> <src-gpr>)" inst)))
+
+          ((%loc)
+           (if (and (= (length inst) 4)
+                    (integer? (cadr inst))
+                    (integer? (caddr inst))
+                    (integer? (cadddr inst)))
+               #t
+               (lir-report-error "%loc format must be (%loc <file-id> <line> <col>)" inst)))
+
           (else
            (lir-report-error (string-append "Unknown Canonical LIR opcode: "
                                             (if (symbol? op) (symbol->string op) "?"))
-                             inst))))))
+                             inst))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Lightweight Symbol Hash Set & Hash Table for O(1) Fast CFG Verification

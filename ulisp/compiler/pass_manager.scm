@@ -1159,6 +1159,41 @@
   (display "======================================================================\n\n"))
 
 ;;; -----------------------------------------------------------------------
+;;; 6b. Per-Pass VM Translation Validation Control (Issue #997)
+;;; -----------------------------------------------------------------------
+
+(define *verify-each-pass-vm* (cons #f '()))
+
+(define (verify-each-pass-vm-vectors)
+  (car *verify-each-pass-vm*))
+
+(define (enable-verify-each-pass-vm! n)
+  (let ((cnt (if (and (integer? n) (> n 0))
+                 (if (> n 64) 64 n)
+                 8)))
+    (set-car! *verify-each-pass-vm* cnt)
+    cnt))
+
+(define (disable-verify-each-pass-vm!)
+  (set-car! *verify-each-pass-vm* #f)
+  #f)
+
+(define (lir-tv-eligible-lang? lang)
+  (if (memq lang '(L_mir_ssa L_lir_core L_lir_mach L_lir_canonical)) #t #f))
+
+(define (pass-vm-tv-verify-step! pass-id src-ir tgt-ir)
+  (let ((n (verify-each-pass-vm-vectors)))
+    (if (and n
+             (not (eq? src-ir tgt-ir))
+             (pair? src-ir) (eq? (car src-ir) '%lir-program)
+             (pair? tgt-ir) (eq? (car tgt-ir) '%lir-program))
+        (let ((hook (current-pass-vm-tv-hook)))
+          (if (not hook)
+              (error "--verify-each-pass-vm requires vm/lir_interpreter.scm to be loaded" pass-id)
+              (hook pass-id src-ir tgt-ir n)))
+        #t)))
+
+;;; -----------------------------------------------------------------------
 ;;; 7. Pipeline Execution Engine
 ;;; -----------------------------------------------------------------------
 
@@ -1220,6 +1255,10 @@
               (if (and verify-mode vphase)
                   (if (not (verify-pass-output vphase output-ast))
                       (error "IR Verifier Invariant Violation in pass" id)))
+              (if (and (verify-each-pass-vm-vectors)
+                       (lir-tv-eligible-lang? (pass-in-lang pass-desc))
+                       (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
+                  (pass-vm-tv-verify-step! id input-ast output-ast))
               (if (or (eq? (pass-out-lang pass-desc) 'L-Residual-ANF)
                       (eq? vphase 'residual-anf)
                       (eq? vphase 'stage-poly-lower))
@@ -1237,6 +1276,10 @@
               (if (and verify-mode vphase)
                   (if (not (verify-pass-output vphase output-ast))
                       (error "IR Verifier Invariant Violation in pass" id)))
+              (if (and (verify-each-pass-vm-vectors)
+                       (lir-tv-eligible-lang? (pass-in-lang pass-desc))
+                       (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
+                  (pass-vm-tv-verify-step! id input-ast output-ast))
               (if (or (eq? (pass-out-lang pass-desc) 'L-Residual-ANF)
                       (eq? vphase 'residual-anf)
                       (eq? vphase 'stage-poly-lower))
@@ -1851,8 +1894,11 @@
   #t)
 
 (define (run-c99-o2-fixpoint-pipeline lir)
-  (lir-color-stack-slots-in-ir
-   (run-lir-core-fixpoint-pipeline lir #t)))
+  (let* ((opt-lir (run-lir-core-fixpoint-pipeline lir #t))
+         (colored (lir-color-stack-slots-in-ir opt-lir)))
+    (if (verify-each-pass-vm-vectors)
+        (pass-vm-tv-verify-step! 'pass-133h-stack-slot-coloring opt-lir colored))
+    colored))
 
 ;;; -----------------------------------------------------------------------
 ;;; 10. Rule-level Auto-Bisect (Delta Debugging) Engine (DSN-33-01 T6.2)

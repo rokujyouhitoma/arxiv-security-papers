@@ -158,6 +158,36 @@
   vm-set-xmm!
   vm-set-xmm-raw-u64!
   vm-get-xmm-raw-u64
+  vm-unwrap-vreg-sym
+  vm-strict-ub?
+  vm-set-strict-ub!
+  vm-trace-enabled?
+  vm-set-trace-enabled!
+  vm-mem-trace
+  vm-clear-mem-trace!
+  vm-syscall-trace
+  vm-clear-syscall-trace!
+  vm-record-syscall!
+  vm-max-call-depth
+  vm-set-max-call-depth!
+  vm-sandbox-extern?
+  vm-set-sandbox-extern!
+  vm-flags-poisoned?
+  vm-set-flags-poisoned!
+  vm-poison-mem-alist
+  vm-set-poison-mem-alist!
+  vm-record-mem-write!
+  vm-poison-mem-set!
+  vm-poison-mem-clear-range!
+  vm-poison-mem-lookup
+  vm-push-call-frame!
+  vm-check-concrete-addr!
+  vm-apply-pure-alu-result!
+  lir-vm-run-tv-vector
+  lir-vm-refines?
+  lir-vm-generate-tv-vectors
+  lir-vm-verify-entry-vectors!
+  lir-vm-verify-pass-pair!
   vm-get-vreg
   vm-set-vreg!
   vm-lookup-global

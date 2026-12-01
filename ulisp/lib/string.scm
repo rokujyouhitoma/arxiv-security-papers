@@ -881,6 +881,13 @@
                         (let ((static-str (%symtab-lookup-string sym)))
                           (if static-str
                               (begin
+                                (let* ((sh (%symbol-hash-str static-str))
+                                       (pos-sh (if (< sh 0) (- 0 sh) sh))
+                                       (sb-idx (bitwise-and pos-sh 16383))
+                                       (sbucket (vector-ref *symbol-str-buckets* sb-idx)))
+                                  (if (not (%string-find-symbol static-str sbucket))
+                                      (vector-set! *symbol-str-buckets* sb-idx
+                                                   (cons (cons static-str sym) sbucket))))
                                 (vector-set! *symbol-sym-buckets* b-idx
                                              (cons (cons static-str sym) bucket))
                                 static-str)

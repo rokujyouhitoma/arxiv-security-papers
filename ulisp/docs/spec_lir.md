@@ -78,84 +78,161 @@ LIR は、高水準 Scheme の意味論（ラムダ式、レキシカルスコ�
 
 ## 3. 全 Canonical オペコード辞書 (Opcode Dictionary)
 
+<!-- BEGIN LIR_SEMANTICS_TABLE -->
 ### 3.1 制御フロー命令 (Control Flow)
 
-| オペコード | 構文形式 | オペランド制約 | 意味論 (Semantics) |
-| :--- | :--- | :--- | :--- |
-| `%label` | `(%label <lbl>)` | `<lbl>`: シンボル | 基本ブロックのラベル定義 |
-| `%block` | `(%block <lbl> (<p1> ...) <inst> ...)` | `<lbl>`: シンボル, `<p>`: 仮引数シンボル列 | 仮引数付き SSA 基本ブロック |
-| `%jump` | `(%jump <lbl> (<a1> ...))` | `<lbl>`: シンボル, `<a>`: 実引数オペランド列 | 無条件ジャンプ（ブロック引数渡し付き） |
-| `%jump-if-false` | `(%jump-if-false <reg> <lbl> (<a1> ...))` | `<reg>`: レジスタ, `<lbl>`: シンボル | `<reg>` が `#f` (0x2F) の場合ジャンプ |
-| `%jump-if` | `(%jump-if <reg> <t_lbl> (<ta> ...) <e_lbl> (<ea> ...))` | `<reg>`: レジスタ, 各 `<lbl>`: シンボル | 真偽値条件分岐（then/else 実引数渡し付き） |
-| `%jump-cond` | `(%jump-cond <cond-op> <lbl>)` | `<cond-op>`: シンボル (e.g. `je`, `jne`, `jl`, `jle`, `jg`, `jge`) | CPU フラグに応じた条件ジャンプ |
-| `%jump-if-zero` | `(%jump-if-zero <lbl>)` | `<lbl>`: シンボル | 直前のゼロフラグ (ZF=1) によるジャンプ |
-| `%direct-jump` | `(%direct-jump <lbl>)` | `<lbl>`: シンボル | 直接関数ジャンプ（末尾呼出 TCO 用） |
-| `%return` | `(%return)` または `(%return <val>)` | 任意 (戻り値は通常 `%rax`) | 関数からの復帰 |
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%label` | `(%label <lbl>)` | 1引数 | なし | 基本ブロックのラベル定義 |
+| `%block` | `(%block <lbl> (<p1> ...) <inst> ...)` | 2+引数 | なし | 仮引数付き SSA 基本ブロック |
+| `%jump` | `(%jump <lbl> [(<a1> ...)])` | 1..2引数 | なし | 無条件ジャンプ（任意で SSA ブロック引数を並列代入） |
+| `%jump-if-false` | `(%jump-if-false <reg> <lbl> [(<a1> ...)])` | 2..3引数 | なし | `<reg>` が `#f` (0x2F) のときジャンプ（`%poison` なら即時 `%ub`） |
+| `%jump-if` | `(%jump-if <reg> <t_lbl> (<ta> ...) <e_lbl> (<ea> ...))` | 5引数 | なし | 真偽値条件分岐（then/else ブロック引数渡し、`%poison` なら即時 `%ub`） |
+| `%jump-cond` | `(%jump-cond <cond-op> <lbl>)` | 2引数 | なし | CPU 条件フラグ（`je`/`jne`/`jl`/`jle`/`jg`/`jge`/`jb`/`jbe`/`ja`/`jae` 等）による分岐 |
+| `%jump-if-zero` | `(%jump-if-zero <lbl>)` | 1引数 | なし | ゼロフラグ `ZF=1` のときジャンプ |
+| `%direct-jump` | `(%direct-jump <lbl>)` | 1引数 | なし | 直接ラベルまたは末尾呼び出し先へのジャンプ |
+| `%switch` | `(%switch <val> <def-lbl> [(<def-args> ...)] ((<case-val> <case-lbl> [(<args> ...)]) ...))` | 3..4引数 | なし | 整数値による多方向分岐（`%poison` なら即時 `%ub`） |
+| `%return` | `(%return [<val>])` | 0..1引数 | なし | 関数からの復帰（任意で `<val>` を `%rax` に設定） |
+| `%ret` | `(%ret [<val>])` | 0..1引数 | なし | `%return` の別名形式 |
 
 ### 3.2 手続き呼出・ABI 命令 (Procedure Calls & ABI)
 
-| オペコード | 構文形式 | オペランド制約 | 意味論 (Semantics) |
-| :--- | :--- | :--- | :--- |
-| `%c-call` | `(%c-call <fn-name> <shift>)` | `<fn-name>`: シンボル/文字列, `<shift>`: 8倍数整数 | C ランタイム ABI 呼出（スタックシフト保護） |
-| `%call-closure` | `(%call-closure <shift> [<safepoint>])` | `<shift>`: 整数, `<safepoint>`: 任意シンボル | クロージャ間接呼出（`%r10` 経由） |
-| `%direct-call` | `(%direct-call <lbl> <shift> [<safepoint>])` | `<lbl>`: シンボル, `<shift>`: 整数 | 既知関数ラベルへの直接呼出 |
-| `%dispatch-consumer` | `(%dispatch-consumer <c-si> <a-si> <shift>)` | 各引数: 整数スタックインデックス | 多値コンシューマ呼び出しディスパッチ |
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%c-call` | `(%c-call <fn-name> <shift> [<al-val> [<abi-info>]])` | 2..4引数 | バリア | C ランタイム / 外部関数 ABI 呼出（caller-saved 破壊＋メモリバリア） |
+| `%call-foreign` | `(%call-foreign <fn-name> <shift> [<al-val> [<abi-info>]])` | 2..4引数 | バリア | 外部 FFI 関数 ABI 呼出（`abi_info` 明示マスク対応） |
+| `%call-indirect` | `(%call-indirect <reg> <shift> [<al-val> [<abi-info>]])` | 2..4引数 | バリア | 関数ポインタ経由の間接呼出（`0`/`%poison` アドレスは `%ub`） |
+| `%call-closure` | `(%call-closure <shift> [<safepoint>])` | 1..2引数 | バリア | Scheme クロージャ間接呼出（`%r10` 経由） |
+| `%direct-call` | `(%direct-call <lbl> <shift> [<safepoint> [<abi-info>]])` | 2..4引数 | バリア | 既知関数ラベルへの直接呼出 |
+| `%dispatch-consumer` | `(%dispatch-consumer <c-si> <a-si> <shift>)` | 3引数 | バリア | 多値コンシューマ呼び出しディスパッチ |
+| `%tail-call-closure` | `(%tail-call-closure <shift>)` | 0..2引数 | バリア | 末尾クロージャ呼び出し |
 
 ### 3.3 データ転送・メモリ・定数命令 (Data Transfer & Memory)
 
-| オペコード | 構文形式 | オペランド制約 | 意味論 (Semantics) |
-| :--- | :--- | :--- | :--- |
-| `%mov` | `(%mov <dst> <src>)` | `<dst>`: レジスタ/スタック, `<src>`: オペランド | レジスタ・即値・スタック間の転送 |
-| `%load` | `(%load <dst> <base> <offset>)` | `<dst>`, `<base>`: レジスタ, `<offset>`: 整数/レジスタ | メモリ 8 バイト読出: `*(uint64_t*)(base + offset)` |
-| `%store` | `(%store <base> <offset> <src>)` | `<base>`: レジスタ, `<offset>`: 整数/レジスタ, `<src>`: オペランド | メモリ 8 バイト書込: `*(uint64_t*)(base + offset) = src` |
-| `%load-byte-zx`| `(%load-byte-zx <dst> <base> <offset>)` | `<dst>`, `<base>`: レジスタ, `<offset>`: 整数 | 1 バイトゼロ拡張読出 |
-| `%store-byte` | `(%store-byte <base> <offset> <src>)` | `<base>`: レジスタ, `<offset>`: 整数, `<src>`: レジスタ/整数 | 1 バイト書込 |
-| `%push` | `(%push <src>)` | `<src>`: レジスタ | スタックへの push |
-| `%pop` | `(%pop <dst>)` | `<dst>`: レジスタ | スタックからの pop |
-| `%code-ref` | `(%code-ref <dst> <lbl>)` | `<dst>`: レジスタ, `<lbl>`: シンボル | コードシンボルアドレスの RIP 相対取得 |
-| `%str-ref` | `(%str-ref <dst> <lbl>)` | `<dst>`: レジスタ, `<lbl>`: シンボル | 文字列リテラルポインタ取得（ヘッダ＋タグ付与） |
-| `%global-ref` | `(%global-ref <reg> <var>)` | `<reg>`: レジスタ, `<var>`: シンボル | グローバル変数領域からのロード |
-| `%global-set!` | `(%global-set! <var> <reg>)` | `<var>`: シンボル, `<reg>`: レジスタ | グローバル変数領域へのストア |
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%mov` | `(%mov <dst> <src>)` | 2引数 | なし | レジスタ・即値・スタックスロット間の 64-bit 転送 |
+| `%load` | `(%load <dst> <base> <offset>)` | 3引数 | 読出 | メモリ 8 バイト読出 `*(uint64_t*)(base + offset)`（境界外/NULL/`%poison` アドレスは `%ub`） |
+| `%store` | `(%store <base> <offset> <src>)` | 3引数 | 書込 | メモリ 8 バイト書込（Scheme WB 経路では `%rdx`/`%rax` 条件付き破壊、`#989` 契約） |
+| `%load-byte-zx` | `(%load-byte-zx <dst> <base> <offset>)` | 3引数 | 読出 | メモリ 1 バイトゼロ拡張読出 |
+| `%store-byte` | `(%store-byte <base> <offset> <src>)` | 3引数 | 書込 | メモリ 1 バイト書込 |
+| `%load-typed` | `(%load-typed <mty> <dst> <base> <offset>)` | 4引数 | 読出 | 機械型 `<mty>`（`i8..i64`/`u8..u64`/`f32`/`f64`/`ptr`）に応じた型付きメモリ読出 |
+| `%store-typed` | `(%store-typed <mty> <base> <offset> <src>)` | 4引数 | 書込 | 機械型 `<mty>` に応じた型付きメモリ書込 |
+| `%push` | `(%push <src>)` | 1引数 | バリア | スタックへ 8 バイト push（`%rsp -= 8`） |
+| `%pop` | `(%pop <dst>)` | 1引数 | バリア | スタックから 8 バイト pop（`%rsp += 8`） |
+| `%code-ref` | `(%code-ref <dst> <lbl>)` | 2引数 | なし | コードシンボルのアドレス取得 |
+| `%str-ref` | `(%str-ref <dst> <lbl>)` | 2引数 | なし | 文字列リテラルのタグ付きポインタ取得 |
+| `%global-ref` | `(%global-ref <dst> <var>)` | 2引数 | 読出 | グローバル変数領域からのロード |
+| `%global-addr` | `(%global-addr <dst> <var>)` | 2引数 | なし | グローバル変数／静的データのアドレス取得 |
+| `%global-set!` | `(%global-set! <var> <src>)` | 2引数 | 書込 | グローバル変数領域へのストア |
 
 ### 3.4 算術・論理・ビット演算命令 (Arithmetic & Logic)
 
-| オペコード | 構文形式 | 意味論 (Semantics) |
-| :--- | :--- | :--- |
-| `%add` | `(%add <dst> <src>)` | 64ビット加算 |
-| `%raw-add` | `(%raw-add <dst> <src>)` | アンボックス生整数加算 |
-| `%sub` | `(%sub <dst> <src>)` | 64ビット減算 |
-| `%raw-sub` | `(%raw-sub <dst> <src>)` | アンボックス生整数減算 |
-| `%imul` | `(%imul <dst> <src>)` | 符号付き 64 ビット乗算 |
-| `%raw-mul` | `(%raw-mul <dst> <src>)` | アンボックス生整数乗算 |
-| `%neg` | `(%neg <dst>)` | 符号反転 (`dst = -dst`) |
-| `%inc` | `(%inc <dst>)` | インクリメント (`dst = dst + 1`) |
-| `%cqo` | `(%cqo)` | 除算用符号拡張 (`rdx:rax = rax`) |
-| `%idiv` | `(%idiv <src>)` | 符号付き除算 (`rax = rax / src, rdx = rax % src`) |
-| `%shl` | `(%shl <dst> <count>)` | 左ビットシフト |
-| `%shr` | `(%shr <dst> <count>)` | 論理右ビットシフト |
-| `%sar` | `(%sar <dst> <count>)` | 算術右ビットシフト |
-| `%bit-and` | `(%bit-and <dst> <src>)` | ビット論理積 |
-| `%bit-or` | `(%bit-or <dst> <src>)` | ビット論理和 |
-| `%bit-xor` | `(%bit-xor <dst> <src>)` | ビット排他的論理和 |
-| `%cmp` | `(%cmp <s1> <s2>)` | 64ビット比較（フラグセット） |
-| `%raw-cmp` | `(%raw-cmp <s1> <s2>)` | アンボックス生整数比較 |
-| `%set-boolean`| `(%set-boolean <dst> <cond>)` | 条件フラグに基づく Scheme 真偽値生成 |
-| `%box-fixnum` | `(%box-fixnum <dst> <src>)` | Fixnum タグ付与 (`dst = src << 2`) |
-| `%unbox-fixnum`| `(%unbox-fixnum <dst> <src>)`| Fixnum タグ除去 (`dst = src >> 2`) |
-| `%syscall` | `(%syscall)` | OS システムコール呼び出し |
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%add` | `(%add <dst> <src>)` | 2引数 | なし | 64-bit 加算（mod $2^{64}$ ラップアラウンド、`:nsw` 指定時は超過で `%poison`） |
+| `%raw-add` | `(%raw-add <dst> <src>)` | 2引数 | なし | アンボックス生 64-bit 加算 |
+| `%sub` | `(%sub <dst> <src>)` | 2引数 | なし | 64-bit 減算（mod $2^{64}$ ラップアラウンド） |
+| `%raw-sub` | `(%raw-sub <dst> <src>)` | 2引数 | なし | アンボックス生 64-bit 減算 |
+| `%imul` | `(%imul <dst> <src>)` | 2引数 | なし | 符号付き 64-bit 乗算（mod $2^{64}$ ラップアラウンド） |
+| `%raw-mul` | `(%raw-mul <dst> <src>)` | 2引数 | なし | アンボックス生 64-bit 乗算 |
+| `%neg` | `(%neg <dst>)` | 1引数 | なし | 64-bit 符号反転 `dst = -dst` |
+| `%not` | `(%not <dst>)` | 1引数 | なし | 64-bit ビット反転 `dst = ~dst`（1 オペランド） |
+| `%inc` | `(%inc <dst>)` | 1引数 | なし | 64-bit インクリメント `dst = dst + 1` |
+| `%cqo` | `(%cqo)` | 0引数 | なし | 除算用符号拡張 `rdx:rax = sign_extend(rax)` |
+| `%idiv` | `(%idiv <src>)` | 1引数 | なし | 符号付き 64-bit 除算（`src == 0` または `INT64_MIN / -1` は即時 `%ub`） |
+| `%udiv` | `(%udiv <src>) \| (%udiv <dst> <src1> <src2>)` | 1..3引数 | なし | 符号なし 64-bit 除算（ゼロ除算は即時 `%ub`） |
+| `%urem` | `(%urem <src>) \| (%urem <dst> <src1> <src2>)` | 1..3引数 | なし | 符号なし 64-bit 剰余（ゼロ除算は即時 `%ub`） |
+| `%shl` | `(%shl <dst> <count>)` | 2引数 | なし | 左ビットシフト（strict 時 `count < 0 \|\| count >= 64` で `%poison`） |
+| `%shr` | `(%shr <dst> <count>) \| (%shr <dst> <src> <count>)` | 2..3引数 | なし | 論理右ビットシフト（strict 時 `count < 0 \|\| count >= 64` で `%poison`） |
+| `%sar` | `(%sar <dst> <count>)` | 2引数 | なし | 算術右ビットシフト（strict 時 `count < 0 \|\| count >= 64` で `%poison`） |
+| `%bit-and` | `(%bit-and <dst> <src>)` | 2引数 | なし | 64-bit ビット論理積 |
+| `%bit-or` | `(%bit-or <dst> <src>)` | 2引数 | なし | 64-bit ビット論理和 |
+| `%bit-xor` | `(%bit-xor <dst> <src>)` | 2引数 | なし | 64-bit ビット排他的論理和 |
+| `%cmp` | `(%cmp <s1> <s2>)` | 2引数 | なし | 64-bit 比較（`ZF`/`SF`/`OF`/`CF` 更新、`%poison` 入力時はフラグも汚染） |
+| `%raw-cmp` | `(%raw-cmp <s1> <s2>)` | 2引数 | なし | アンボックス生 64-bit 比較 |
+| `%set-boolean` | `(%set-boolean <dst> <cond>)` | 2引数 | なし | 条件フラグに基づき Scheme 真偽値（`1` / `47`）を生成 |
+| `%add-overflow` | `(%add-overflow <dst-val> <dst-flag> <src1> <src2>)` | 4引数 | なし | オーバーフロー検査付き 64-bit 加算 |
+| `%sub-overflow` | `(%sub-overflow <dst-val> <dst-flag> <src1> <src2>)` | 4引数 | なし | オーバーフロー検査付き 64-bit 減算 |
+| `%mul-overflow` | `(%mul-overflow <dst-val> <dst-flag> <src1> <src2>)` | 4引数 | なし | オーバーフロー検査付き 64-bit 乗算 |
+| `%setb` | `(%setb <dst> [<s1> <s2>])` | 1..3引数 | なし | 符号なし `<`（CF=1）なら 1、そうでなければ 0 |
+| `%setbe` | `(%setbe <dst> [<s1> <s2>])` | 1..3引数 | なし | 符号なし `<=`（CF=1 or ZF=1）なら 1、そうでなければ 0 |
+| `%seta` | `(%seta <dst> [<s1> <s2>])` | 1..3引数 | なし | 符号なし `>`（CF=0 and ZF=0）なら 1、そうでなければ 0 |
+| `%setae` | `(%setae <dst> [<s1> <s2>])` | 1..3引数 | なし | 符号なし `>=`（CF=0）なら 1、そうでなければ 0 |
+| `%trunc` | `(%trunc <mty> <dst> <src>)` | 3引数 | なし | 整数ビット幅切り詰め |
+| `%zext` | `(%zext <mty> <dst> <src>)` | 3引数 | なし | 整数ゼロ拡張 |
+| `%sext` | `(%sext <mty> <dst> <src>)` | 3引数 | なし | 整数符号拡張 |
 
-### 3.5 アロケーション・ランタイム・継続・多値・例外制御 (Runtime, GC, CC & Values)
+### 3.5 浮動小数点・SSE2 命令 (Floating-Point & SSE2)
 
-| オペコード | 構文形式 | 意味論 (Semantics) |
-| :--- | :--- | :--- |
-| `%alloc` | `(%alloc <dst> <bytes> <tag> [<si>])` | ヒープ領域確保（GCトリガー検査付き） |
-| `%alloc-stack` | `(%alloc-stack <dst> <offset> <tag>)` | 非エスケープオブジェクトのスタック領域割当 |
-| `%capture-cc` | `(%capture-cc <ret-lbl> <k-si>)` | 現在スタックをヒープへ退避し一級継続オブジェクト生成 |
-| `%push-handler`| `(%push-handler <catch-lbl> <f-si> <h-si>)` | 例外ハンドラチェーンへの登録 |
-| `%pop-handler` | `(%pop-handler <f-si>)` | 例外ハンドラチェーンからの解除 |
-| `%raise` | `(%raise)` | 登録された最も内側のハンドラへ大域脱出 |
-| `%set-values-count` | `(%set-values-count <cnt>)` | 多値返却カウントのセット |
-| `%store-values-buf` | `(%store-values-buf <base-si> <cnt>)` | 多値返却バッファへのストア |
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%fmov` | `(%fmov <dst-freg> <src>)` | 2引数 | なし | XMM 浮動小数点レジスタ転送 |
+| `%fadd` | `(%fadd <dst-freg> <src>)` | 2引数 | なし | IEEE 754 倍精度浮動小数点加算 |
+| `%fsub` | `(%fsub <dst-freg> <src>)` | 2引数 | なし | IEEE 754 倍精度浮動小数点減算 |
+| `%fmul` | `(%fmul <dst-freg> <src>)` | 2引数 | なし | IEEE 754 倍精度浮動小数点乗算 |
+| `%fdiv` | `(%fdiv <dst-freg> <src>)` | 2引数 | なし | IEEE 754 倍精度浮動小数点除算 |
+| `%fcmp` | `(%fcmp <s1> <s2>)` | 2引数 | なし | IEEE 754 順序付き浮動小数点比較（`ucomisd` フラグ更新） |
+| `%fneg` | `(%fneg <f32\|f64> <dst-freg> <src>)` | 3引数 | なし | IEEE 754 符号ビット反転 |
+| `%fpext` | `(%fpext f64 <dst-freg> <src>)` | 3引数 | なし | f32 -> f64 精度拡張 |
+| `%fptrunc` | `(%fptrunc f32 <dst-freg> <src>)` | 3引数 | なし | f64 -> f32 精度縮小 |
+| `%sitofp` | `(%sitofp <dst-freg> <src-gpr>)` | 2引数 | なし | 符号付き整数 -> f64 変換 |
+| `%uitofp` | `(%uitofp <dst-freg> <src-gpr>)` | 2引数 | なし | 符号なし 64-bit 整数 -> f64 変換 |
+| `%fptosi` | `(%fptosi <dst-gpr> <src-freg>)` | 2引数 | なし | f64 -> 符号付き 64-bit 整数変換 |
+| `%fptoui` | `(%fptoui <dst-gpr> <src-freg>)` | 2引数 | なし | f64 -> 符号なし 64-bit 整数変換 |
+| `%fcmp-oeq` | `(%fcmp-oeq <dst-gpr> <lhs-freg> <rhs-fopnd>)` | 3引数 | なし | 順序付き浮動小数点 `==` 比較（1/0 を `<dst-gpr>` へ格納） |
+| `%fcmp-une` | `(%fcmp-une <dst-gpr> <lhs-freg> <rhs-fopnd>)` | 3引数 | なし | 非順序付き浮動小数点 `!=` 比較 |
+| `%fcmp-olt` | `(%fcmp-olt <dst-gpr> <lhs-freg> <rhs-fopnd>)` | 3引数 | なし | 順序付き浮動小数点 `<` 比較 |
+| `%fcmp-ole` | `(%fcmp-ole <dst-gpr> <lhs-freg> <rhs-fopnd>)` | 3引数 | なし | 順序付き浮動小数点 `<=` 比較 |
+| `%fcmp-ogt` | `(%fcmp-ogt <dst-gpr> <lhs-freg> <rhs-fopnd>)` | 3引数 | なし | 順序付き浮動小数点 `>` 比較 |
+| `%fcmp-oge` | `(%fcmp-oge <dst-gpr> <lhs-freg> <rhs-fopnd>)` | 3引数 | なし | 順序付き浮動小数点 `>=` 比較 |
+| `%bitcast-f64-to-i64` | `(%bitcast-f64-to-i64 <dst-gpr> <src-freg>)` | 2引数 | なし | f64 ビット列をそのまま 64-bit GPR へ転送 |
+| `%bitcast-i64-to-f64` | `(%bitcast-i64-to-f64 <dst-freg> <src-gpr>)` | 2引数 | なし | 64-bit GPR ビット列をそのまま XMM レジスタへ転送 |
+
+### 3.6 アロケーション・ランタイム・GC・継続・多値・例外制御 (Runtime, GC, CC & Values)
+
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%syscall` | `(%syscall [<si>])` | 0..1引数 | バリア | OS システムコール（TV 時には実カーネル発行せず抽象トレースへ記録） |
+| `%memory-fence` | `(%memory-fence)` | 0引数 | バリア | フルメモリフェンス（`mfence`） |
+| `%safepoint-poll` | `(%safepoint-poll)` | 0引数 | バリア | GC セーフポイントポーリング |
+| `%atomic-cas!` | `(%atomic-cas! <dst> <box-reg> <new-reg>)` | 3引数 | バリア | アトミック Compare-And-Swap（`%rax`/`%rdx`/`%r10` 破壊＋バリア） |
+| `%inline-asm` | `(%inline-asm <template> <clause> ...)` | 1+引数 | なし | レジスタ制約付きインラインアセンブリ（`:outputs`/`:clobbers` は AST 動的解析） |
+| `%alloc` | `(%alloc <dst> <bytes> <tag> [<si>])` | 3..4引数 | 書込 | ヒープ領域確保（Managed 方言） |
+| `%alloc-stack` | `(%alloc-stack <dst> <offset> <tag>)` | 3引数 | なし | 非エスケープオブジェクトのスタック領域割当 |
+| `%managed-alloc` | `(%managed-alloc <dst> <bytes> <tag> [<si>])` | 3..4引数 | 書込 | 管理ヒープ領域確保（Pass 131 で Core LIR へ降格） |
+| `%managed-alloc-stack` | `(%managed-alloc-stack <dst> <offset> <tag>)` | 3引数 | なし | 管理スタック領域割当（Pass 131 で Core LIR へ降格） |
+| `%managed-safepoint-poll` | `(%managed-safepoint-poll)` | 0引数 | バリア | 管理ランタイム用セーフポイントポーリング |
+| `%managed-write-barrier` | `(%managed-write-barrier <obj> <offset> <val>)` | 3引数 | バリア | 管理ヒープ用ライトバリア |
+| `%managed-box` | `(%managed-box <mty> <dst> <src>)` | 3引数 | なし | 管理方言の汎用ボクシング |
+| `%managed-unbox` | `(%managed-unbox <mty> <dst> <src>)` | 3引数 | なし | 管理方言の汎用アンボクシング |
+| `%box-fixnum` | `(%box-fixnum <dst> <src>)` | 2引数 | なし | Fixnum タグ付与 `dst = src << 2` |
+| `%unbox-fixnum` | `(%unbox-fixnum <dst> <src>)` | 2引数 | なし | Fixnum タグ除去 `dst = src >> 2` |
+| `%box-flonum` | `(%box-flonum <dst> <src-freg>)` | 2引数 | 書込 | Flonum ボックス化 |
+| `%unbox-flonum` | `(%unbox-flonum <dst-freg> <src>)` | 2引数 | 読出 | Flonum アンボックス化 |
+| `%capture-cc` | `(%capture-cc <ret-lbl> <k-si>)` | 2引数 | バリア | 現在スタックをヒープへ退避し一級継続を生成 |
+| `%push-handler` | `(%push-handler <catch-lbl> <f-si> <h-si>)` | 3引数 | バリア | 例外ハンドラチェーンへの登録 |
+| `%pop-handler` | `(%pop-handler <f-si>)` | 1引数 | バリア | 例外ハンドラチェーンからの解除 |
+| `%raise` | `(%raise)` | 0引数 | バリア | 最も内側の例外ハンドラへ大域脱出 |
+| `%set-values-count` | `(%set-values-count <cnt>)` | 1引数 | なし | 多値返却カウントのセット |
+| `%store-values-buf` | `(%store-values-buf <base-si> <cnt>)` | 2引数 | バリア | 多値返却バッファへのストア |
+
+### 3.7 拡張・属性・その他命令 (Misc & Extensions)
+
+| オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
+| :--- | :--- | :--- | :--- | :--- |
+| `%nop` | `(%nop)` | 0引数 | なし | 何もしない疑似命令（レガシー `L_lir_raw` 用） |
+| `%loc` | `(%loc <file-id> <line> <col>)` | 3引数 | なし | DWARF 用ソース位置メタデータ |
+
+<!-- END LIR_SEMANTICS_TABLE -->
+
+### 3.8 2層未定義動作モデル（`%poison` / `%ub`）と単一正本（`define-lir-op`）
+
+LIR 命令の実行可能形式意味論は [lir_semantics.scm](../lir/lir_semantics.scm) の `define-lir-op` レジストリを単一正本 (SSOT) として定義され、詳細設計は [DSN-33-42](../../docs/designs/DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md) に規定されている。
+
+1. **遅延未定義値 (`%poison`)**: 範囲外シフト（64ビット値に対する `count < 0` または `count >= 64`）や未初期化・不正な演算から生成され、純粋算術・論理命令や `%mov`、スタック読み書きを経由して伝播する。参照されない限り即時トラップを起こさず、死コード削除 (DCE) や投機的コード移動を許容する。
+2. **即時未定義動作 (`%ub`)**: 分岐条件（`%jump-if-false`, `%jump-cond`, `%switch` 等）、メモリアドレス（`%load`, `%store` 等）、間接呼出（`%call-indirect` 等）に `%poison` が到達した場合、またはゼロ除算・符号付き除算オーバーフロー（`INT64_MIN / -1`）が発生した場合に即時トラップする。
+3. **リファインメント判定 (`src ⊑ tgt`)**: `--verify-each-pass-vm` 翻訳検証モードにおいて、変換後 IR (`tgt`) は変換前 IR (`src`) が具体的な値で停止・完了する場合に同一の外部観測（戻り値・非ローカルヒープメモリ・外部システムコールトレース）を保つ必要があり、`src` が `%ub` を引き起こすケースに限り `tgt` での任意振る舞いが許される。
 
 ---
 

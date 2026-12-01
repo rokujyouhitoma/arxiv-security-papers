@@ -17,12 +17,12 @@
 | **994** | Lean 型契約検証ゲート：ulisp/proof 宣言的証明 DSL（define/total・define-theorem・差分論理ソルバ）の実装と証明封緘属性による BCE・Fuel 省略 | Feature | New | [994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md](994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) |
 | **995** | Self-Compile 品質ゲート：5 モジュール並列ブートストラップの完全自前ツールチェーン化（Pass 144a/144・ホスト as/ld/python 撤廃）と Stage 2 == Stage 3 ELF 完全一致検証 | Feature | New | [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md) |
 | **996** | Self-DAST 品質ゲート：PEG 文法反転ファジング・真の 3 重差分オラクル（Now 評価 × LIR Shadow VM × Native ELF）接続・構造認識型 AST Shrinking の実装 | Feature | New | [996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md](996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md) |
-| **997** | LIR 実行可能形式意味論（define-lir-op・2層 poison/ub モデル）の正本化と pass_manager パス単位 VM 翻訳検証モードの実装 | Feature | New | [997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md](997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **997** | LIR 実行可能形式意味論（define-lir-op・2層 poison/ub モデル）の正本化と pass_manager パス単位 VM 翻訳検証モードの実装 | Feature | 2026-12-01 | [997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md](closed/997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md) |
 | **989** | Scheme LIR ヒープ %store / %atomic-cas! ライトバリアのレジスタ破壊メタデータ欠落および C99 専用最適化ゲート（test_call_cc type-error）の恒久修正 | Bug | 2026-12-01 | [989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md](closed/989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md) |
 | **988** | C99 呼び出し引数レジスタ生存解析の欠落（luaL_loadbufferx %rdi 上書き）に対する回帰テスト追加と明示的 ABI 引数マスクの恒久化 | Bug | 2026-12-01 | [988-harden-c99-call-arg-register-liveness-with-explicit-abi-masks.md](closed/988-harden-c99-call-arg-register-liveness-with-explicit-abi-masks.md) |
 | **983** | 複雑 CFG（switch/goto/ループ）対応の C99 SSA mem2reg 拡張・ブロック内 Load-Store Forwarding・スタックフレーム圧縮 | Feature | 2026-11-30 | [983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md](closed/983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md) |
