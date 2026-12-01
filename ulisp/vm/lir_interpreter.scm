@@ -4694,6 +4694,23 @@
   (let ((val (eval-lir-program prog)))
     (quotient val 4)))
 
+(define (eval-lir-dast-oracle prog fuel)
+  (let ((vm (make-lir-vm)))
+    (vm-set-strict-ub! vm #t)
+    (vm-set-sandbox-extern! vm #t)
+    (if (and (integer? fuel) (> fuel 0))
+        (vm-set-fuel! vm fuel))
+    (lir-vm-load! vm prog)
+    (let ((res (lir-vm-run! vm)))
+      (if (eq? res 'trapped)
+          (let* ((t (vm-last-trap vm))
+                 (tt (if t (vm-trap-type t) 'unknown-trap)))
+            (list (if (eq? tt 'out-of-fuel) 'out-of-fuel 'trap)
+                  #f
+                  tt
+                  (vm-step-count vm)))
+          (list 'ok (vm-get-reg vm '%rax) #f (vm-step-count vm))))))
+
 ;;; -----------------------------------------------------------------------
 ;;; §11. Per-Pass VM Translation Validation & Refinement Checker (Issue #997)
 ;;; -----------------------------------------------------------------------

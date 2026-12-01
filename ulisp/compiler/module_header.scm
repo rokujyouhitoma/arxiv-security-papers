@@ -547,6 +547,7 @@
   current-max-spec-instances
   current-max-spec-depth
   run-triple-differential-oracle
+  run-true-triple-differential-oracle
   verify-residual-anf-conformance
   %number?
   %complex?

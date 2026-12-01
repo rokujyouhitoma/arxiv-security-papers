@@ -15,12 +15,12 @@
 | **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（ホット関数インライン化・複雑 CFG 最適化・VM ワークロード高速化） | Feature | New | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
 | **994** | Lean 型契約検証ゲート：ulisp/proof 宣言的証明 DSL（define/total・define-theorem・差分論理ソルバ）の実装と証明封緘属性による BCE・Fuel 省略 | Feature | New | [994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md](994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) |
 | **995** | Self-Compile 品質ゲート：5 モジュール並列ブートストラップの完全自前ツールチェーン化（Pass 144a/144・ホスト as/ld/python 撤廃）と Stage 2 == Stage 3 ELF 完全一致検証 | Feature | New | [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md) |
-| **996** | Self-DAST 品質ゲート：PEG 文法反転ファジング・真の 3 重差分オラクル（Now 評価 × LIR Shadow VM × Native ELF）接続・構造認識型 AST Shrinking の実装 | Feature | In Progress | [996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md](996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **996** | Self-DAST 品質ゲート：PEG 文法反転ファジング・真の 3 重差分オラクル（Now 評価 × LIR Shadow VM × Native ELF）接続・構造認識型 AST Shrinking の実装 | Feature | 2026-12-01 | [996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md](closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md) |
 | **993** | Self-SAST 品質ゲート：共通 IR 単一走査 Fused attopass 監査（CWE-119/843/400・セルフホスト制約違反 0 件）と S 式・SARIF 2.1.0 二重診断出力 | Feature | 2026-12-01 | [993-implement-self-sast-fused-attopass-and-sarif-gate.md](closed/993-implement-self-sast-fused-attopass-and-sarif-gate.md) |
 | **997** | LIR 実行可能形式意味論（define-lir-op・2層 poison/ub モデル）の正本化と pass_manager パス単位 VM 翻訳検証モードの実装 | Feature | 2026-12-01 | [997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md](closed/997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md) |
 | **989** | Scheme LIR ヒープ %store / %atomic-cas! ライトバリアのレジスタ破壊メタデータ欠落および C99 専用最適化ゲート（test_call_cc type-error）の恒久修正 | Bug | 2026-12-01 | [989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md](closed/989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md) |

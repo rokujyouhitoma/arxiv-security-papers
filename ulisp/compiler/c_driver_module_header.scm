@@ -3254,6 +3254,7 @@
   vm-libc-swap-elems!
   vm-libc-qsort!
   eval-lir-program-checked
+  eval-lir-dast-oracle
   %c-drv-parse-uint
   *c99-driver-vm-fuel*
   %c99-merge-meta-list

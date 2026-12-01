@@ -19157,6 +19157,42 @@
          (v-residual (eval-residual-anf-expr residual-ast env)))
     (list (equal? v-now v-residual) v-now v-residual residual-ast)))
 
+(define (%run-true-triple-oracle-core expr env residual-ast lir-runner native-runner)
+  (let* ((v-now (eval-with-now-oracle-opt expr env *ctfe-default-step-limit* *ctfe-default-depth-limit*))
+         (leg1 (list 'ok v-now #f))
+         (leg2 (lir-runner residual-ast env))
+         (leg3 (native-runner residual-ast env))
+         (s2 (car leg2))
+         (v2 (cadr leg2))
+         (s3 (car leg3))
+         (v3 (cadr leg3)))
+    (cond
+      ((eq? s2 'trap)
+       (if (eq? s3 'trap)
+           (list #t 'trap-parity leg1 leg2 leg3 residual-ast)
+           (list #f 'missing-trap-mismatch leg1 leg2 leg3 residual-ast)))
+      ((eq? s2 'ok)
+       (cond
+         ((not (eq? s3 'ok))
+          (list #f 'native-trap-or-crash leg1 leg2 leg3 residual-ast))
+         ((not (equal? v-now v2))
+          (list #f 'now-vs-lir-mismatch leg1 leg2 leg3 residual-ast))
+         ((not (equal? v2 v3))
+          (list #f 'lir-vs-native-mismatch leg1 leg2 leg3 residual-ast))
+         (else
+          (list #t 'exact-triple-match leg1 leg2 leg3 residual-ast))))
+      (else
+       (list #f 'lir-non-ok-status leg1 leg2 leg3 residual-ast)))))
+
+(define run-true-triple-differential-oracle
+  (case-lambda
+    ((expr env lir-runner native-runner)
+     (%run-true-triple-oracle-core
+      expr env (stage-poly-lower expr env) lir-runner native-runner))
+    ((expr env b-env lir-runner native-runner)
+     (%run-true-triple-oracle-core
+      expr env (stage-poly-lower expr env b-env) lir-runner native-runner))))
+
 ;;; -----------------------------------------------------------------------
 ;;; 9. Stage-Poly Lowering Pass Integration (DSN-33-03 §2.6, §8.1 & Issue #887)
 ;;; -----------------------------------------------------------------------
