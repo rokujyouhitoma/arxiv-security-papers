@@ -363,12 +363,22 @@
      (type-fixnum))
     (else (type-top))))
 
+(define (%annot-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
 ;;; Abstract evaluation of arbitrary ANF expression
 (define (abstract-eval-expr expr env)
   (cond
     ;; Integer literal
     ((number? expr)
-     (type-fixnum-range expr expr))
+     (if (%annot-exact-fixnum? expr)
+         (type-fixnum-range expr expr)
+         (type-top)))
     ;; Boolean literal
     ((boolean? expr)
      (type-boolean))
@@ -388,7 +398,10 @@
     ((and (pair? expr) (eq? (car expr) 'quote))
      (let ((datum (cadr expr)))
        (cond
-         ((number? datum) (type-fixnum-range datum datum))
+         ((number? datum)
+          (if (%annot-exact-fixnum? datum)
+              (type-fixnum-range datum datum)
+              (type-top)))
          ((boolean? datum) (type-boolean))
          ((char? datum) (type-char))
          ((string? datum) (type-string))

@@ -2738,7 +2738,7 @@
 (define (nanopass-atom-hash x)
   (cond
     ((symbol? x) (symbol->hash-idx x))
-    ((integer? x) (modulo (if (< x 0) (- 0 x) x) 1024))
+    ((and (integer? x) (eqv? (- x x) 0)) (modulo (if (< x 0) (- 0 x) x) 1024))
     ((boolean? x) (if x 3 7))
     ((char? x) (modulo (char->integer x) 1024))
     ((null? x) 11)
@@ -3890,6 +3890,114 @@
              (procedure? hook))
         (hook pass-id in-ir out-ir)
         #f)))
+
+;;; -----------------------------------------------------------------------
+;;; Fused Attopass Suite Runtime (Single-Walk O(N) Multi-Rule Dispatch)
+;;; Conforms to DSN-33-12 & Issue #993
+;;; -----------------------------------------------------------------------
+;;; Vector layout: #(fused-attopass-suite name buckets-256 wildcard-procs rule-names)
+
+(define *attopass-visit-counter* (cons 0 '()))
+
+(define (attopass-reset-visit-counter!)
+  (set-car! *attopass-visit-counter* 0))
+
+(define (attopass-visit-counter)
+  (car *attopass-visit-counter*))
+
+(define (%attopass-sym-bucket sym)
+  (modulo (symbol->hash-idx sym) 256))
+
+(define (make-fused-attopass-suite name rule-specs)
+  (let ((buckets (make-vector 256))
+        (wildcards-box (cons '() '()))
+        (resolved-names-box (cons '() '())))
+    (let init-loop ((i 0))
+      (if (< i 256)
+          (begin
+            (vector-set! buckets i '())
+            (init-loop (+ i 1)))))
+    (let rloop ((rs rule-specs))
+      (if (not (null? rs))
+          (let* ((item (car rs))
+                 (desc (nanopass-lookup-rule-opt item)))
+            (if desc
+                (let ((rname (rule-name desc))
+                      (tags (rule-head-tags desc))
+                      (proc (rule-proc desc)))
+                  (set-car! resolved-names-box (cons rname (car resolved-names-box)))
+                  (if (or (eq? tags '*) (not (pair? tags)))
+                      (set-car! wildcards-box (cons proc (car wildcards-box)))
+                      (let tloop ((ts tags))
+                        (if (not (null? ts))
+                            (let* ((tag (car ts))
+                                   (bidx (%attopass-sym-bucket tag))
+                                   (cur (vector-ref buckets bidx))
+                                   (existing (assq tag cur)))
+                              (if existing
+                                  (set-cdr! existing (cons proc (cdr existing)))
+                                  (vector-set! buckets bidx (cons (list tag proc) cur)))
+                              (tloop (cdr ts))))))))
+            (rloop (cdr rs)))))
+    (let rev-b ((i 0))
+      (if (< i 256)
+          (let ((b (vector-ref buckets i)))
+            (if (pair? b)
+                (vector-set! buckets i
+                             (map (lambda (entry) (cons (car entry) (reverse (cdr entry)))) b)))
+            (rev-b (+ i 1)))))
+    (let ((suite (make-vector 5)))
+      (vector-set! suite 0 'fused-attopass-suite)
+      (vector-set! suite 1 name)
+      (vector-set! suite 2 buckets)
+      (vector-set! suite 3 (reverse (car wildcards-box)))
+      (vector-set! suite 4 (reverse (car resolved-names-box)))
+      suite)))
+
+(define (fused-attopass-suite? x)
+  (and (vector? x) (= (vector-length x) 5) (eq? (vector-ref x 0) 'fused-attopass-suite)))
+
+(define (fused-attopass-suite-name s) (vector-ref s 1))
+(define (fused-attopass-suite-rules s) (vector-ref s 4))
+
+(define (%attopass-run-proc-list procs node)
+  (let loop ((ps procs) (ok? #t))
+    (if (null? ps)
+        ok?
+        (let ((r ((car ps) node)))
+          (loop (cdr ps) (and ok? (if r #t #f)))))))
+
+(define (fused-attopass-suite-check-node suite node)
+  (if (not (pair? node))
+      #t
+      (let* ((head (car node))
+             (wildcards (vector-ref suite 3))
+             (buckets (vector-ref suite 2))
+             (tag-entry (if (symbol? head)
+                            (assq head (vector-ref buckets (%attopass-sym-bucket head)))
+                            #f))
+             (tag-procs (if tag-entry (cdr tag-entry) '()))
+             (ok-tag (%attopass-run-proc-list tag-procs node))
+             (ok-wild (%attopass-run-proc-list wildcards node)))
+        (and ok-tag ok-wild))))
+
+(define (run-fused-attopass-suite suite ast)
+  (let walk ((node ast) (ok? #t))
+    (cond
+      ((not (pair? node)) ok?)
+      ((eq? (car node) 'quote) ok?)
+      (else
+       (set-car! *attopass-visit-counter* (+ (car *attopass-visit-counter*) 1))
+       (let* ((node-ok? (fused-attopass-suite-check-node suite node))
+              (head-ok? (if (pair? (car node))
+                            (walk (car node) (and ok? node-ok?))
+                            (and ok? node-ok?))))
+         (let child-loop ((cs (cdr node)) (acc-ok? head-ok?))
+           (if (null? cs)
+               acc-ok?
+               (if (pair? cs)
+                   (child-loop (cdr cs) (walk (car cs) acc-ok?))
+                   acc-ok?))))))))
 
 
 

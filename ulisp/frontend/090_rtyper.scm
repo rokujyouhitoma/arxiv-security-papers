@@ -96,30 +96,38 @@
      (cadr test))
     (else #f)))
 
+(define (%rtyper-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
 (define (fold-type-pred op arg)
   (case op
     ((fixnum? integer? number?)
-     (cond ((integer? arg) #t)
+     (cond ((%rtyper-exact-fixnum? arg) #t)
            ((or (string? arg) (boolean? arg) (null? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((string?)
      (cond ((string? arg) #t)
-           ((or (integer? arg) (boolean? arg) (null? arg) (pair? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (boolean? arg) (null? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((boolean?)
      (cond ((boolean? arg) #t)
-           ((or (integer? arg) (string? arg) (null? arg) (pair? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (string? arg) (null? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((null?)
      (cond ((null? arg) #t)
-           ((or (integer? arg) (string? arg) (boolean? arg) (pair? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (string? arg) (boolean? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((pair?)
      (cond ((pair? arg) #t)
-           ((or (integer? arg) (string? arg) (boolean? arg) (null? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (string? arg) (boolean? arg) (null? arg)) #f)
            (else 'unknown)))
     ((zero?)
-     (cond ((integer? arg) (if (= arg 0) #t #f))
+     (cond ((%rtyper-exact-fixnum? arg) (if (= arg 0) #t #f))
            (else 'unknown)))
     (else 'unknown)))
 
@@ -210,7 +218,7 @@
 
 ;;; Pure integer recursive function analysis (Interprocedural Unboxing: int64_t -> int64_t)
 (define (pure-int-atom? e int-vars)
-  (or (integer? e)
+  (or (%rtyper-exact-fixnum? e)
       (and (symbol? e) (memq e int-vars))))
 
 (define (pure-int-cmp-expr? e int-vars)
@@ -227,13 +235,22 @@
 
 (define (expr-has-int-gt? expr limit)
   (cond
-    ((integer? expr)
+    ((%rtyper-exact-fixnum? expr)
      (or (> expr limit) (< expr (- 0 limit))))
     ((not (pair? expr)) #f)
     ((eq? (car expr) 'quote) #f)
     (else
      (or (expr-has-int-gt? (car expr) limit)
          (expr-has-int-gt? (cdr expr) limit)))))
+
+(define (expr-has-non-fixnum-number? expr)
+  (cond
+    ((number? expr) (not (%rtyper-exact-fixnum? expr)))
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'quote) #f)
+    (else
+     (or (expr-has-non-fixnum-number? (car expr))
+         (expr-has-non-fixnum-number? (cdr expr))))))
 
 (define (rtyper-param-in? v ps)
   (cond
@@ -578,7 +595,7 @@
 (define (pure-int-expr? expr fn-name-or-names int-vars bool-vars depth)
   (cond
     ((> depth 40) #f)
-    ((integer? expr) (and (<= expr 536870911) (>= expr -536870911)))
+    ((%rtyper-exact-fixnum? expr) (and (<= expr 536870911) (>= expr -536870911)))
     ((symbol? expr) (memq expr int-vars))
     ((not (pair? expr)) #f)
     ((rtyper-safepoint-poll-form? expr) #t)
@@ -749,6 +766,8 @@
                   (if (and (pure-int-expr? lbody (cons fn-name init-allowed) params '() 0)
                            (rtyper-all-params-occur? params lbody)
                            (not (fn-escapes-in-expr? fn-name lbody))
+                           (not (expr-has-non-fixnum-number? lbody))
+                           (not (expr-has-non-fixnum-number? scope-exprs))
                            (or (not (occurs-in? '* lbody))
                                (and (not (expr-has-int-gt? lbody 20))
                                     (not (expr-has-int-gt? scope-exprs 20)))))
@@ -778,7 +797,7 @@
 ;;; Ensures integer constants at exit branches of an unboxed-return function are raw
 (define (unbox-const-exit expr)
   (cond
-    ((integer? expr)
+    ((%rtyper-exact-fixnum? expr)
      (list '%unbox-fixnum expr))
     ((not (pair? expr))
      expr)
@@ -847,9 +866,9 @@
 (define (rtyper-binop op e1 e2 raw-env)
   (cond
     ((memq op '(+ - *))
-     (let ((raw1? (or (and (integer? e1) (<= e1 536870911) (>= e1 -536870911))
+     (let ((raw1? (or (and (%rtyper-exact-fixnum? e1) (<= e1 536870911) (>= e1 -536870911))
                       (rtyper-raw-value-expr? e1 raw-env)))
-           (raw2? (or (and (integer? e2) (<= e2 536870911) (>= e2 -536870911))
+           (raw2? (or (and (%rtyper-exact-fixnum? e2) (<= e2 536870911) (>= e2 -536870911))
                       (rtyper-raw-value-expr? e2 raw-env))))
        (if (and raw1? raw2?)
            (case op
@@ -863,9 +882,9 @@
        (cond
          ((and raw1? raw2?)
           (list op e1 e2))
-         ((and raw1? (integer? e2))
+         ((and raw1? (%rtyper-exact-fixnum? e2))
           (list op e1 (list '%unbox-fixnum e2)))
-         ((and (integer? e1) raw2?)
+         ((and (%rtyper-exact-fixnum? e1) raw2?)
           (list op (list '%unbox-fixnum e1) e2))
          ((or raw1? raw2?)
           (list op (rtyper-box-if-raw e1 raw-env) (rtyper-box-if-raw e2 raw-env)))

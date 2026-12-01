@@ -74,8 +74,16 @@
   (if (< si (car *lir-min-si*))
       (set-car! *lir-min-si* si)))
 
+(define (%lir-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
 (define (immediate? expr)
-  (or (integer? expr)
+  (or (%lir-exact-fixnum? expr)
       (boolean? expr)
       (char? expr)
       (null? expr)
@@ -149,6 +157,8 @@
      (cond
        ((immediate? expr)
         (lir-compile-immediate expr))
+       ((number? expr)
+        (lir-compile-expr (list 'string->number-core (number->string expr) 10 #f) si env tail?))
        ((symbol? expr)
         (lir-compile-variable expr env))
        ((pair? expr)

@@ -122,11 +122,44 @@
                         (char=? (string-ref s 1) #\-))))))
       #f))
 
+(define (%top-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
+(define (%normalize-non-fixnum-expr e)
+  (cond
+    ((number? e)
+     (if (%top-exact-fixnum? e)
+         e
+         (list 'string->number-core (number->string e) 10 #f)))
+    ((not (pair? e)) e)
+    ((memq (car e) '(quote quasiquote)) e)
+    ((eq? (car e) 'case)
+     (if (null? (cdr e))
+         e
+         (let ((k (%normalize-non-fixnum-expr (cadr e)))
+               (cs (map (lambda (c)
+                          (if (and (pair? c) (pair? (cdr c)))
+                              (cons (car c) (map %normalize-non-fixnum-expr (cdr c)))
+                              c))
+                        (cddr e))))
+           (cons 'case (cons k cs)))))
+    (else
+     (let ((a (%normalize-non-fixnum-expr (car e)))
+           (d (%normalize-non-fixnum-expr (cdr e))))
+       (if (and (eq? a (car e)) (eq? d (cdr e)))
+           e
+           (cons a d))))))
+
 (define (rewrite-top-level forms)
   (let loop ((fs forms) (defs '()) (bodies '()))
     (if (null? fs)
         (if (null? defs)
-            (ast-strip-span-all (make-body-expr (reverse bodies)))
+            (%normalize-non-fixnum-expr (ast-strip-span-all (make-body-expr (reverse bodies))))
             (let* ((rev-defs (reverse defs))
                    (unique-defs
                     (let dedup ((ds (reverse rev-defs)) (seen '()) (acc '()))
@@ -137,7 +170,13 @@
                             (if (memq name seen)
                                 (dedup (cdr ds) seen acc)
                                 (dedup (cdr ds) (cons name seen) (cons d acc))))))))
-              (list '%program (ast-strip-span-all unique-defs) (ast-strip-span-all (make-body-expr (reverse bodies))))))
+              (list '%program
+                    (map (lambda (d)
+                           (if (and (pair? d) (eq? (car d) 'define) (pair? (cdr d)) (pair? (cddr d)))
+                               (list 'define (cadr d) (%normalize-non-fixnum-expr (caddr d)))
+                               (%normalize-non-fixnum-expr d)))
+                         (ast-strip-span-all unique-defs))
+                    (%normalize-non-fixnum-expr (ast-strip-span-all (make-body-expr (reverse bodies)))))))
         (let ((f (car fs)))
           (if (pair? f)
               (set-current-form! f))

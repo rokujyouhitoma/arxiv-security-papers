@@ -840,8 +840,12 @@
   (write val (get-compiler-error-port)))
 
 (define *cli-active-output-file* (cons #f '()))
+(define *diagnostic-finalize-hook* (cons #f '()))
 
 (define (compiler-abort-and-cleanup! code)
+  (let ((fhook (car *diagnostic-finalize-hook*)))
+    (if fhook
+        (fhook)))
   (let ((out (car *cli-active-output-file*)))
     (if (and (string? out) (not (string=? out "-")))
         (begin
@@ -2431,10 +2435,93 @@
 (define *diagnostic-max-source-lines* 4096)
 (define *diagnostic-max-line-len* 256)
 
+;; Issue #993: Dual Output Format & SARIF 2.1.0 State
+(define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sarif
+(define *diagnostic-sarif-out-path* (cons #f '()))
+(define *diagnostic-collected-list* (cons '() '()))
+(define *diagnostic-sarif-emitted* (cons #f '()))
+(define *sast-rule-catalog* (cons '() '())) ; ((code cwe-id short-name help-uri) ...)
+
 (define (reset-diagnostic-state!)
   (set-car! *diagnostic-error-count* 0)
   (set-car! *diagnostic-warning-count* 0)
-  (set-car! *diagnostic-source-cache* '()))
+  (set-car! *diagnostic-source-cache* '())
+  (set-car! *diagnostic-collected-list* '())
+  (set-car! *diagnostic-sarif-emitted* #f))
+
+(define (diagnostic-collected-list)
+  (car *diagnostic-collected-list*))
+
+(define (set-diagnostic-format-mode! mode)
+  (let ((m (cond
+             ((symbol? mode) mode)
+             ((string? mode) (string->symbol mode))
+             (else 'human))))
+    (if (memq m '(human sexpr sarif))
+        (set-car! *diagnostic-format-mode* m)
+        (set-car! *diagnostic-format-mode* 'human))))
+
+(define (diagnostic-format-mode)
+  (car *diagnostic-format-mode*))
+
+(define (diagnostic-safe-output-path? path)
+  (if (not (string? path))
+      #f
+      (let ((len (string-length path)))
+        (if (= len 0)
+            #f
+            (let loop ((i 0) (seg-start 0) (ok? #t))
+              (cond
+                ((not ok?) #f)
+                ((>= i len)
+                 (let ((seg (substring path seg-start len)))
+                   (not (string=? seg ".."))))
+                (else
+                 (let* ((ch (string-ref path i))
+                        (code (char->integer ch)))
+                   (cond
+                     ((= code 0) #f)
+                     ((or (char=? ch #\/) (char=? ch #\\))
+                      (let ((seg (substring path seg-start i)))
+                        (if (string=? seg "..")
+                            #f
+                            (loop (+ i 1) (+ i 1) #t))))
+                     (else
+                      (loop (+ i 1) seg-start #t)))))))))))
+
+(define (set-diagnostic-sarif-out! path)
+  (if (not path)
+      (set-car! *diagnostic-sarif-out-path* #f)
+      (if (not (diagnostic-safe-output-path? path))
+          (error "diagnostic: unsafe SARIF output path (THREAT-993-1)" path)
+          (begin
+            (set-car! *diagnostic-sarif-out-path* path)
+            (set-car! *diagnostic-sarif-emitted* #f)))))
+
+(define (diagnostic-sarif-out)
+  (car *diagnostic-sarif-out-path*))
+
+(define (register-sast-rule! code cwe-id short-name help-uri)
+  (let* ((sym (if (symbol? code) code (string->symbol code)))
+         (cur (car *sast-rule-catalog*))
+         (filtered (let loop ((xs cur) (acc '()))
+                     (if (null? xs)
+                         (reverse acc)
+                         (if (eq? (caar xs) sym)
+                             (loop (cdr xs) acc)
+                             (loop (cdr xs) (cons (car xs) acc))))))
+         (entry (list sym cwe-id short-name help-uri)))
+    (set-car! *sast-rule-catalog* (cons entry filtered))
+    entry))
+
+(define (lookup-sast-rule code)
+  (let ((sym (cond
+               ((symbol? code) code)
+               ((string? code) (string->symbol code))
+               (else #f))))
+    (if sym
+        (assq sym (car *sast-rule-catalog*))
+        #f)))
 
 (define (diagnostic-error-count)
   (car *diagnostic-error-count*))
@@ -2899,13 +2986,222 @@
   (render-diagnostic diag (diagnostic-default-error-port)))
 
 (define (report-diagnostic diag)
-  (let ((lvl (diagnostic-level diag)))
+  (let ((lvl (diagnostic-level diag))
+        (fmt (car *diagnostic-format-mode*)))
+    (set-car! *diagnostic-collected-list*
+              (append (car *diagnostic-collected-list*) (list diag)))
     (cond
       ((eq? lvl 'error)
        (set-car! *diagnostic-error-count* (+ (car *diagnostic-error-count*) 1)))
       ((eq? lvl 'warning)
        (set-car! *diagnostic-warning-count* (+ (car *diagnostic-warning-count*) 1))))
-    (render-diagnostic diag (diagnostic-default-error-port))))
+    (cond
+      ((eq? fmt 'sexpr)
+       (let ((p (diagnostic-default-error-port)))
+         (display (format-diagnostic-sexpr diag) p)
+         (newline p)))
+      ((eq? fmt 'sarif)
+       ;; Deferred single-document JSON emission via finalize-diagnostics!
+       #t)
+      (else
+       (render-diagnostic diag (diagnostic-default-error-port))))))
+
+;;; -----------------------------------------------------------------------
+;;; 5b. S-Expression & OASIS SARIF 2.1.0 Formatters (Issue #993)
+;;; -----------------------------------------------------------------------
+
+(define (%diag-code-str code)
+  (cond
+    ((symbol? code) (symbol->string code))
+    ((string? code) code)
+    (else "ULISP-DIAG")))
+
+(define (%diag-rule-cwe code)
+  (let ((entry (lookup-sast-rule code)))
+    (if (and entry (pair? (cdr entry)) (cadr entry))
+        (cadr entry)
+        "")))
+
+(define (format-diagnostic-sexpr diag)
+  (let* ((code (diagnostic-code diag))
+         (cwe (%diag-rule-cwe code))
+         (lvl (diagnostic-level diag))
+         (sp (diagnostic-span diag))
+         (file (if (and sp (string? (span-file sp))) (span-file sp) "<unknown>"))
+         (line (if (and sp (integer? (span-start-line sp))) (span-start-line sp) 0))
+         (col (if (and sp (integer? (span-start-col sp))) (span-start-col sp) 0))
+         (notes (map (lambda (n)
+                       (cond
+                         ((string? n) n)
+                         ((and (pair? n) (string? (cdr n))) (cdr n))
+                         (else "")))
+                     (diagnostic-notes diag)))
+         (helps (diagnostic-help diag))
+         (sexpr (list 'diagnostic
+                      (list 'code (if (symbol? code) code (string->symbol (%diag-code-str code))))
+                      (list 'cwe cwe)
+                      (list 'level lvl)
+                      (list 'location
+                            (list 'file file)
+                            (list 'line line)
+                            (list 'col col))
+                      (list 'message (diagnostic-message diag))
+                      (list 'notes notes)
+                      (list 'help helps)))
+         (p (open-output-string)))
+    (write sexpr p)
+    (get-output-string p)))
+
+(define *sarif-hex-digits* "0123456789abcdef")
+
+(define (sarif-json-escape-string str)
+  (let ((p (open-output-string))
+        (len (string-length str)))
+    (display "\"" p)
+    (let loop ((i 0))
+      (if (< i len)
+          (let* ((ch (string-ref str i))
+                 (c (char->integer ch)))
+            (cond
+              ((char=? ch #\") (display "\\\"" p))
+              ((char=? ch #\\) (display "\\\\" p))
+              ((= c 10) (display "\\n" p))
+              ((= c 13) (display "\\r" p))
+              ((= c 9) (display "\\t" p))
+              ((or (< c 32) (= c 127))
+               (display "\\u00" p)
+               (display (string-ref *sarif-hex-digits* (quotient c 16)) p)
+               (display (string-ref *sarif-hex-digits* (modulo c 16)) p))
+              (else
+               (display ch p)))
+            (loop (+ i 1)))))
+    (display "\"" p)
+    (get-output-string p)))
+
+(define (%sarif-level-str lvl)
+  (cond
+    ((eq? lvl 'error) "error")
+    ((eq? lvl 'warning) "warning")
+    (else "note")))
+
+(define (%sarif-collect-used-rules diags)
+  (let ((catalog (car *sast-rule-catalog*)))
+    (let loop ((ds diags) (seen '()) (acc (reverse catalog)))
+      (if (null? ds)
+          (reverse acc)
+          (let* ((code (diagnostic-code (car ds)))
+                 (csym (cond
+                         ((symbol? code) code)
+                         ((string? code) (string->symbol code))
+                         (else 'ULISP-DIAG))))
+            (if (or (memq csym seen) (assq csym catalog))
+                (loop (cdr ds) (cons csym seen) acc)
+                (loop (cdr ds)
+                      (cons csym seen)
+                      (cons (list csym "" (symbol->string csym) "") acc))))))))
+
+(define (%sarif-emit-rule-json entry p)
+  (let ((id-str (symbol->string (car entry)))
+        (cwe (if (and (pair? (cdr entry)) (cadr entry)) (cadr entry) ""))
+        (short-name (if (and (pair? (cddr entry)) (caddr entry)) (caddr entry) "")))
+    (display "{\"id\":" p)
+    (display (sarif-json-escape-string id-str) p)
+    (display ",\"name\":" p)
+    (display (sarif-json-escape-string (if (> (string-length short-name) 0) short-name id-str)) p)
+    (display ",\"shortDescription\":{\"text\":" p)
+    (display (sarif-json-escape-string (if (> (string-length short-name) 0) short-name id-str)) p)
+    (display "}" p)
+    (if (and (string? cwe) (> (string-length cwe) 0))
+        (begin
+          (display ",\"properties\":{\"tags\":[" p)
+          (display (sarif-json-escape-string cwe) p)
+          (display "]}" p)))
+    (display "}" p)))
+
+(define (%sarif-emit-result-json diag p)
+  (let* ((code (diagnostic-code diag))
+         (id-str (%diag-code-str code))
+         (cwe (%diag-rule-cwe code))
+         (lvl (%sarif-level-str (diagnostic-level diag)))
+         (sp (diagnostic-span diag))
+         (file (if (and sp (string? (span-file sp)) (> (string-length (span-file sp)) 0))
+                   (span-file sp)
+                   "<unknown>"))
+         (raw-line (if (and sp (integer? (span-start-line sp))) (span-start-line sp) 1))
+         (raw-col (if (and sp (integer? (span-start-col sp))) (span-start-col sp) 1))
+         (line (if (< raw-line 1) 1 raw-line))
+         (col (if (< raw-col 1) 1 raw-col)))
+    (display "{\"ruleId\":" p)
+    (display (sarif-json-escape-string id-str) p)
+    (display ",\"level\":" p)
+    (display (sarif-json-escape-string lvl) p)
+    (display ",\"message\":{\"text\":" p)
+    (display (sarif-json-escape-string (diagnostic-message diag)) p)
+    (display "},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":" p)
+    (display (sarif-json-escape-string file) p)
+    (display "},\"region\":{\"startLine\":" p)
+    (display (number->string line) p)
+    (display ",\"startColumn\":" p)
+    (display (number->string col) p)
+    (display "}}}]" p)
+    (if (and (string? cwe) (> (string-length cwe) 0))
+        (begin
+          (display ",\"properties\":{\"cwe\":" p)
+          (display (sarif-json-escape-string cwe) p)
+          (display "}" p)))
+    (display "}" p)))
+
+(define (format-diagnostics-sarif-json)
+  (let* ((diags (car *diagnostic-collected-list*))
+         (rules (%sarif-collect-used-rules diags))
+         (p (open-output-string)))
+    (display "{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"ulisp-self-sast\",\"version\":\"1.0.0\",\"rules\":[" p)
+    (let rloop ((rs rules) (first? #t))
+      (if (not (null? rs))
+          (begin
+            (if (not first?) (display "," p))
+            (%sarif-emit-rule-json (car rs) p)
+            (rloop (cdr rs) #f))))
+    (display "]}},\"results\":[" p)
+    (let dloop ((ds diags) (first? #t))
+      (if (not (null? ds))
+          (begin
+            (if (not first?) (display "," p))
+            (%sarif-emit-result-json (car ds) p)
+            (dloop (cdr ds) #f))))
+    (display "]}]}" p)
+    (get-output-string p)))
+
+(define (write-sarif-file! path)
+  (if (not (diagnostic-safe-output-path? path))
+      (error "write-sarif-file!: unsafe output path (THREAT-993-1)" path)
+      (let ((json-str (format-diagnostics-sarif-json))
+            (p (open-output-file path)))
+        (display json-str p)
+        (newline p)
+        (close-output-port p)
+        #t)))
+
+(define (finalize-diagnostics!)
+  (if (not (car *diagnostic-sarif-emitted*))
+      (let ((sarif-path (car *diagnostic-sarif-out-path*))
+            (fmt (car *diagnostic-format-mode*)))
+        (cond
+          ((and (string? sarif-path) (> (string-length sarif-path) 0))
+           (write-sarif-file! sarif-path)
+           (set-car! *diagnostic-sarif-emitted* #t)
+           (if (eq? fmt 'sarif)
+               (let ((ep (diagnostic-default-error-port)))
+                 (display (format-diagnostics-sarif-json) ep)
+                 (newline ep))))
+          ((eq? fmt 'sarif)
+           (let ((ep (diagnostic-default-error-port)))
+             (display (format-diagnostics-sarif-json) ep)
+             (newline ep))
+           (set-car! *diagnostic-sarif-emitted* #t))
+          (else #f)))))
+
+(set-car! *diagnostic-finalize-hook* finalize-diagnostics!)
 
 ;;; -----------------------------------------------------------------------
 ;;; 6. High-Level Emission Helpers
@@ -7788,7 +8084,7 @@
 (define (nanopass-atom-hash x)
   (cond
     ((symbol? x) (symbol->hash-idx x))
-    ((integer? x) (modulo (if (< x 0) (- 0 x) x) 1024))
+    ((and (integer? x) (eqv? (- x x) 0)) (modulo (if (< x 0) (- 0 x) x) 1024))
     ((boolean? x) (if x 3 7))
     ((char? x) (modulo (char->integer x) 1024))
     ((null? x) 11)
@@ -8940,6 +9236,114 @@
              (procedure? hook))
         (hook pass-id in-ir out-ir)
         #f)))
+
+;;; -----------------------------------------------------------------------
+;;; Fused Attopass Suite Runtime (Single-Walk O(N) Multi-Rule Dispatch)
+;;; Conforms to DSN-33-12 & Issue #993
+;;; -----------------------------------------------------------------------
+;;; Vector layout: #(fused-attopass-suite name buckets-256 wildcard-procs rule-names)
+
+(define *attopass-visit-counter* (cons 0 '()))
+
+(define (attopass-reset-visit-counter!)
+  (set-car! *attopass-visit-counter* 0))
+
+(define (attopass-visit-counter)
+  (car *attopass-visit-counter*))
+
+(define (%attopass-sym-bucket sym)
+  (modulo (symbol->hash-idx sym) 256))
+
+(define (make-fused-attopass-suite name rule-specs)
+  (let ((buckets (make-vector 256))
+        (wildcards-box (cons '() '()))
+        (resolved-names-box (cons '() '())))
+    (let init-loop ((i 0))
+      (if (< i 256)
+          (begin
+            (vector-set! buckets i '())
+            (init-loop (+ i 1)))))
+    (let rloop ((rs rule-specs))
+      (if (not (null? rs))
+          (let* ((item (car rs))
+                 (desc (nanopass-lookup-rule-opt item)))
+            (if desc
+                (let ((rname (rule-name desc))
+                      (tags (rule-head-tags desc))
+                      (proc (rule-proc desc)))
+                  (set-car! resolved-names-box (cons rname (car resolved-names-box)))
+                  (if (or (eq? tags '*) (not (pair? tags)))
+                      (set-car! wildcards-box (cons proc (car wildcards-box)))
+                      (let tloop ((ts tags))
+                        (if (not (null? ts))
+                            (let* ((tag (car ts))
+                                   (bidx (%attopass-sym-bucket tag))
+                                   (cur (vector-ref buckets bidx))
+                                   (existing (assq tag cur)))
+                              (if existing
+                                  (set-cdr! existing (cons proc (cdr existing)))
+                                  (vector-set! buckets bidx (cons (list tag proc) cur)))
+                              (tloop (cdr ts))))))))
+            (rloop (cdr rs)))))
+    (let rev-b ((i 0))
+      (if (< i 256)
+          (let ((b (vector-ref buckets i)))
+            (if (pair? b)
+                (vector-set! buckets i
+                             (map (lambda (entry) (cons (car entry) (reverse (cdr entry)))) b)))
+            (rev-b (+ i 1)))))
+    (let ((suite (make-vector 5)))
+      (vector-set! suite 0 'fused-attopass-suite)
+      (vector-set! suite 1 name)
+      (vector-set! suite 2 buckets)
+      (vector-set! suite 3 (reverse (car wildcards-box)))
+      (vector-set! suite 4 (reverse (car resolved-names-box)))
+      suite)))
+
+(define (fused-attopass-suite? x)
+  (and (vector? x) (= (vector-length x) 5) (eq? (vector-ref x 0) 'fused-attopass-suite)))
+
+(define (fused-attopass-suite-name s) (vector-ref s 1))
+(define (fused-attopass-suite-rules s) (vector-ref s 4))
+
+(define (%attopass-run-proc-list procs node)
+  (let loop ((ps procs) (ok? #t))
+    (if (null? ps)
+        ok?
+        (let ((r ((car ps) node)))
+          (loop (cdr ps) (and ok? (if r #t #f)))))))
+
+(define (fused-attopass-suite-check-node suite node)
+  (if (not (pair? node))
+      #t
+      (let* ((head (car node))
+             (wildcards (vector-ref suite 3))
+             (buckets (vector-ref suite 2))
+             (tag-entry (if (symbol? head)
+                            (assq head (vector-ref buckets (%attopass-sym-bucket head)))
+                            #f))
+             (tag-procs (if tag-entry (cdr tag-entry) '()))
+             (ok-tag (%attopass-run-proc-list tag-procs node))
+             (ok-wild (%attopass-run-proc-list wildcards node)))
+        (and ok-tag ok-wild))))
+
+(define (run-fused-attopass-suite suite ast)
+  (let walk ((node ast) (ok? #t))
+    (cond
+      ((not (pair? node)) ok?)
+      ((eq? (car node) 'quote) ok?)
+      (else
+       (set-car! *attopass-visit-counter* (+ (car *attopass-visit-counter*) 1))
+       (let* ((node-ok? (fused-attopass-suite-check-node suite node))
+              (head-ok? (if (pair? (car node))
+                            (walk (car node) (and ok? node-ok?))
+                            (and ok? node-ok?))))
+         (let child-loop ((cs (cdr node)) (acc-ok? head-ok?))
+           (if (null? cs)
+               acc-ok?
+               (if (pair? cs)
+                   (child-loop (cdr cs) (walk (car cs) acc-ok?))
+                   acc-ok?))))))))
 
 
 
@@ -10191,34 +10595,38 @@
         (femto-register-attr-dependencies! name reads))
     (nanopass-register-rule!
       (nanopass-make-rule-descriptor name rule-kind nt-name head-tags reads writes eliminates expanded-rules #f))
-    (cons 'begin
-          (append
-            (list (list 'define desc-var
-                        (list (string->symbol "nanopass-make-rule-descriptor")
-                              (list 'quote name)
-                              (list 'quote rule-kind)
-                              (list 'quote nt-name)
-                              (list 'quote head-tags)
-                              (list 'quote reads)
-                              (list 'quote writes)
-                              (list 'quote eliminates)
-                              (list 'quote expanded-rules)
-                              #f))
-                  (list 'define (cons name (if (null? in-attrs) '(ir) (cons 'ir in-attrs)))
-                        proc-body)
-                  (list (string->symbol "nanopass-rule-set-proc!") desc-var name)
-                  (list (string->symbol "nanopass-register-rule!") desc-var))
-            (append
-              (if (and (eq? rule-kind 'femto) (pair? reads))
-                  (list (list (string->symbol "femto-register-attr-dependencies!")
-                              (list 'quote name)
-                              (list 'quote reads)))
-                  '())
-              (append
-                (if opt-mandatory
-                    (list (list (string->symbol "register-mandatory-picopass!") (list 'quote name)))
-                    '())
-                (list (list 'quote name))))))))
+    (let ((reg-var (unique-symbol (string-append "__reg_" (symbol->raw-name name)))))
+      (list 'begin
+            (list 'define desc-var
+                  (list (string->symbol "nanopass-make-rule-descriptor")
+                        (list 'quote name)
+                        (list 'quote rule-kind)
+                        (list 'quote nt-name)
+                        (list 'quote head-tags)
+                        (list 'quote reads)
+                        (list 'quote writes)
+                        (list 'quote eliminates)
+                        (list 'quote expanded-rules)
+                        #f))
+            (list 'define (cons name (if (null? in-attrs) '(ir) (cons 'ir in-attrs)))
+                  proc-body)
+            (list 'define reg-var
+                  (cons 'begin
+                        (append
+                          (list (list (string->symbol "nanopass-rule-set-proc!") desc-var name)
+                                (list (string->symbol "nanopass-register-rule!") desc-var))
+                          (append
+                            (if (and (eq? rule-kind 'femto) (pair? reads))
+                                (list (list (string->symbol "femto-register-attr-dependencies!")
+                                            (list 'quote name)
+                                            (list 'quote reads)))
+                                '())
+                            (append
+                              (if opt-mandatory
+                                  (list (list (string->symbol "register-mandatory-picopass!") (list 'quote name)))
+                                  '())
+                              (list #t))))))
+            (list 'quote name)))))
 
 (define (nanopass-expand-define-picopass form)
   (nanopass-expand-rule-dsl form 'pico))
@@ -10228,6 +10636,20 @@
 
 (define (nanopass-expand-define-attopass form)
   (nanopass-expand-rule-dsl form 'atto))
+
+(define (nanopass-expand-define-attopass-suite form)
+  (if (or (not (pair? form))
+          (not (pair? (cdr form)))
+          (not (pair? (cddr form)))
+          (not (symbol? (cadr form)))
+          (not (list? (caddr form))))
+      (error "define-attopass-suite: expected (define-attopass-suite name (rule ...))" form)
+      (let ((suite-name (cadr form))
+            (rule-names (caddr form)))
+        (list 'define suite-name
+              (list (string->symbol "make-fused-attopass-suite")
+                    (list 'quote suite-name)
+                    (list 'quote rule-names))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; define-pipeline DSL Expander (DSN-33-01 T6.1 / Issue #768)
@@ -10298,6 +10720,9 @@
 
 (define-macro (define-attopass . args)
   (nanopass-expand-define-attopass (cons 'define-attopass args)))
+
+(define-macro (define-attopass-suite . args)
+  (nanopass-expand-define-attopass-suite (cons 'define-attopass-suite args)))
 
 (define-macro (define-pipeline . args)
   (nanopass-expand-define-pipeline (cons 'define-pipeline args)))
@@ -10818,6 +11243,754 @@
                           #f))
                     #f)))))
       #f))
+;;; =======================================================================
+;;; ULisp Compiler: Self-SAST Security Audit Gate & Fused Attopass Suites
+;;; Conforms to DSN-33-12, DSN-33-13, DSN-33-42 & Issue #993
+;;; =======================================================================
+;;; Provides single-walk O(N) non-destructive Self-SAST auditing over:
+;;;   1. Common IR (L_mir_ssa / L_lir_core): CWE-119, CWE-843, CWE-400
+;;;   2. Scheme CST/Source (L_cst / L_src): Self-Hosting Subset + Stage-Poly CSP
+;;;   3. Dual machine-readable emission: S-expression & OASIS SARIF 2.1.0
+;;; =======================================================================
+
+;;; -----------------------------------------------------------------------
+;;; 1. Rule Catalog Registration & Boxed State
+;;; -----------------------------------------------------------------------
+
+(register-sast-rule! 'SAST-CWE-119      "CWE-119" "Static Stack/Heap Bounds or NULL Pointer Audit" "")
+(register-sast-rule! 'SAST-CWE-843      "CWE-843" "Register Domain, LIR Opcode Arity & Call ABI Type Audit" "")
+(register-sast-rule! 'SAST-CWE-400      "CWE-400" "Excessive Stack Frame or Unsafepointed Loop Audit" "")
+(register-sast-rule! 'SAST-SELFHOST-001 "CWE-704" "Dotted Variadic Form Unsupported in Self-Host ABI" "")
+(register-sast-rule! 'SAST-SELFHOST-002 "CWE-628" "case-lambda Clause Exceeds 6 Fixed Parameters" "")
+(register-sast-rule! 'SAST-SELFHOST-003 "CWE-628" "Builtin Arithmetic/Constructor Arity Incompatible with Self-Host" "")
+(register-sast-rule! 'SAST-SELFHOST-004 "CWE-704" "First-Class Primitive Reference Unsupported in Self-Host" "")
+(register-sast-rule! 'SAST-SELFHOST-005 "CWE-843" "Mutable Local set! Prohibited in Self-Host Compiler" "")
+(register-sast-rule! 'SAST-SELFHOST-006 "CWE-843" "procedure? Checked Before pair?/list? Under Shared Tag 0x1" "")
+(register-sast-rule! 'SAST-CSP-001      "CWE-704" "Cross-Stage Lift of Closure/Box/Continuation Across CSP" "")
+
+(define *self-sast-enabled* (cons #f '()))
+(define *sast-violation-count* (cons 0 '()))
+(define *sast-current-file* (cons "<unknown>" '()))
+(define *sast-current-fn* (cons '%main '()))
+(define *sast-current-frame-size* (cons 0 '()))
+(define *sast-managed-mode* (cons #t '()))
+(define *sast-max-frame-bytes* 1048576)
+
+(define (enable-self-sast!)
+  (set-car! *self-sast-enabled* #t))
+
+(define (disable-self-sast!)
+  (set-car! *self-sast-enabled* #f))
+
+(define (self-sast-enabled?)
+  (car *self-sast-enabled*))
+
+(define (sast-reset-violations!)
+  (set-car! *sast-violation-count* 0))
+
+(define (sast-violation-count)
+  (car *sast-violation-count*))
+
+(define (%sast-make-span form)
+  (let ((sp (ast-source-span form)))
+    (cond
+      ((source-span? sp) sp)
+      ((dual-source-span? sp) (dual-source-span->source-span sp))
+      (else
+       (make-source-span (car *sast-current-file*) 1 1 1 1 #f 0)))))
+
+(define (sast-report-violation! code level form message help-str)
+  (if (or (eq? level 'error) (eq? level 'warning))
+      (set-car! *sast-violation-count* (+ (car *sast-violation-count*) 1)))
+  (let* ((sp (%sast-make-span form))
+         (diag (make-diagnostic level code sp message)))
+    (if (not (eq? (car *sast-current-fn*) '%main))
+        (diagnostic-add-note! diag
+                              (string-append "function: "
+                                             (if (symbol? (car *sast-current-fn*))
+                                                 (symbol->string (car *sast-current-fn*))
+                                                 "?"))))
+    (if (and (string? help-str) (> (string-length help-str) 0))
+        (diagnostic-add-help! diag help-str))
+    (report-diagnostic diag)
+    #f))
+
+;;; -----------------------------------------------------------------------
+;;; 2. Common IR (L_mir_ssa / L_lir_core) Helper Predicates
+;;; -----------------------------------------------------------------------
+
+(define *sast-gpr-syms*
+  '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+    %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15 %al))
+
+(define *sast-xmm-syms*
+  '(%xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
+    %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
+
+(define (%sast-gpr-operand? x)
+  (or (memq x *sast-gpr-syms*)
+      (and (pair? x) (eq? (car x) '%reg) (pair? (cdr x))
+           (not (memq (cadr x) '(f32 f64)))
+           (not (memq (cadr x) *sast-xmm-syms*)))))
+
+(define (%sast-xmm-operand? x)
+  (or (memq x *sast-xmm-syms*)
+      (and (pair? x) (eq? (car x) '%freg))
+      (and (pair? x) (eq? (car x) '%reg) (pair? (cdr x))
+           (memq (cadr x) '(f32 f64)))))
+
+(define (%sast-check-stack-offset-oob off fsize form)
+  (if (and (> fsize 0)
+           (integer? off)
+           (or (> off 0) (< off (- 0 fsize))))
+      (sast-report-violation!
+       'SAST-CWE-119 'error form
+       (string-append "Static stack offset " (number->string off)
+                      " falls outside function frame-size " (number->string fsize))
+       "Keep static %rsp/%stack offsets within [-frame-size, 0].")
+      #t))
+
+;;; -----------------------------------------------------------------------
+;;; 3. Common IR Fused Attopass Rules (CWE-119, CWE-843, CWE-400)
+;;; -----------------------------------------------------------------------
+
+(define-attopass atto-sast-cwe119-bounds
+  :head-tags (%alloc %alloc-stack %managed-alloc %load %store %load-byte-zx %store-byte %load-typed %store-typed %stack)
+  (Expr
+    ((%stack ,off)
+     (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
+    ((%alloc ,dst ,bytes . ,rest)
+     (if (and (integer? bytes) (< bytes 0))
+         (sast-report-violation!
+          'SAST-CWE-119 'error ir
+          "Negative static allocation byte size in %alloc"
+          "Pass a non-negative integer allocation size.")
+         #t))
+    ((%managed-alloc ,dst ,bytes . ,rest)
+     (if (and (integer? bytes) (< bytes 0))
+         (sast-report-violation!
+          'SAST-CWE-119 'error ir
+          "Negative static allocation byte size in %managed-alloc"
+          "Pass a non-negative integer allocation size.")
+         #t))
+    ((%alloc-stack ,dst ,off . ,rest)
+     (let ((fsize (car *sast-current-frame-size*)))
+       (if (and (integer? off) (> fsize 0) (or (> off 0) (< off (- 0 fsize))))
+           (sast-report-violation!
+            'SAST-CWE-119 'error ir
+            "Stack allocation %alloc-stack offset exceeds declared frame-size"
+            "Ensure %alloc-stack slot offset lies within [-frame-size, 0].")
+           #t)))
+    ((%load ,dst ,base ,off)
+     (cond
+       ((and (integer? base) (= base 0))
+        (sast-report-violation!
+         'SAST-CWE-119 'error ir
+         "Static NULL pointer dereference in %load"
+         "Guard pointer before dereferencing address 0."))
+       ((eq? base '%rsp)
+        (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
+       (else #t)))
+    ((%store ,base ,off ,val)
+     (cond
+       ((and (integer? base) (= base 0))
+        (sast-report-violation!
+         'SAST-CWE-119 'error ir
+         "Static NULL pointer write in %store"
+         "Guard pointer before writing to address 0."))
+       ((eq? base '%rsp)
+        (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
+       (else #t)))
+    ((%load-byte-zx ,dst ,base ,off)
+     (if (and (integer? base) (= base 0))
+         (sast-report-violation!
+          'SAST-CWE-119 'error ir
+          "Static NULL pointer dereference in %load-byte-zx"
+          "Guard pointer before dereferencing address 0.")
+         #t))
+    ((%store-byte ,base ,off ,val)
+     (if (and (integer? base) (= base 0))
+         (sast-report-violation!
+          'SAST-CWE-119 'error ir
+          "Static NULL pointer write in %store-byte"
+          "Guard pointer before writing to address 0.")
+         #t))
+    ((%load-typed ,mty ,dst ,base ,off)
+     (cond
+       ((and (integer? base) (= base 0))
+        (sast-report-violation!
+         'SAST-CWE-119 'error ir
+         "Static NULL pointer dereference in %load-typed"
+         "Guard pointer before dereferencing address 0."))
+       ((eq? base '%rsp)
+        (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
+       (else #t)))
+    ((%store-typed ,mty ,base ,off ,val)
+     (cond
+       ((and (integer? base) (= base 0))
+        (sast-report-violation!
+         'SAST-CWE-119 'error ir
+         "Static NULL pointer write in %store-typed"
+         "Guard pointer before writing to address 0."))
+       ((eq? base '%rsp)
+        (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
+       (else #t)))))
+
+(define (%sast-check-cwe843-inst ir)
+  (let* ((op (car ir))
+         (len (length ir)))
+    (cond
+      ((memq op '(%fadd %fsub %fmul %fdiv %fcmp))
+       (let ((o1 (if (>= len 2) (list-ref ir 1) #f))
+             (o2 (if (>= len 3) (list-ref ir 2) #f)))
+         (if (or (%sast-gpr-operand? o1) (%sast-gpr-operand? o2))
+             (sast-report-violation!
+              'SAST-CWE-843 'error ir
+              (string-append "Floating-point SSE2 instruction " (symbol->string op)
+                             " used with GPR integer operand")
+              "Use XMM/%freg operands for floating-point instructions.")
+             #t)))
+      ((memq op '(%box-fixnum %unbox-fixnum %add %raw-add %sub %raw-sub %imul %raw-mul %bit-and %bit-or %bit-xor))
+       (let ((o1 (if (>= len 2) (list-ref ir 1) #f))
+             (o2 (if (>= len 3) (list-ref ir 2) #f)))
+         (if (or (%sast-xmm-operand? o1) (%sast-xmm-operand? o2))
+             (sast-report-violation!
+              'SAST-CWE-843 'error ir
+              (string-append "Integer/Tag ALU instruction " (symbol->string op)
+                             " used with XMM floating-point operand")
+              "Use %fadd/%fsub/%fmul/%fdiv or %bitcast-f64-to-i64 instead.")
+             #t)))
+      ((memq op '(%c-call %call-foreign %call-indirect %direct-call))
+       (let ((al-val (if (>= len 4) (list-ref ir 3) #f))
+             (abi-info (if (>= len 5) (list-ref ir 4) #f)))
+         (cond
+           ((and (integer? al-val) (or (< al-val 0) (> al-val 8)))
+            (sast-report-violation!
+             'SAST-CWE-843 'error ir
+             "Invalid SysV ABI XMM %al argument count (must be 0..8)"
+             "Clamp %al vector register count to [0, 8]."))
+           ((and (integer? abi-info) (or (< abi-info 0) (> abi-info 511)))
+            (sast-report-violation!
+             'SAST-CWE-843 'error ir
+             "Corrupted 5th-operand abi_info bitmask on LIR call (#988)"
+             "Encode abi_info within [0, 511] (bits 0..5 GPR args, 6..8 meta flags)."))
+           (else #t))))
+      (else
+       (if (and (symbol? op)
+                (> (string-length (symbol->string op)) 0)
+                (char=? (string-ref (symbol->string op) 0) #\%)
+                (not (memq op '(%lir-program %lir-functions %lir-function %lir-main)))
+                (lir-op-registered? op)
+                (not (lir-op-arity-ok? ir)))
+           (sast-report-violation!
+            'SAST-CWE-843 'error ir
+            (string-append "LIR instruction arity violates define-lir-op SSOT for "
+                           (symbol->string op))
+            "Fix operand count to match define-lir-op specification.")
+           #t)))))
+
+(define-attopass atto-sast-cwe843-type-abi
+  :head-tags *
+  (Expr
+    ((,op . ,args)
+     (guard (symbol? op))
+     (%sast-check-cwe843-inst ir))))
+
+(define (%sast-body-has-tight-unsafepointed-loop? insts)
+  (if (not (car *sast-managed-mode*))
+      #f
+      (let loop ((xs insts) (labels-seen '()) (has-safepoint? #f))
+        (if (null? xs)
+            #f
+            (let ((inst (car xs)))
+              (cond
+                ((and (pair? inst) (eq? (car inst) '%label) (pair? (cdr inst)))
+                 (loop (cdr xs) (cons (cadr inst) labels-seen) #f))
+                ((and (pair? inst)
+                      (memq (car inst) '(%safepoint-poll %managed-safepoint-poll %c-call %call-closure %direct-call %call-foreign %alloc %managed-alloc %return %ret)))
+                 (loop (cdr xs) labels-seen #t))
+                ((and (pair? inst)
+                      (memq (car inst) '(%jump %direct-jump))
+                      (pair? (cdr inst))
+                      (memq (cadr inst) labels-seen)
+                      (not has-safepoint?))
+                 inst)
+                (else
+                 (loop (cdr xs) labels-seen has-safepoint?))))))))
+
+(define-attopass atto-sast-cwe400-resource
+  :head-tags (frame-size body)
+  (Expr
+    ((frame-size ,sz)
+     (if (and (integer? sz) (or (< sz 0) (> sz *sast-max-frame-bytes*)))
+         (sast-report-violation!
+          'SAST-CWE-400 'error ir
+          (string-append "Excessive or negative stack frame-size: " (number->string sz))
+          "Keep stack frame-size within [0, 1048576] bytes.")
+         #t))
+    ((body . ,insts)
+     (let ((bad (%sast-body-has-tight-unsafepointed-loop? insts)))
+       (if bad
+           (sast-report-violation!
+            'SAST-CWE-400 'error bad
+            "Tight self-loop without safepoint poll or call in managed LIR (CWE-400)"
+            "Insert %safepoint-poll or disable managed GC mode via (!gc none).")
+           #t)))))
+
+(define-attopass-suite sast-lir-suite
+  (atto-sast-cwe119-bounds atto-sast-cwe843-type-abi atto-sast-cwe400-resource))
+
+(define (%sast-extract-frame-size clause)
+  (let ((fs (and (list? clause) (assq 'frame-size clause))))
+    (if (and fs (pair? (cdr fs)) (integer? (cadr fs))) (cadr fs) 0)))
+
+(define (%sast-extract-body clause)
+  (and (list? clause) (assq 'body clause)))
+
+(define (sast-audit-lir-program lir)
+  (if (not (and (pair? lir) (eq? (car lir) '%lir-program)))
+      #t
+      (let* ((fns-clause (assq '%lir-functions (cdr lir)))
+             (main-clause (assq '%lir-main (cdr lir)))
+             (prev-fn (car *sast-current-fn*))
+             (prev-fs (car *sast-current-frame-size*))
+             (ok-box (cons #t '())))
+        (if (and fns-clause (pair? (cdr fns-clause)))
+            (for-each
+             (lambda (fn)
+               (if (and (pair? fn) (eq? (car fn) '%lir-function) (pair? (cdr fn)))
+                   (let ((fn-name (cadr fn))
+                         (rest (if (pair? (cdddr fn)) (cdddr fn) (cdr fn))))
+                     (set-car! *sast-current-fn* fn-name)
+                     (set-car! *sast-current-frame-size* (%sast-extract-frame-size rest))
+                     (if (not (run-fused-attopass-suite sast-lir-suite fn))
+                         (set-car! ok-box #f)))))
+             (cdr fns-clause)))
+        (if (and main-clause (pair? (cdr main-clause)))
+            (begin
+              (set-car! *sast-current-fn* '%main)
+              (set-car! *sast-current-frame-size* (%sast-extract-frame-size (cdr main-clause)))
+              (if (not (run-fused-attopass-suite sast-lir-suite main-clause))
+                  (set-car! ok-box #f))))
+        (set-car! *sast-current-fn* prev-fn)
+        (set-car! *sast-current-frame-size* prev-fs)
+        (car ok-box))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Scheme CST/Source Attopass Rules (Self-Host Subset & Stage-Poly CSP)
+;;; -----------------------------------------------------------------------
+
+(define (%sast-dotted-pair? xs)
+  (and (pair? xs)
+       (let loop ((cur (cdr xs)))
+         (cond
+           ((null? cur) #f)
+           ((pair? cur) (loop (cdr cur)))
+           (else #t)))))
+
+(define (%sast-cond-proc-test-var clause)
+  (and (pair? clause)
+       (pair? (car clause))
+       (eq? (caar clause) 'procedure?)
+       (pair? (cdar clause))
+       (symbol? (cadar clause))
+       (null? (cddar clause))
+       (cadar clause)))
+
+(define (%sast-clauses-check-pair-for? clauses var)
+  (let loop ((cs clauses))
+    (if (null? cs)
+        #f
+        (let ((c (car cs)))
+          (if (and (pair? c)
+                   (pair? (car c))
+                   (memq (caar c) '(pair? list?))
+                   (pair? (cdar c))
+                   (eq? (cadar c) var))
+              #t
+              (loop (cdr cs)))))))
+
+(define-attopass atto-selfhost-subset
+  :head-tags (define lambda case-lambda + * - make-string set! cond)
+  (Expr
+    ((define . ,rest)
+     (if (and (pair? rest) (%sast-dotted-pair? (car rest)))
+         (sast-report-violation!
+          'SAST-SELFHOST-001 'error ir
+          "Dotted variadic (define (f . args) ...) is unsupported by bin/ulisp-boot ABI"
+          "Use fixed-arity helpers or case-lambda (<= 6 fixed params).")
+         #t))
+    ((lambda . ,rest)
+     (if (and (pair? rest) (%sast-dotted-pair? (car rest)))
+         (sast-report-violation!
+          'SAST-SELFHOST-001 'error ir
+          "Dotted variadic (lambda (. args) ...) is unsupported by bin/ulisp-boot ABI"
+          "Use fixed-arity parameters or case-lambda (<= 6 params).")
+         #t))
+    ((case-lambda . ,clauses)
+     (let loop ((cs clauses) (ok? #t))
+       (if (null? cs)
+           ok?
+           (let ((c (car cs)))
+             (if (and (pair? c) (list? (car c)) (> (length (car c)) 6))
+                 (begin
+                   (sast-report-violation!
+                    'SAST-SELFHOST-002 'error ir
+                    "case-lambda clause exceeds 6 fixed parameters in bin/ulisp-boot"
+                    "Split helper or pack options in a list.")
+                   (loop (cdr cs) #f))
+                 (loop (cdr cs) ok?))))))
+    ((+ . ,args)
+     (if (not (= (length args) 2))
+         (sast-report-violation!
+          'SAST-SELFHOST-003 'error ir
+          "Builtin '+' requires exactly 2 arguments in bin/ulisp-boot"
+          "Nest binary (+ a (+ b c)) calls.")
+         #t))
+    ((* . ,args)
+     (if (not (= (length args) 2))
+         (sast-report-violation!
+          'SAST-SELFHOST-003 'error ir
+          "Builtin '*' requires exactly 2 arguments in bin/ulisp-boot"
+          "Nest binary (* a (* b c)) calls.")
+         #t))
+    ((- . ,args)
+     (if (or (= (length args) 0) (>= (length args) 3))
+         (sast-report-violation!
+          'SAST-SELFHOST-003 'error ir
+          "Builtin '-' expects 1 or 2 arguments in bin/ulisp-boot"
+          "Use (- 0 x) or nested binary (- (- a b) c).")
+         #t))
+    ((make-string . ,args)
+     (if (= (length args) 2)
+         (sast-report-violation!
+          'SAST-SELFHOST-003 'error ir
+          "2-argument (make-string k ch) is unsupported in bin/ulisp-boot"
+          "Use 1-arg (make-string k) with explicit fill loop.")
+         #t))
+    ((set! . ,rest)
+     (sast-report-violation!
+      'SAST-SELFHOST-005 'error ir
+      "Mutable local/top-level set! is disallowed in self-hosting compiler subset"
+      "Use boxed state (cons init '()) and set-car!.")
+     #f)
+    ((cond . ,clauses)
+     (let loop ((cs clauses) (ok? #t))
+       (if (null? cs)
+           ok?
+           (let ((pvar (%sast-cond-proc-test-var (car cs))))
+             (if (and pvar (%sast-clauses-check-pair-for? (cdr cs) pvar))
+                 (begin
+                   (sast-report-violation!
+                    'SAST-SELFHOST-006 'error ir
+                    (string-append "procedure? tested before pair?/list? on variable "
+                                   (symbol->string pvar)
+                                   " (native ULisp closures and pairs share tag 0x1)")
+                    "Test pair?/list? before procedure? on polymorphic datums.")
+                   (loop (cdr cs) #f))
+                 (loop (cdr cs) ok?))))))))
+
+(define-attopass atto-stage-poly-csp
+  :head-tags (stage-lift)
+  (Expr
+    ((stage-lift ,e)
+     (if (and (pair? e)
+              (or (eq? (car e) 'lambda)
+                  (and (eq? (car e) 'cons)
+                       (pair? (cdr e))
+                       (pair? (cadr e))
+                       (eq? (caadr e) 'quote)
+                       (memq (cadadr e) '(%box %continuation)))))
+         (sast-report-violation!
+          'SAST-CSP-001 'error ir
+          "Static cross-stage lift of closure, mutable box, or continuation violates CSP boundary"
+          "Lift pure values/symbols or define residual lambda expressions cleanly.")
+         #t))))
+
+(define-attopass-suite sast-scheme-suite
+  (atto-selfhost-subset atto-stage-poly-csp))
+
+;;; -----------------------------------------------------------------------
+;;; 5. Scope-Aware Scheme Fused Walker (Matches Compiler Self-Host Semantics)
+;;; -----------------------------------------------------------------------
+
+(define *sast-skip-forms*
+  '(quote define-syntax syntax-rules define-language define-value-repr
+    define-mem-check define-record-type define-attopass-suite define-macro
+    define-lir-op define-peg define-c99-grammar
+    %declare-extern-identifiers declare import export))
+
+(define (%sast-check-first-class-prims args full-form)
+  (let loop ((as args) (ok? #t))
+    (if (null? as)
+        ok?
+        (if (memq (car as) '(car cdr))
+            (begin
+              (sast-report-violation!
+               'SAST-SELFHOST-004 'error full-form
+               (string-append "First-class primitive '" (symbol->string (car as))
+                              "' cannot be passed as a value in bin/ulisp-boot")
+               "Wrap with explicit (lambda (x) (car x)) / (lambda (x) (cdr x)).")
+              (loop (cdr as) #f))
+            (loop (cdr as) ok?)))))
+
+(define (sast-audit-scheme-expr expr)
+  (let walk ((e expr) (qq-depth 0) (ok? #t))
+    (cond
+      ((not (pair? e)) ok?)
+      ((ast-has-span? e)
+       (walk (ast-strip-span e) qq-depth ok?))
+      ((eq? (car e) '%source-loc)
+       (if (and (pair? (cdr e)) (pair? (cdddr e)) (pair? (cddddr e)))
+           (walk (car (cddddr e)) qq-depth ok?)
+           ok?))
+      ((> qq-depth 0)
+       (cond
+         ((eq? (car e) 'quasiquote)
+          (if (pair? (cdr e)) (walk (cadr e) (+ qq-depth 1) ok?) ok?))
+         ((memq (car e) '(unquote unquote-splicing))
+          (if (pair? (cdr e)) (walk (cadr e) (- qq-depth 1) ok?) ok?))
+         (else
+          (let qloop ((xs e) (acc ok?))
+            (if (null? xs)
+                acc
+                (if (pair? xs)
+                    (qloop (cdr xs) (walk (car xs) qq-depth acc))
+                    acc))))))
+      (else
+       (let ((head (car e))
+             (args (cdr e)))
+         (cond
+           ((memq head *sast-skip-forms*) ok?)
+           ((eq? head 'quasiquote)
+            (if (pair? args) (walk (car args) (+ qq-depth 1) ok?) ok?))
+           ((eq? head 'cond-expand)
+            (let ((ulisp-br (let find-u ((bs args))
+                              (cond
+                                ((null? bs) #f)
+                                ((and (pair? (car bs)) (eq? (caar bs) 'ulisp)) (cdar bs))
+                                (else (find-u (cdr bs)))))))
+              (if ulisp-br
+                  (let bloop ((fs ulisp-br) (acc ok?))
+                    (if (null? fs) acc (bloop (cdr fs) (walk (car fs) 0 acc))))
+                  (let ((else-br (let find-e ((bs args))
+                                   (cond
+                                     ((null? bs) #f)
+                                     ((and (pair? (car bs)) (eq? (caar bs) 'else)) (cdar bs))
+                                     (else (find-e (cdr bs)))))))
+                    (if else-br
+                        (let eloop ((fs else-br) (acc ok?))
+                          (if (null? fs) acc (eloop (cdr fs) (walk (car fs) 0 acc))))
+                        ok?)))))
+           ((eq? head 'define)
+            (let* ((node-ok? (fused-attopass-suite-check-node sast-scheme-suite e))
+                   (body-ok? (if (pair? args)
+                                 (let dloop ((bs (cdr args)) (acc (and ok? node-ok?)))
+                                   (if (null? bs)
+                                       acc
+                                       (if (and (pair? (car bs)) (eq? (caar bs) 'declare))
+                                           (dloop (cdr bs) acc)
+                                           (dloop (cdr bs) (walk (car bs) 0 acc)))))
+                                 (and ok? node-ok?))))
+              body-ok?))
+           ((eq? head 'lambda)
+            (let ((node-ok? (fused-attopass-suite-check-node sast-scheme-suite e)))
+              (if (and (pair? args) (pair? (cdr args)))
+                  (let lloop ((bs (cdr args)) (acc (and ok? node-ok?)))
+                    (if (null? bs) acc (lloop (cdr bs) (walk (car bs) 0 acc))))
+                  (and ok? node-ok?))))
+           ((eq? head 'case-lambda)
+            (let ((node-ok? (fused-attopass-suite-check-node sast-scheme-suite e)))
+              (let cloop ((cs args) (acc (and ok? node-ok?)))
+                (if (null? cs)
+                    acc
+                    (if (and (pair? (car cs)) (pair? (cdar cs)))
+                        (let bloop ((bs (cdar cs)) (bacc acc))
+                          (if (null? bs) (cloop (cdr cs) bacc) (bloop (cdr bs) (walk (car bs) 0 bacc))))
+                        (cloop (cdr cs) acc))))))
+           ((memq head '(let let* letrec letrec*))
+            (if (null? args)
+                ok?
+                (let* ((b-idx (if (symbol? (car args)) 1 0))
+                       (tail (if (= b-idx 1) (cdr args) args)))
+                  (if (null? tail)
+                      ok?
+                      (let* ((bindings (car tail))
+                             (body (cdr tail))
+                             (b-ok? (if (list? bindings)
+                                        (let bloop ((bs bindings) (acc ok?))
+                                          (if (null? bs)
+                                              acc
+                                              (if (pair? (car bs))
+                                                  (let iloop ((es (cdar bs)) (iacc acc))
+                                                    (if (null? es)
+                                                        (bloop (cdr bs) iacc)
+                                                        (iloop (cdr es) (walk (car es) 0 iacc))))
+                                                  (bloop (cdr bs) acc))))
+                                        ok?)))
+                        (let body-loop ((fs body) (acc b-ok?))
+                          (if (null? fs) acc (body-loop (cdr fs) (walk (car fs) 0 acc)))))))))
+           ((eq? head 'do)
+            (if (or (null? args) (null? (cdr args)))
+                ok?
+                (let* ((inits (car args))
+                       (term (cadr args))
+                       (cmds (cddr args))
+                       (i-ok? (if (list? inits)
+                                  (let iloop ((bs inits) (acc ok?))
+                                    (if (null? bs)
+                                        acc
+                                        (if (pair? (car bs))
+                                            (let sloop ((es (cdar bs)) (sacc acc))
+                                              (if (null? es)
+                                                  (iloop (cdr bs) sacc)
+                                                  (sloop (cdr es) (walk (car es) 0 sacc))))
+                                            (iloop (cdr bs) acc))))
+                                  ok?))
+                       (t-ok? (if (list? term)
+                                  (let tloop ((es term) (acc i-ok?))
+                                    (if (null? es) acc (tloop (cdr es) (walk (car es) 0 acc))))
+                                  i-ok?)))
+                  (let cloop ((cs cmds) (acc t-ok?))
+                    (if (null? cs) acc (cloop (cdr cs) (walk (car cs) 0 acc)))))))
+           ((eq? head 'define-pass)
+            (let ploop ((items args) (acc ok?))
+              (if (null? items)
+                  acc
+                  (let ((it (car items)))
+                    (cond
+                      ((and (pair? it) (memq (car it) '(fuse-rules begin)))
+                       (ploop (cdr items) (walk it 0 acc)))
+                      ((and (pair? it) (pair? (cdr it)) (eq? (cadr it) ':))
+                       (let ((saw-arrow-box (cons #f '())))
+                         (let sloop ((subs (cdr it)) (sacc acc))
+                           (if (null? subs)
+                               (ploop (cdr items) sacc)
+                               (let ((sub (car subs)))
+                                 (cond
+                                   ((eq? sub '->)
+                                    (set-car! saw-arrow-box #t)
+                                    (sloop (cdr subs) sacc))
+                                   ((and (car saw-arrow-box) (pair? sub) (pair? (cdr sub)))
+                                    (let aloop ((acts (cdr sub)) (aacc sacc))
+                                      (if (null? acts)
+                                          (sloop (cdr subs) aacc)
+                                          (let ((act (car acts)))
+                                            (if (and (pair? act) (eq? (car act) 'guard))
+                                                (let gloop ((gs (cdr act)) (gacc aacc))
+                                                  (if (null? gs)
+                                                      (aloop (cdr acts) gacc)
+                                                      (gloop (cdr gs) (walk (car gs) 0 gacc))))
+                                                (aloop (cdr acts) (walk act 0 aacc)))))))
+                                   (else
+                                    (sloop (cdr subs) sacc))))))))
+                      (else
+                       (ploop (cdr items) acc)))))))
+           ((eq? head 'define-attopass)
+            (let ploop ((items (if (pair? args) (cdr args) '())) (acc ok?))
+              (if (null? items)
+                  acc
+                  (let ((it (car items)))
+                    (cond
+                      ((eq? it ':head-tags)
+                       (if (pair? (cdr items))
+                           (ploop (cddr items) acc)
+                           acc))
+                      ((and (pair? it) (pair? (cdr it)))
+                       (let rloop ((rs (cdr it)) (racc acc))
+                         (if (null? rs)
+                             (ploop (cdr items) racc)
+                             (let ((r (car rs)))
+                               (if (and (pair? r) (pair? (cdr r)))
+                                   (let sloop ((subs (cdr r)) (sacc racc))
+                                     (if (null? subs)
+                                         (rloop (cdr rs) sacc)
+                                         (let ((sub (car subs)))
+                                           (if (and (pair? sub) (eq? (car sub) 'guard))
+                                               (let gloop ((gs (cdr sub)) (gacc sacc))
+                                                 (if (null? gs)
+                                                     (sloop (cdr subs) gacc)
+                                                     (gloop (cdr gs) (walk (car gs) 0 gacc))))
+                                               (sloop (cdr subs) (walk sub 0 sacc))))))
+                                   (rloop (cdr rs) racc))))))
+                      (else
+                       (ploop (cdr items) acc)))))))
+           ((eq? head 'define-picopass)
+            (let ploop ((nts (if (pair? args) (cdr args) '())) (acc ok?))
+              (if (null? nts)
+                  acc
+                  (let ((nt (car nts)))
+                    (if (and (pair? nt) (pair? (cdr nt)))
+                        (let rloop ((rs (cdr nt)) (racc acc))
+                          (if (null? rs)
+                              (ploop (cdr nts) racc)
+                              (let ((r (car rs)))
+                                (if (and (pair? r) (pair? (cdr r)))
+                                    (let sloop ((subs (cdr r)) (sacc racc))
+                                      (if (null? subs)
+                                          (rloop (cdr rs) sacc)
+                                          (let ((sub (car subs)))
+                                            (if (and (pair? sub) (eq? (car sub) 'guard))
+                                                (let gloop ((gs (cdr sub)) (gacc sacc))
+                                                  (if (null? gs)
+                                                      (sloop (cdr subs) gacc)
+                                                      (gloop (cdr gs) (walk (car gs) 0 gacc))))
+                                                (sloop (cdr subs) (walk sub 0 sacc))))))
+                                    (rloop (cdr rs) racc)))))
+                        (ploop (cdr nts) acc))))))
+           ((eq? head 'case)
+            (if (null? args)
+                ok?
+                (let ((key-ok? (walk (car args) 0 ok?)))
+                  (let cloop ((cs (cdr args)) (acc key-ok?))
+                    (if (null? cs)
+                        acc
+                        (let ((c (car cs)))
+                          (if (and (pair? c) (pair? (cdr c)))
+                              (let* ((raw-body (cdr c))
+                                     (body (if (and (eq? (car raw-body) '=>) (pair? (cdr raw-body)))
+                                               (cdr raw-body)
+                                               raw-body)))
+                                (let bloop ((bs body) (bacc acc))
+                                  (if (null? bs)
+                                      (cloop (cdr cs) bacc)
+                                      (bloop (cdr bs) (walk (car bs) 0 bacc)))))
+                              (cloop (cdr cs) acc))))))))
+           (else
+            (let* ((node-ok? (fused-attopass-suite-check-node sast-scheme-suite e))
+                   (prim-ok? (%sast-check-first-class-prims args e))
+                   (head-ok? (if (symbol? head)
+                                 (and ok? node-ok? prim-ok?)
+                                 (walk head 0 (and ok? node-ok? prim-ok?)))))
+              (let aloop ((as args) (acc head-ok?))
+                (if (null? as)
+                    acc
+                    (if (pair? as)
+                        (aloop (cdr as) (walk (car as) 0 acc))
+                        acc)))))))))))
+
+(define (sast-audit-scheme-forms forms filename)
+  (let ((prev-file (car *sast-current-file*))
+        (ok-box (cons #t '())))
+    (if (string? filename)
+        (set-car! *sast-current-file* filename))
+    (for-each
+     (lambda (f)
+       (if (not (sast-audit-scheme-expr f))
+           (set-car! ok-box #f)))
+     forms)
+    (set-car! *sast-current-file* prev-file)
+    (car ok-box)))
+
+(define (sast-audit-scheme-file path)
+  (let* ((p (open-input-file path))
+         (forms (let loop ((acc '()))
+                  (let ((x (read p)))
+                    (if (eof-object? x)
+                        (reverse acc)
+                        (loop (cons x acc)))))))
+    (close-input-port p)
+    (sast-audit-scheme-forms forms path)))
 ;;; =======================================================================
 ;;; ULisp Compiler: Unified Pass Manager & Optimization Pipeline Scheduler
 ;;; Conforms to DSN-33 Architecture Specification & Issue #598
@@ -12075,6 +13248,11 @@
               (if (and verify-mode vphase)
                   (if (not (verify-pass-output vphase output-ast))
                       (error "IR Verifier Invariant Violation in pass" id)))
+              (if (and (self-sast-enabled?)
+                       (lir-tv-eligible-lang? (pass-out-lang pass-desc))
+                       (pair? output-ast)
+                       (eq? (car output-ast) '%lir-program))
+                  (sast-audit-lir-program output-ast))
               (if (and (verify-each-pass-vm-vectors)
                        (lir-tv-eligible-lang? (pass-in-lang pass-desc))
                        (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
@@ -12096,6 +13274,11 @@
               (if (and verify-mode vphase)
                   (if (not (verify-pass-output vphase output-ast))
                       (error "IR Verifier Invariant Violation in pass" id)))
+              (if (and (self-sast-enabled?)
+                       (lir-tv-eligible-lang? (pass-out-lang pass-desc))
+                       (pair? output-ast)
+                       (eq? (car output-ast) '%lir-program))
+                  (sast-audit-lir-program output-ast))
               (if (and (verify-each-pass-vm-vectors)
                        (lir-tv-eligible-lang? (pass-in-lang pass-desc))
                        (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
@@ -15250,16 +16433,16 @@
     ((stage-continuation? val)
      'illegal-continuation-lift)
 
-    ;; 3. Opaque Host Procedure / Native Closure -> CSP-003
-    ((procedure? val)
-     'illegal-procedure-lift)
-
-    ;; 4. Pair / List recursive check
+    ;; 3. Pair / List recursive check (must precede procedure? on shared tag 0x1)
     ((pair? val)
      (let ((car-viol (csp-classify-lift-violation (car val))))
        (if car-viol
            car-viol
            (csp-classify-lift-violation (cdr val)))))
+
+    ;; 4. Opaque Host Procedure / Native Closure -> CSP-003
+    ((procedure? val)
+     'illegal-procedure-lift)
 
     ;; 5. Valid lift targets
     (else #f)))
@@ -15383,16 +16566,8 @@
           (else-thunk))))
 
 (define (now-dict-emit-call dict callee-proc arg-vals)
-  ;; Immediate closure invocation
+  ;; Immediate closure invocation (check tagged pair before procedure? under tag 0x1)
   (cond
-    ((procedure? callee-proc)
-     (let ((n (length arg-vals)))
-       (cond
-         ((= n 0) (callee-proc))
-         ((= n 1) (callee-proc (car arg-vals)))
-         ((= n 2) (callee-proc (car arg-vals) (cadr arg-vals)))
-         ((= n 3) (callee-proc (car arg-vals) (cadr arg-vals) (caddr arg-vals)))
-         (else *ctfe-failure*))))
     ((and (pair? callee-proc) (eq? (car callee-proc) '%ctfe-closure))
      (let* ((params (cadr callee-proc))
             (body (caddr callee-proc))
@@ -15414,6 +16589,14 @@
                   (call-env (ctfe-env-extend* rec-env params arg-vals)))
              (ctfe-eval body call-env *ctfe-default-step-limit* *ctfe-default-depth-limit*))
            *ctfe-failure*)))
+    ((procedure? callee-proc)
+     (let ((n (length arg-vals)))
+       (cond
+         ((= n 0) (callee-proc))
+         ((= n 1) (callee-proc (car arg-vals)))
+         ((= n 2) (callee-proc (car arg-vals) (cadr arg-vals)))
+         ((= n 3) (callee-proc (car arg-vals) (cadr arg-vals) (caddr arg-vals)))
+         (else *ctfe-failure*))))
     (else *ctfe-failure*)))
 
 (define (now-dict-lift-val dict val loc)
@@ -19679,7 +20862,7 @@
       (if (or (< n INT32_MIN) (> n INT32_MAX))
           (nan-box-error! "nan-box-int32: 32-bit integer overflow" n)
           (let ((u32 (if (< n 0) (+ n 4294967296) n)))
-            (+ NAN_BOX_BASE (* NAN_TAG_INT32 NAN_TAG_UNIT) u32)))))
+            (+ (+ NAN_BOX_BASE (* NAN_TAG_INT32 NAN_TAG_UNIT)) u32)))))
 
 ;;; Checks if v is a NaN-boxed 32-bit integer
 (define (nan-is-int32? v)
@@ -22335,6 +23518,7 @@
     (define-picopass x d ...)
     (define-femtopass x d ...)
     (define-attopass x d ...)
+    (define-attopass-suite x d ...)
     (define x e)
     (define (x x1 ...) e ...)
     e)
@@ -22401,7 +23585,8 @@
        (define-pass x d ...)
        (define-picopass x d ...)
        (define-femtopass x d ...)
-       (define-attopass x d ...)))
+       (define-attopass x d ...)
+       (define-attopass-suite x d ...)))
   (Expr (e)
     (- (let-syntax ((x e1) ...) e ...)
        (letrec-syntax ((x e1) ...) e ...)
@@ -23224,7 +24409,7 @@
              (let ((span (ast-source-span f))
                    (inner (ast-strip-span f)))
                (cond
-                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-pipeline define-value-repr)))
+                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr)))
                   (let ((exp-inner (expand-dsl-forms (list inner))))
                     (loop (append (map (lambda (x) (ast-with-span x span)) exp-inner)
                                   (cdr fs))
@@ -23239,7 +24424,7 @@
                    (col (cadddr f))
                    (inner (car (cddddr f))))
                (cond
-                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-pipeline define-value-repr)))
+                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr)))
                   (let ((exp-inner (expand-dsl-forms (list inner))))
                     (loop (append (map (lambda (x) (list '%source-loc file line col x)) exp-inner)
                                   (cdr fs))
@@ -23296,6 +24481,13 @@
                      res)))
             ((and (pair? f) (eq? (car f) 'define-attopass))
              (let ((expanded (nanopass-expand-define-attopass f)))
+               (loop (append (if (and (pair? expanded) (eq? (car expanded) 'begin))
+                                 (cdr expanded)
+                                 (list expanded))
+                             (cdr fs))
+                     res)))
+            ((and (pair? f) (eq? (car f) 'define-attopass-suite))
+             (let ((expanded (nanopass-expand-define-attopass-suite f)))
                (loop (append (if (and (pair? expanded) (eq? (car expanded) 'begin))
                                  (cdr expanded)
                                  (list expanded))
@@ -24058,11 +25250,44 @@
                         (char=? (string-ref s 1) #\-))))))
       #f))
 
+(define (%top-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
+(define (%normalize-non-fixnum-expr e)
+  (cond
+    ((number? e)
+     (if (%top-exact-fixnum? e)
+         e
+         (list 'string->number-core (number->string e) 10 #f)))
+    ((not (pair? e)) e)
+    ((memq (car e) '(quote quasiquote)) e)
+    ((eq? (car e) 'case)
+     (if (null? (cdr e))
+         e
+         (let ((k (%normalize-non-fixnum-expr (cadr e)))
+               (cs (map (lambda (c)
+                          (if (and (pair? c) (pair? (cdr c)))
+                              (cons (car c) (map %normalize-non-fixnum-expr (cdr c)))
+                              c))
+                        (cddr e))))
+           (cons 'case (cons k cs)))))
+    (else
+     (let ((a (%normalize-non-fixnum-expr (car e)))
+           (d (%normalize-non-fixnum-expr (cdr e))))
+       (if (and (eq? a (car e)) (eq? d (cdr e)))
+           e
+           (cons a d))))))
+
 (define (rewrite-top-level forms)
   (let loop ((fs forms) (defs '()) (bodies '()))
     (if (null? fs)
         (if (null? defs)
-            (ast-strip-span-all (make-body-expr (reverse bodies)))
+            (%normalize-non-fixnum-expr (ast-strip-span-all (make-body-expr (reverse bodies))))
             (let* ((rev-defs (reverse defs))
                    (unique-defs
                     (let dedup ((ds (reverse rev-defs)) (seen '()) (acc '()))
@@ -24073,7 +25298,13 @@
                             (if (memq name seen)
                                 (dedup (cdr ds) seen acc)
                                 (dedup (cdr ds) (cons name seen) (cons d acc))))))))
-              (list '%program (ast-strip-span-all unique-defs) (ast-strip-span-all (make-body-expr (reverse bodies))))))
+              (list '%program
+                    (map (lambda (d)
+                           (if (and (pair? d) (eq? (car d) 'define) (pair? (cdr d)) (pair? (cddr d)))
+                               (list 'define (cadr d) (%normalize-non-fixnum-expr (caddr d)))
+                               (%normalize-non-fixnum-expr d)))
+                         (ast-strip-span-all unique-defs))
+                    (%normalize-non-fixnum-expr (ast-strip-span-all (make-body-expr (reverse bodies)))))))
         (let ((f (car fs)))
           (if (pair? f)
               (set-current-form! f))
@@ -29294,12 +30525,22 @@
      (type-fixnum))
     (else (type-top))))
 
+(define (%annot-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
 ;;; Abstract evaluation of arbitrary ANF expression
 (define (abstract-eval-expr expr env)
   (cond
     ;; Integer literal
     ((number? expr)
-     (type-fixnum-range expr expr))
+     (if (%annot-exact-fixnum? expr)
+         (type-fixnum-range expr expr)
+         (type-top)))
     ;; Boolean literal
     ((boolean? expr)
      (type-boolean))
@@ -29319,7 +30560,10 @@
     ((and (pair? expr) (eq? (car expr) 'quote))
      (let ((datum (cadr expr)))
        (cond
-         ((number? datum) (type-fixnum-range datum datum))
+         ((number? datum)
+          (if (%annot-exact-fixnum? datum)
+              (type-fixnum-range datum datum)
+              (type-top)))
          ((boolean? datum) (type-boolean))
          ((char? datum) (type-char))
          ((string? datum) (type-string))
@@ -30783,30 +32027,38 @@
      (cadr test))
     (else #f)))
 
+(define (%rtyper-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
 (define (fold-type-pred op arg)
   (case op
     ((fixnum? integer? number?)
-     (cond ((integer? arg) #t)
+     (cond ((%rtyper-exact-fixnum? arg) #t)
            ((or (string? arg) (boolean? arg) (null? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((string?)
      (cond ((string? arg) #t)
-           ((or (integer? arg) (boolean? arg) (null? arg) (pair? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (boolean? arg) (null? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((boolean?)
      (cond ((boolean? arg) #t)
-           ((or (integer? arg) (string? arg) (null? arg) (pair? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (string? arg) (null? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((null?)
      (cond ((null? arg) #t)
-           ((or (integer? arg) (string? arg) (boolean? arg) (pair? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (string? arg) (boolean? arg) (pair? arg)) #f)
            (else 'unknown)))
     ((pair?)
      (cond ((pair? arg) #t)
-           ((or (integer? arg) (string? arg) (boolean? arg) (null? arg)) #f)
+           ((or (%rtyper-exact-fixnum? arg) (string? arg) (boolean? arg) (null? arg)) #f)
            (else 'unknown)))
     ((zero?)
-     (cond ((integer? arg) (if (= arg 0) #t #f))
+     (cond ((%rtyper-exact-fixnum? arg) (if (= arg 0) #t #f))
            (else 'unknown)))
     (else 'unknown)))
 
@@ -30897,7 +32149,7 @@
 
 ;;; Pure integer recursive function analysis (Interprocedural Unboxing: int64_t -> int64_t)
 (define (pure-int-atom? e int-vars)
-  (or (integer? e)
+  (or (%rtyper-exact-fixnum? e)
       (and (symbol? e) (memq e int-vars))))
 
 (define (pure-int-cmp-expr? e int-vars)
@@ -30914,13 +32166,22 @@
 
 (define (expr-has-int-gt? expr limit)
   (cond
-    ((integer? expr)
+    ((%rtyper-exact-fixnum? expr)
      (or (> expr limit) (< expr (- 0 limit))))
     ((not (pair? expr)) #f)
     ((eq? (car expr) 'quote) #f)
     (else
      (or (expr-has-int-gt? (car expr) limit)
          (expr-has-int-gt? (cdr expr) limit)))))
+
+(define (expr-has-non-fixnum-number? expr)
+  (cond
+    ((number? expr) (not (%rtyper-exact-fixnum? expr)))
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'quote) #f)
+    (else
+     (or (expr-has-non-fixnum-number? (car expr))
+         (expr-has-non-fixnum-number? (cdr expr))))))
 
 (define (rtyper-param-in? v ps)
   (cond
@@ -31265,7 +32526,7 @@
 (define (pure-int-expr? expr fn-name-or-names int-vars bool-vars depth)
   (cond
     ((> depth 40) #f)
-    ((integer? expr) (and (<= expr 536870911) (>= expr -536870911)))
+    ((%rtyper-exact-fixnum? expr) (and (<= expr 536870911) (>= expr -536870911)))
     ((symbol? expr) (memq expr int-vars))
     ((not (pair? expr)) #f)
     ((rtyper-safepoint-poll-form? expr) #t)
@@ -31436,6 +32697,8 @@
                   (if (and (pure-int-expr? lbody (cons fn-name init-allowed) params '() 0)
                            (rtyper-all-params-occur? params lbody)
                            (not (fn-escapes-in-expr? fn-name lbody))
+                           (not (expr-has-non-fixnum-number? lbody))
+                           (not (expr-has-non-fixnum-number? scope-exprs))
                            (or (not (occurs-in? '* lbody))
                                (and (not (expr-has-int-gt? lbody 20))
                                     (not (expr-has-int-gt? scope-exprs 20)))))
@@ -31465,7 +32728,7 @@
 ;;; Ensures integer constants at exit branches of an unboxed-return function are raw
 (define (unbox-const-exit expr)
   (cond
-    ((integer? expr)
+    ((%rtyper-exact-fixnum? expr)
      (list '%unbox-fixnum expr))
     ((not (pair? expr))
      expr)
@@ -31534,9 +32797,9 @@
 (define (rtyper-binop op e1 e2 raw-env)
   (cond
     ((memq op '(+ - *))
-     (let ((raw1? (or (and (integer? e1) (<= e1 536870911) (>= e1 -536870911))
+     (let ((raw1? (or (and (%rtyper-exact-fixnum? e1) (<= e1 536870911) (>= e1 -536870911))
                       (rtyper-raw-value-expr? e1 raw-env)))
-           (raw2? (or (and (integer? e2) (<= e2 536870911) (>= e2 -536870911))
+           (raw2? (or (and (%rtyper-exact-fixnum? e2) (<= e2 536870911) (>= e2 -536870911))
                       (rtyper-raw-value-expr? e2 raw-env))))
        (if (and raw1? raw2?)
            (case op
@@ -31550,9 +32813,9 @@
        (cond
          ((and raw1? raw2?)
           (list op e1 e2))
-         ((and raw1? (integer? e2))
+         ((and raw1? (%rtyper-exact-fixnum? e2))
           (list op e1 (list '%unbox-fixnum e2)))
-         ((and (integer? e1) raw2?)
+         ((and (%rtyper-exact-fixnum? e1) raw2?)
           (list op (list '%unbox-fixnum e1) e2))
          ((or raw1? raw2?)
           (list op (rtyper-box-if-raw e1 raw-env) (rtyper-box-if-raw e2 raw-env)))
@@ -39706,8 +40969,16 @@
   (if (< si (car *lir-min-si*))
       (set-car! *lir-min-si* si)))
 
+(define (%lir-exact-fixnum? x)
+  (and (integer? x)
+       (eqv? (- x x) 0)
+       (let ((q (quotient x 1073741824)))
+         (and (<= q 2147483647)
+              (or (> q -2147483648)
+                  (and (= q -2147483648) (= (remainder x 1073741824) 0)))))))
+
 (define (immediate? expr)
-  (or (integer? expr)
+  (or (%lir-exact-fixnum? expr)
       (boolean? expr)
       (char? expr)
       (null? expr)
@@ -39781,6 +41052,8 @@
      (cond
        ((immediate? expr)
         (lir-compile-immediate expr))
+       ((number? expr)
+        (lir-compile-expr (list 'string->number-core (number->string expr) 10 #f) si env tail?))
        ((symbol? expr)
         (lir-compile-variable expr env))
        ((pair? expr)
@@ -66262,6 +67535,12 @@
                (loop (cdr forms) target gc-mode verify trace #t))
               ((and (pair? first) (eq? (car first) '!debug))
                (loop (cdr forms) target gc-mode verify trace #t))
+              ;; Self-SAST security audit gate directives (Issue #993)
+              ((or (eq? first '--self-sast)
+                   (eq? first '!self-sast)
+                   (and (pair? first) (or (eq? (car first) '!self-sast) (eq? (car first) '--self-sast))))
+               (enable-self-sast!)
+               (loop (cdr forms) target gc-mode verify trace debug))
               ;; DWARF debug symbol directives (Issue #619)
               ((or (eq? first '-g)
                    (eq? first '--debug-symbols)
@@ -66480,6 +67759,9 @@
   (display "  -v, --verbose         Enable verbose diagnostic messages to stderr\n")
   (display "  -q, --quiet           Suppress warning and non-essential messages\n")
   (display "  --time-passes         Print execution time and memory report for passes to stderr\n")
+  (display "  --self-sast           Enable fused single-walk Self-SAST CWE & self-host gate\n")
+  (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sarif)\n")
+  (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
   (display "  --verify-each-pass-vm[=N] Verify per-pass LIR semantics preservation via VM (default N=8)\n")
   (display "  --dump-ir[=<pass>]    Dump intermediate representations to stderr\n")
   (display "  --allow-extern        Allow external unresolved symbols in module linking\n")
@@ -66701,6 +67983,23 @@
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
             ((or (string=? arg "--color=never") (string=? arg "--no-color"))
              (set-diagnostic-color-mode! 'never)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--self-sast")
+             (enable-self-sast!)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string-starts-with? arg "--diag-format=")
+             (set-diagnostic-format-mode! (substring arg 14 (string-length arg)))
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--sarif-out")
+             (if (pair? (cdr rest))
+                 (begin
+                   (set-diagnostic-sarif-out! (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --sarif-out requires an argument\n")
+                   (exit 1))))
+            ((string-starts-with? arg "--sarif-out=")
+             (set-diagnostic-sarif-out! (substring arg 12 (string-length arg)))
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
             ((string=? arg "-")
              (loop (cdr rest) "-" (cons "-" in-files) out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
@@ -66974,6 +68273,12 @@
         (enable-call-stack-trace!))
     (if (not (null? forms))
         (let ((forms-are-lir? (and (pair? forms) (pair? (car forms)) (eq? (caar forms) '%lir-program))))
+          (if (self-sast-enabled?)
+              (begin
+                (sast-reset-violations!)
+                (set-car! *sast-managed-mode* (not (eq? gc-mode 'none)))
+                (if (not forms-are-lir?)
+                    (sast-audit-scheme-forms forms src-name))))
           (cond
             ;; 1. LIR Intermediate Output Mode (--target-lir or (!target lir))
             ((eq? target 'lir)
@@ -67042,7 +68347,9 @@
                   (if (pipeline-time-passes?)
                       (print-pass-timing-report)))))))))
     ;; Flush and finalize output file permissions upon 100% success (Issue #785)
-    (if (car *compiler-in-error*)
+    (finalize-diagnostics!)
+    (if (or (car *compiler-in-error*)
+            (and (self-sast-enabled?) (> (sast-violation-count) 0)))
         (compiler-abort-and-cleanup! 1)
         (begin
           (if (and cli-out-file (not (string=? cli-out-file "-")) (eq? target 'elf))

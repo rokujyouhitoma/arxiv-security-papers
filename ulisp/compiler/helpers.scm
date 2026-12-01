@@ -840,8 +840,12 @@
   (write val (get-compiler-error-port)))
 
 (define *cli-active-output-file* (cons #f '()))
+(define *diagnostic-finalize-hook* (cons #f '()))
 
 (define (compiler-abort-and-cleanup! code)
+  (let ((fhook (car *diagnostic-finalize-hook*)))
+    (if fhook
+        (fhook)))
   (let ((out (car *cli-active-output-file*)))
     (if (and (string? out) (not (string=? out "-")))
         (begin

@@ -1245,34 +1245,38 @@
         (femto-register-attr-dependencies! name reads))
     (nanopass-register-rule!
       (nanopass-make-rule-descriptor name rule-kind nt-name head-tags reads writes eliminates expanded-rules #f))
-    (cons 'begin
-          (append
-            (list (list 'define desc-var
-                        (list (string->symbol "nanopass-make-rule-descriptor")
-                              (list 'quote name)
-                              (list 'quote rule-kind)
-                              (list 'quote nt-name)
-                              (list 'quote head-tags)
-                              (list 'quote reads)
-                              (list 'quote writes)
-                              (list 'quote eliminates)
-                              (list 'quote expanded-rules)
-                              #f))
-                  (list 'define (cons name (if (null? in-attrs) '(ir) (cons 'ir in-attrs)))
-                        proc-body)
-                  (list (string->symbol "nanopass-rule-set-proc!") desc-var name)
-                  (list (string->symbol "nanopass-register-rule!") desc-var))
-            (append
-              (if (and (eq? rule-kind 'femto) (pair? reads))
-                  (list (list (string->symbol "femto-register-attr-dependencies!")
-                              (list 'quote name)
-                              (list 'quote reads)))
-                  '())
-              (append
-                (if opt-mandatory
-                    (list (list (string->symbol "register-mandatory-picopass!") (list 'quote name)))
-                    '())
-                (list (list 'quote name))))))))
+    (let ((reg-var (unique-symbol (string-append "__reg_" (symbol->raw-name name)))))
+      (list 'begin
+            (list 'define desc-var
+                  (list (string->symbol "nanopass-make-rule-descriptor")
+                        (list 'quote name)
+                        (list 'quote rule-kind)
+                        (list 'quote nt-name)
+                        (list 'quote head-tags)
+                        (list 'quote reads)
+                        (list 'quote writes)
+                        (list 'quote eliminates)
+                        (list 'quote expanded-rules)
+                        #f))
+            (list 'define (cons name (if (null? in-attrs) '(ir) (cons 'ir in-attrs)))
+                  proc-body)
+            (list 'define reg-var
+                  (cons 'begin
+                        (append
+                          (list (list (string->symbol "nanopass-rule-set-proc!") desc-var name)
+                                (list (string->symbol "nanopass-register-rule!") desc-var))
+                          (append
+                            (if (and (eq? rule-kind 'femto) (pair? reads))
+                                (list (list (string->symbol "femto-register-attr-dependencies!")
+                                            (list 'quote name)
+                                            (list 'quote reads)))
+                                '())
+                            (append
+                              (if opt-mandatory
+                                  (list (list (string->symbol "register-mandatory-picopass!") (list 'quote name)))
+                                  '())
+                              (list #t))))))
+            (list 'quote name)))))
 
 (define (nanopass-expand-define-picopass form)
   (nanopass-expand-rule-dsl form 'pico))
@@ -1282,6 +1286,20 @@
 
 (define (nanopass-expand-define-attopass form)
   (nanopass-expand-rule-dsl form 'atto))
+
+(define (nanopass-expand-define-attopass-suite form)
+  (if (or (not (pair? form))
+          (not (pair? (cdr form)))
+          (not (pair? (cddr form)))
+          (not (symbol? (cadr form)))
+          (not (list? (caddr form))))
+      (error "define-attopass-suite: expected (define-attopass-suite name (rule ...))" form)
+      (let ((suite-name (cadr form))
+            (rule-names (caddr form)))
+        (list 'define suite-name
+              (list (string->symbol "make-fused-attopass-suite")
+                    (list 'quote suite-name)
+                    (list 'quote rule-names))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; define-pipeline DSL Expander (DSN-33-01 T6.1 / Issue #768)
@@ -1352,6 +1370,9 @@
 
 (define-macro (define-attopass . args)
   (nanopass-expand-define-attopass (cons 'define-attopass args)))
+
+(define-macro (define-attopass-suite . args)
+  (nanopass-expand-define-attopass-suite (cons 'define-attopass-suite args)))
 
 (define-macro (define-pipeline . args)
   (nanopass-expand-define-pipeline (cons 'define-pipeline args)))

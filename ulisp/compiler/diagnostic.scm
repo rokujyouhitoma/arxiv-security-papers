@@ -19,10 +19,93 @@
 (define *diagnostic-max-source-lines* 4096)
 (define *diagnostic-max-line-len* 256)
 
+;; Issue #993: Dual Output Format & SARIF 2.1.0 State
+(define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sarif
+(define *diagnostic-sarif-out-path* (cons #f '()))
+(define *diagnostic-collected-list* (cons '() '()))
+(define *diagnostic-sarif-emitted* (cons #f '()))
+(define *sast-rule-catalog* (cons '() '())) ; ((code cwe-id short-name help-uri) ...)
+
 (define (reset-diagnostic-state!)
   (set-car! *diagnostic-error-count* 0)
   (set-car! *diagnostic-warning-count* 0)
-  (set-car! *diagnostic-source-cache* '()))
+  (set-car! *diagnostic-source-cache* '())
+  (set-car! *diagnostic-collected-list* '())
+  (set-car! *diagnostic-sarif-emitted* #f))
+
+(define (diagnostic-collected-list)
+  (car *diagnostic-collected-list*))
+
+(define (set-diagnostic-format-mode! mode)
+  (let ((m (cond
+             ((symbol? mode) mode)
+             ((string? mode) (string->symbol mode))
+             (else 'human))))
+    (if (memq m '(human sexpr sarif))
+        (set-car! *diagnostic-format-mode* m)
+        (set-car! *diagnostic-format-mode* 'human))))
+
+(define (diagnostic-format-mode)
+  (car *diagnostic-format-mode*))
+
+(define (diagnostic-safe-output-path? path)
+  (if (not (string? path))
+      #f
+      (let ((len (string-length path)))
+        (if (= len 0)
+            #f
+            (let loop ((i 0) (seg-start 0) (ok? #t))
+              (cond
+                ((not ok?) #f)
+                ((>= i len)
+                 (let ((seg (substring path seg-start len)))
+                   (not (string=? seg ".."))))
+                (else
+                 (let* ((ch (string-ref path i))
+                        (code (char->integer ch)))
+                   (cond
+                     ((= code 0) #f)
+                     ((or (char=? ch #\/) (char=? ch #\\))
+                      (let ((seg (substring path seg-start i)))
+                        (if (string=? seg "..")
+                            #f
+                            (loop (+ i 1) (+ i 1) #t))))
+                     (else
+                      (loop (+ i 1) seg-start #t)))))))))))
+
+(define (set-diagnostic-sarif-out! path)
+  (if (not path)
+      (set-car! *diagnostic-sarif-out-path* #f)
+      (if (not (diagnostic-safe-output-path? path))
+          (error "diagnostic: unsafe SARIF output path (THREAT-993-1)" path)
+          (begin
+            (set-car! *diagnostic-sarif-out-path* path)
+            (set-car! *diagnostic-sarif-emitted* #f)))))
+
+(define (diagnostic-sarif-out)
+  (car *diagnostic-sarif-out-path*))
+
+(define (register-sast-rule! code cwe-id short-name help-uri)
+  (let* ((sym (if (symbol? code) code (string->symbol code)))
+         (cur (car *sast-rule-catalog*))
+         (filtered (let loop ((xs cur) (acc '()))
+                     (if (null? xs)
+                         (reverse acc)
+                         (if (eq? (caar xs) sym)
+                             (loop (cdr xs) acc)
+                             (loop (cdr xs) (cons (car xs) acc))))))
+         (entry (list sym cwe-id short-name help-uri)))
+    (set-car! *sast-rule-catalog* (cons entry filtered))
+    entry))
+
+(define (lookup-sast-rule code)
+  (let ((sym (cond
+               ((symbol? code) code)
+               ((string? code) (string->symbol code))
+               (else #f))))
+    (if sym
+        (assq sym (car *sast-rule-catalog*))
+        #f)))
 
 (define (diagnostic-error-count)
   (car *diagnostic-error-count*))
@@ -487,13 +570,222 @@
   (render-diagnostic diag (diagnostic-default-error-port)))
 
 (define (report-diagnostic diag)
-  (let ((lvl (diagnostic-level diag)))
+  (let ((lvl (diagnostic-level diag))
+        (fmt (car *diagnostic-format-mode*)))
+    (set-car! *diagnostic-collected-list*
+              (append (car *diagnostic-collected-list*) (list diag)))
     (cond
       ((eq? lvl 'error)
        (set-car! *diagnostic-error-count* (+ (car *diagnostic-error-count*) 1)))
       ((eq? lvl 'warning)
        (set-car! *diagnostic-warning-count* (+ (car *diagnostic-warning-count*) 1))))
-    (render-diagnostic diag (diagnostic-default-error-port))))
+    (cond
+      ((eq? fmt 'sexpr)
+       (let ((p (diagnostic-default-error-port)))
+         (display (format-diagnostic-sexpr diag) p)
+         (newline p)))
+      ((eq? fmt 'sarif)
+       ;; Deferred single-document JSON emission via finalize-diagnostics!
+       #t)
+      (else
+       (render-diagnostic diag (diagnostic-default-error-port))))))
+
+;;; -----------------------------------------------------------------------
+;;; 5b. S-Expression & OASIS SARIF 2.1.0 Formatters (Issue #993)
+;;; -----------------------------------------------------------------------
+
+(define (%diag-code-str code)
+  (cond
+    ((symbol? code) (symbol->string code))
+    ((string? code) code)
+    (else "ULISP-DIAG")))
+
+(define (%diag-rule-cwe code)
+  (let ((entry (lookup-sast-rule code)))
+    (if (and entry (pair? (cdr entry)) (cadr entry))
+        (cadr entry)
+        "")))
+
+(define (format-diagnostic-sexpr diag)
+  (let* ((code (diagnostic-code diag))
+         (cwe (%diag-rule-cwe code))
+         (lvl (diagnostic-level diag))
+         (sp (diagnostic-span diag))
+         (file (if (and sp (string? (span-file sp))) (span-file sp) "<unknown>"))
+         (line (if (and sp (integer? (span-start-line sp))) (span-start-line sp) 0))
+         (col (if (and sp (integer? (span-start-col sp))) (span-start-col sp) 0))
+         (notes (map (lambda (n)
+                       (cond
+                         ((string? n) n)
+                         ((and (pair? n) (string? (cdr n))) (cdr n))
+                         (else "")))
+                     (diagnostic-notes diag)))
+         (helps (diagnostic-help diag))
+         (sexpr (list 'diagnostic
+                      (list 'code (if (symbol? code) code (string->symbol (%diag-code-str code))))
+                      (list 'cwe cwe)
+                      (list 'level lvl)
+                      (list 'location
+                            (list 'file file)
+                            (list 'line line)
+                            (list 'col col))
+                      (list 'message (diagnostic-message diag))
+                      (list 'notes notes)
+                      (list 'help helps)))
+         (p (open-output-string)))
+    (write sexpr p)
+    (get-output-string p)))
+
+(define *sarif-hex-digits* "0123456789abcdef")
+
+(define (sarif-json-escape-string str)
+  (let ((p (open-output-string))
+        (len (string-length str)))
+    (display "\"" p)
+    (let loop ((i 0))
+      (if (< i len)
+          (let* ((ch (string-ref str i))
+                 (c (char->integer ch)))
+            (cond
+              ((char=? ch #\") (display "\\\"" p))
+              ((char=? ch #\\) (display "\\\\" p))
+              ((= c 10) (display "\\n" p))
+              ((= c 13) (display "\\r" p))
+              ((= c 9) (display "\\t" p))
+              ((or (< c 32) (= c 127))
+               (display "\\u00" p)
+               (display (string-ref *sarif-hex-digits* (quotient c 16)) p)
+               (display (string-ref *sarif-hex-digits* (modulo c 16)) p))
+              (else
+               (display ch p)))
+            (loop (+ i 1)))))
+    (display "\"" p)
+    (get-output-string p)))
+
+(define (%sarif-level-str lvl)
+  (cond
+    ((eq? lvl 'error) "error")
+    ((eq? lvl 'warning) "warning")
+    (else "note")))
+
+(define (%sarif-collect-used-rules diags)
+  (let ((catalog (car *sast-rule-catalog*)))
+    (let loop ((ds diags) (seen '()) (acc (reverse catalog)))
+      (if (null? ds)
+          (reverse acc)
+          (let* ((code (diagnostic-code (car ds)))
+                 (csym (cond
+                         ((symbol? code) code)
+                         ((string? code) (string->symbol code))
+                         (else 'ULISP-DIAG))))
+            (if (or (memq csym seen) (assq csym catalog))
+                (loop (cdr ds) (cons csym seen) acc)
+                (loop (cdr ds)
+                      (cons csym seen)
+                      (cons (list csym "" (symbol->string csym) "") acc))))))))
+
+(define (%sarif-emit-rule-json entry p)
+  (let ((id-str (symbol->string (car entry)))
+        (cwe (if (and (pair? (cdr entry)) (cadr entry)) (cadr entry) ""))
+        (short-name (if (and (pair? (cddr entry)) (caddr entry)) (caddr entry) "")))
+    (display "{\"id\":" p)
+    (display (sarif-json-escape-string id-str) p)
+    (display ",\"name\":" p)
+    (display (sarif-json-escape-string (if (> (string-length short-name) 0) short-name id-str)) p)
+    (display ",\"shortDescription\":{\"text\":" p)
+    (display (sarif-json-escape-string (if (> (string-length short-name) 0) short-name id-str)) p)
+    (display "}" p)
+    (if (and (string? cwe) (> (string-length cwe) 0))
+        (begin
+          (display ",\"properties\":{\"tags\":[" p)
+          (display (sarif-json-escape-string cwe) p)
+          (display "]}" p)))
+    (display "}" p)))
+
+(define (%sarif-emit-result-json diag p)
+  (let* ((code (diagnostic-code diag))
+         (id-str (%diag-code-str code))
+         (cwe (%diag-rule-cwe code))
+         (lvl (%sarif-level-str (diagnostic-level diag)))
+         (sp (diagnostic-span diag))
+         (file (if (and sp (string? (span-file sp)) (> (string-length (span-file sp)) 0))
+                   (span-file sp)
+                   "<unknown>"))
+         (raw-line (if (and sp (integer? (span-start-line sp))) (span-start-line sp) 1))
+         (raw-col (if (and sp (integer? (span-start-col sp))) (span-start-col sp) 1))
+         (line (if (< raw-line 1) 1 raw-line))
+         (col (if (< raw-col 1) 1 raw-col)))
+    (display "{\"ruleId\":" p)
+    (display (sarif-json-escape-string id-str) p)
+    (display ",\"level\":" p)
+    (display (sarif-json-escape-string lvl) p)
+    (display ",\"message\":{\"text\":" p)
+    (display (sarif-json-escape-string (diagnostic-message diag)) p)
+    (display "},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":" p)
+    (display (sarif-json-escape-string file) p)
+    (display "},\"region\":{\"startLine\":" p)
+    (display (number->string line) p)
+    (display ",\"startColumn\":" p)
+    (display (number->string col) p)
+    (display "}}}]" p)
+    (if (and (string? cwe) (> (string-length cwe) 0))
+        (begin
+          (display ",\"properties\":{\"cwe\":" p)
+          (display (sarif-json-escape-string cwe) p)
+          (display "}" p)))
+    (display "}" p)))
+
+(define (format-diagnostics-sarif-json)
+  (let* ((diags (car *diagnostic-collected-list*))
+         (rules (%sarif-collect-used-rules diags))
+         (p (open-output-string)))
+    (display "{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"ulisp-self-sast\",\"version\":\"1.0.0\",\"rules\":[" p)
+    (let rloop ((rs rules) (first? #t))
+      (if (not (null? rs))
+          (begin
+            (if (not first?) (display "," p))
+            (%sarif-emit-rule-json (car rs) p)
+            (rloop (cdr rs) #f))))
+    (display "]}},\"results\":[" p)
+    (let dloop ((ds diags) (first? #t))
+      (if (not (null? ds))
+          (begin
+            (if (not first?) (display "," p))
+            (%sarif-emit-result-json (car ds) p)
+            (dloop (cdr ds) #f))))
+    (display "]}]}" p)
+    (get-output-string p)))
+
+(define (write-sarif-file! path)
+  (if (not (diagnostic-safe-output-path? path))
+      (error "write-sarif-file!: unsafe output path (THREAT-993-1)" path)
+      (let ((json-str (format-diagnostics-sarif-json))
+            (p (open-output-file path)))
+        (display json-str p)
+        (newline p)
+        (close-output-port p)
+        #t)))
+
+(define (finalize-diagnostics!)
+  (if (not (car *diagnostic-sarif-emitted*))
+      (let ((sarif-path (car *diagnostic-sarif-out-path*))
+            (fmt (car *diagnostic-format-mode*)))
+        (cond
+          ((and (string? sarif-path) (> (string-length sarif-path) 0))
+           (write-sarif-file! sarif-path)
+           (set-car! *diagnostic-sarif-emitted* #t)
+           (if (eq? fmt 'sarif)
+               (let ((ep (diagnostic-default-error-port)))
+                 (display (format-diagnostics-sarif-json) ep)
+                 (newline ep))))
+          ((eq? fmt 'sarif)
+           (let ((ep (diagnostic-default-error-port)))
+             (display (format-diagnostics-sarif-json) ep)
+             (newline ep))
+           (set-car! *diagnostic-sarif-emitted* #t))
+          (else #f)))))
+
+(set-car! *diagnostic-finalize-hook* finalize-diagnostics!)
 
 ;;; -----------------------------------------------------------------------
 ;;; 6. High-Level Emission Helpers

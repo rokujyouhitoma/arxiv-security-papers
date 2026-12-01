@@ -674,16 +674,16 @@
     ((stage-continuation? val)
      'illegal-continuation-lift)
 
-    ;; 3. Opaque Host Procedure / Native Closure -> CSP-003
-    ((procedure? val)
-     'illegal-procedure-lift)
-
-    ;; 4. Pair / List recursive check
+    ;; 3. Pair / List recursive check (must precede procedure? on shared tag 0x1)
     ((pair? val)
      (let ((car-viol (csp-classify-lift-violation (car val))))
        (if car-viol
            car-viol
            (csp-classify-lift-violation (cdr val)))))
+
+    ;; 4. Opaque Host Procedure / Native Closure -> CSP-003
+    ((procedure? val)
+     'illegal-procedure-lift)
 
     ;; 5. Valid lift targets
     (else #f)))
@@ -807,16 +807,8 @@
           (else-thunk))))
 
 (define (now-dict-emit-call dict callee-proc arg-vals)
-  ;; Immediate closure invocation
+  ;; Immediate closure invocation (check tagged pair before procedure? under tag 0x1)
   (cond
-    ((procedure? callee-proc)
-     (let ((n (length arg-vals)))
-       (cond
-         ((= n 0) (callee-proc))
-         ((= n 1) (callee-proc (car arg-vals)))
-         ((= n 2) (callee-proc (car arg-vals) (cadr arg-vals)))
-         ((= n 3) (callee-proc (car arg-vals) (cadr arg-vals) (caddr arg-vals)))
-         (else *ctfe-failure*))))
     ((and (pair? callee-proc) (eq? (car callee-proc) '%ctfe-closure))
      (let* ((params (cadr callee-proc))
             (body (caddr callee-proc))
@@ -838,6 +830,14 @@
                   (call-env (ctfe-env-extend* rec-env params arg-vals)))
              (ctfe-eval body call-env *ctfe-default-step-limit* *ctfe-default-depth-limit*))
            *ctfe-failure*)))
+    ((procedure? callee-proc)
+     (let ((n (length arg-vals)))
+       (cond
+         ((= n 0) (callee-proc))
+         ((= n 1) (callee-proc (car arg-vals)))
+         ((= n 2) (callee-proc (car arg-vals) (cadr arg-vals)))
+         ((= n 3) (callee-proc (car arg-vals) (cadr arg-vals) (caddr arg-vals)))
+         (else *ctfe-failure*))))
     (else *ctfe-failure*)))
 
 (define (now-dict-lift-val dict val loc)

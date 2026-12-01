@@ -2178,9 +2178,49 @@
   nanopass-expand-define-picopass
   nanopass-expand-define-femtopass
   nanopass-expand-define-attopass
+  nanopass-expand-define-attopass-suite
   nanopass-parse-pipeline-clauses
   nanopass-expand-define-pipeline
+  *diagnostic-finalize-hook*
   *diagnostic-color-mode*
+  *diagnostic-format-mode*
+  *diagnostic-sarif-out-path*
+  *diagnostic-collected-list*
+  *diagnostic-sarif-emitted*
+  *sast-rule-catalog*
+  *attopass-visit-counter*
+  attopass-reset-visit-counter!
+  attopass-visit-counter
+  make-fused-attopass-suite
+  fused-attopass-suite?
+  fused-attopass-suite-name
+  fused-attopass-suite-rules
+  fused-attopass-suite-check-node
+  run-fused-attopass-suite
+  *self-sast-enabled*
+  *sast-violation-count*
+  *sast-current-file*
+  *sast-current-fn*
+  *sast-current-frame-size*
+  *sast-managed-mode*
+  *sast-max-frame-bytes*
+  enable-self-sast!
+  disable-self-sast!
+  self-sast-enabled?
+  sast-reset-violations!
+  sast-violation-count
+  sast-report-violation!
+  atto-sast-cwe119-bounds
+  atto-sast-cwe843-type-abi
+  atto-sast-cwe400-resource
+  sast-lir-suite
+  sast-audit-lir-program
+  atto-selfhost-subset
+  atto-stage-poly-csp
+  sast-scheme-suite
+  sast-audit-scheme-expr
+  sast-audit-scheme-forms
+  sast-audit-scheme-file
   *diagnostic-error-count*
   *diagnostic-warning-count*
   *diagnostic-isatty-override*
@@ -2228,6 +2268,19 @@
   %diagnostic-make-string-fill
   diagnostic-pad-spaces
   format-diagnostic
+  format-diagnostic-sexpr
+  sarif-json-escape-string
+  format-diagnostics-sarif-json
+  write-sarif-file!
+  finalize-diagnostics!
+  diagnostic-collected-list
+  set-diagnostic-format-mode!
+  diagnostic-format-mode
+  diagnostic-safe-output-path?
+  set-diagnostic-sarif-out!
+  diagnostic-sarif-out
+  register-sast-rule!
+  lookup-sast-rule
   diagnostic-default-error-port
   render-diagnostic
   render-diagnostic-default

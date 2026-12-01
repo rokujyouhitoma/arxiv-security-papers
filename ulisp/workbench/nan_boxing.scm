@@ -81,7 +81,7 @@
       (if (or (< n INT32_MIN) (> n INT32_MAX))
           (nan-box-error! "nan-box-int32: 32-bit integer overflow" n)
           (let ((u32 (if (< n 0) (+ n 4294967296) n)))
-            (+ NAN_BOX_BASE (* NAN_TAG_INT32 NAN_TAG_UNIT) u32)))))
+            (+ (+ NAN_BOX_BASE (* NAN_TAG_INT32 NAN_TAG_UNIT)) u32)))))
 
 ;;; Checks if v is a NaN-boxed 32-bit integer
 (define (nan-is-int32? v)
