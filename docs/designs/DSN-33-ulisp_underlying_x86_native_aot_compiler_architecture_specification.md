@@ -15,8 +15,9 @@
   - **【30番台: ランタイム・OS境界 ＆ 実システムセルフホスト】**
     - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md) *(旧 DSN-33-07 / 旧 DSN-36)*
     - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md) *(旧 DSN-33-09)*
-  - **【40番台: 継続的性能評価・ベンチマーク】**
+  - **【40番台: 継続的性能評価・ベンチマーク ＆ 形式意味論・翻訳検証】**
     - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md) *(旧 DSN-33-06 / 旧 DSN-35)*
+    - [[DSN-33-42] ULisp LIR 実行可能形式意味論 ＆ 翻訳検証・性質検証アーキテクチャ設計書](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)
 - **文書ステータス**: `APPROVED / FULLY-CONSOLIDATED`
 - **対象サブシステム**:
   - `ulisp/` (ULISP コアプロジェクト / S式メタコンパイラ統合フレームワーク)
