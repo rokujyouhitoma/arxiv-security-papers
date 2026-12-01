@@ -402,10 +402,18 @@ int main(void) {
        (var-fty (make-c-fn-type 'i32 '(i32) #t)))
   (assert-true "6.5a %al-omitted external calls satisfy validate-core-lir" (validate-core-lir lir))
   (assert-true "6.5b %al-omitted external calls satisfy L_lir_core?" (L_lir_core? lir))
-  (assert-equal "6.5c prototyped non-variadic int external %c-call omits %al" 3 (length c-add))
-  (assert-equal "6.5d prototyped non-variadic double external %c-call omits %al" 3 (length c-dadd))
-  (assert-equal "6.5e variadic external %c-call retains %al setup" 4 (length c-fmt))
-  (assert-equal "6.5f variadic %c-call passes xmm count 1 in %al" 1 (cadddr c-fmt))
+  (assert-equal "6.5c prototyped non-variadic int external %c-call omits %al (#f) with abi_info 2"
+                '(#f 2)
+                (cdddr c-add))
+  (assert-equal "6.5d prototyped non-variadic double external %c-call omits %al (#f) with abi_info 0"
+                '(#f 0)
+                (cdddr c-dadd))
+  (assert-equal "6.5e variadic external %c-call retains %al setup with 5-operand abi_info"
+                5
+                (length c-fmt))
+  (assert-equal "6.5f variadic %c-call passes xmm count 1 in %al and gpr count 2 in abi_info"
+                '(1 2)
+                (cdddr c-fmt))
   (assert-false "6.5g %c99-call-needs-al? returns #f for void(void) with 0 args"
                 (%c99-call-needs-al? void-fty '()))
   (assert-true "6.5h %c99-call-needs-al? preserves #t for unprototyped K&R call with args"

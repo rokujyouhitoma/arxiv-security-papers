@@ -654,7 +654,7 @@
             (begin
               (%c99-lower-emit! ctx '(%mov %rdi 0))
               (%c99-lower-emit! ctx '(%mov %rsi 0))
-              (%c99-lower-emit! ctx '(%direct-call main 8)))
+              (%c99-lower-emit! ctx '(%direct-call main 8 #f 2)))
             (%c99-lower-emit! ctx '(%mov %rax 0)))
         (%c99-lower-emit! ctx '(%return %rax))
         (let* ((main-frame (c-type-align-up (max 16 (- 0 (lower-ctx-min-si ctx))) 16))

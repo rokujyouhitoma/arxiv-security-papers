@@ -1072,7 +1072,7 @@
     (%c99-san-emit-cold! ctx (list '%str-ref '%rdi msg-lbl))
     (%c99-san-emit-cold! ctx '(%sub %rdi 3))
     (%c99-san-emit-cold! ctx (list '%mov '%rsi msg-len))
-    (%c99-san-emit-cold! ctx '(%direct-call __ulisp_san_trap 0))
+    (%c99-san-emit-cold! ctx '(%direct-call __ulisp_san_trap 0 #f 2))
     (%c99-san-emit-cold! ctx '(%return))
     trap-lbl))
 

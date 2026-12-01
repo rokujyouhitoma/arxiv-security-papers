@@ -574,4 +574,177 @@
                      has-neg16?)))
     (lambda () (lir-set-c99-mode! prev-c99))))
 
+;; 27. Issue #988: Explicit 5th-operand ABI argument masks on C99 calls
+(let ((prev-c99 (car *lir-c99-mode*))
+      (prev-ls (lir-linear-scan-enabled?)))
+  (dynamic-wind
+    (lambda ()
+      (lir-set-c99-mode! #t)
+      (set-lir-linear-scan-enabled! #t))
+    (lambda ()
+      ;; 27a. 1-arg call frees %rsi/%rdx/%rcx/%r8/%r9 and marks only %rdi (bit 32)
+      (assert-equal "Issue #988: 1-arg C99 call mask equals 32 (%rdi only)"
+                    32
+                    (lir-regalloc-call-arg-use-mask '(%c-call "one_arg" 16 #f 1) #f))
+      (assert-equal "Issue #988: 5-arg C99 call mask equals 61 (%rdi..%r8)"
+                    61
+                    (lir-regalloc-call-arg-use-mask '(%c-call "lua_load" 40 #f 5) #f))
+      ;; Dead %rsi write before 1-arg call is eliminated while %rdi is kept
+      (let* ((dce-res (lir-coalesce-and-eliminate-dead-regs
+                       '((%mov %rsi 99)
+                         (%mov %rdi 42)
+                         (%c-call "one_arg" 16 #f 1)
+                         (%return %rax))))
+             (has-rsi? (let chk ((xs dce-res))
+                         (and (pair? xs)
+                              (or (equal? (car xs) '(%mov %rsi 99))
+                                  (chk (cdr xs))))))
+             (has-rdi? (let chk ((xs dce-res))
+                         (and (pair? xs)
+                              (or (equal? (car xs) '(%mov %rdi 42))
+                                  (chk (cdr xs)))))))
+        (assert-false "Issue #988: DCE eliminates unused %rsi before 1-arg C99 call" has-rsi?)
+        (assert-true "Issue #988: DCE preserves live %rdi before 1-arg C99 call" has-rdi?))
+      ;; 27b. luaL_loadbufferx pattern: forwarded entry %rdi not clobbered across %r8 compute + 5-arg call
+      (let* ((prog-lbx
+              '(%lir-program
+                (strings ())
+                (stackmaps ())
+                (%lir-functions
+                 (%lir-function lbx_like
+                                (params (L buff size name mode))
+                                (frame-size 40)
+                                (body
+                                 (%store %rsp -32 %rdi)
+                                 (%store %rsp -24 %r8)
+                                 (%code-ref %rsi .L_getS)
+                                 (%load %r8 %rsp -24)
+                                 (%mov %rdx %r8)
+                                 (%mov %rcx %rbp)
+                                 (%load %rdi %rsp -32)
+                                 (%c-call "lua_load" 40 #f 5)
+                                 (%return %rax))))
+                (%lir-main (frame-size 16) (body (%mov %rax 0) (%return %rax)))))
+             (opt-lbx (lir-peephole-optimize prog-lbx))
+             (obody (cdr (assq 'body (cdr (car (cdr (assq '%lir-functions (cdr opt-lbx))))))))
+             ;; No instruction before %c-call may clobber %rdi except reload of %rdi from -32
+             (bad-rdi-overwrite?
+              (let chk ((xs obody))
+                (cond
+                  ((null? xs) #f)
+                  ((and (pair? (car xs)) (eq? (caar xs) '%c-call)) #f)
+                  ((and (pair? (car xs))
+                        (eq? (caar xs) '%mov)
+                        (eq? (cadar xs) '%rdi)
+                        (not (eq? (caddar xs) '%rdi)))
+                   #t)
+                  (else (chk (cdr xs)))))))
+        (assert-false "Issue #988: forwarded entry %rdi not clobbered before 5-arg %c-call"
+                      bad-rdi-overwrite?))
+      ;; 27c. Conditional sanitizer check + .L_san_ok label preserves %rdi/%rsi/%rdx for 3-arg call
+      (let* ((prog-san
+              '(%lir-program
+                (strings ())
+                (stackmaps ())
+                (%lir-functions
+                 (%lir-function san_call_like
+                                (params (a b c))
+                                (frame-size 32)
+                                (body
+                                 (%store %rsp -16 %rdi)
+                                 (%cmp %rsi 0)
+                                 (%jump-cond jae .L_san_trap)
+                                 (%label .L_san_ok)
+                                 (%load %rdi %rsp -16)
+                                 (%c-call "checked" 32 #f 3)
+                                 (%return %rax)
+                                 (%label .L_san_trap)
+                                 (%direct-call __ulisp_san_trap 0 #f 2)
+                                 (%return %rax))))
+                (%lir-main (frame-size 16) (body (%mov %rax 0) (%return %rax)))))
+             (opt-san (lir-peephole-optimize prog-san))
+             (obody (cdr (assq 'body (cdr (car (cdr (assq '%lir-functions (cdr opt-san))))))))
+             (calls-checked?
+              (let chk ((xs obody))
+                (and (pair? xs)
+                     (or (and (pair? (car xs)) (eq? (caar xs) '%c-call) (equal? (cadar xs) "checked"))
+                         (chk (cdr xs)))))))
+        (assert-true "Issue #988: conditional sanitizer check + 3-arg %c-call survives peephole/regalloc"
+                     calls-checked?))
+      ;; 27d. Internal varargs (%direct-call ... #f 18) preserves (%mov %rax 2) in DCE
+      (let* ((va-res (lir-coalesce-and-eliminate-dead-regs
+                      '((%mov %rdi 1)
+                        (%mov %rsi 2)
+                        (%mov %rax 2)
+                        (%direct-call my_varfn 16 #f 18)
+                        (%return %rax))))
+             (kept-al? (let chk ((xs va-res))
+                         (and (pair? xs)
+                              (or (equal? (car xs) '(%mov %rax 2))
+                                  (chk (cdr xs)))))))
+        (assert-true "Issue #988: DCE preserves (%mov %rax 2) AL setup for internal varargs %direct-call"
+                     kept-al?)))
+    (lambda ()
+      (lir-set-c99-mode! prev-c99)
+      (set-lir-linear-scan-enabled! prev-ls))))
+
+;; 28. Issue #989: Scheme LIR write-barrier clobber metadata & call/cc loop safety
+(let ((prev-c99 (car *lir-c99-mode*))
+      (prev-ls (lir-linear-scan-enabled?)))
+  (dynamic-wind
+    (lambda ()
+      (lir-set-c99-mode! #f)
+      (set-lir-linear-scan-enabled! #t))
+    (lambda ()
+      ;; 28a. nanopass_meta lir-inst-defines-reg? & lir-inst-memory-barrier? contracts
+      (assert-true "Issue #989: (%store %rdx -1 %rax) clobbers %rdx via write barrier"
+                   (lir-inst-defines-reg? '(%store %rdx -1 %rax) '%rdx))
+      (assert-true "Issue #989: (%store %rdx %rcx %rsi) clobbers %rax and %rdx"
+                   (and (lir-inst-defines-reg? '(%store %rdx %rcx %rsi) '%rax)
+                        (lir-inst-defines-reg? '(%store %rdx %rcx %rsi) '%rdx)))
+      (assert-false "Issue #989: stack spill (%store %rsp -24 %rax) does not clobber %rdx"
+                    (lir-inst-defines-reg? '(%store %rsp -24 %rax) '%rdx))
+      (assert-false "Issue #989: immediate store (%store %rdx -1 0) does not invoke WB or clobber %rdx"
+                    (lir-inst-defines-reg? '(%store %rdx -1 0) '%rdx))
+      (assert-true "Issue #989: (%atomic-cas! %rcx %rdi %rsi) clobbers %rdx and %r10"
+                   (and (lir-inst-defines-reg? '(%atomic-cas! %rcx %rdi %rsi) '%rdx)
+                        (lir-inst-defines-reg? '(%atomic-cas! %rcx %rdi %rsi) '%r10)))
+      (assert-true "Issue #989: (%atomic-cas! ...) is a memory barrier"
+                   (lir-inst-memory-barrier? '(%atomic-cas! %rcx %rdi %rsi)))
+      (assert-true "Issue #989: (%managed-write-barrier ...) clobbers %r10/%r11 and is a memory barrier"
+                   (and (lir-inst-defines-reg? '(%managed-write-barrier %rdi -1 %rax) '%r10)
+                        (lir-inst-defines-reg? '(%managed-write-barrier %rdi -1 %rax) '%r11)
+                        (lir-inst-memory-barrier? '(%managed-write-barrier %rdi -1 %rax))))
+      ;; 28b. test_call_cc Test 5 reproduction: do NOT forward untagged %rdx across (%store %rdx -1 %rax)
+      (let* ((wb-fwd-res (lir-forward-stack-slots
+                          '((%load %rdx %rsp -24)
+                            (%store %rdx -1 %rax)
+                            (%load %rax %rsp -24)
+                            (%return %rax))))
+             (kept-reload? (let chk ((xs wb-fwd-res))
+                             (and (pair? xs)
+                                  (or (equal? (car xs) '(%load %rax %rsp -24))
+                                      (chk (cdr xs)))))))
+        (assert-true "Issue #989: lir-forward-stack-slots does not forward %rdx across heap (%store %rdx -1 %rax)"
+                     kept-reload?))
+      ;; 28c. Scheme mode extends store-first loop variable across backward jump containing a call
+      (let* ((loop-res (lir-regalloc-global-callfree
+                        '((%label .L_loop)
+                          (%store %rsp -32 %rdi)
+                          (%direct-call helper_scheme 16)
+                          (%load %rax %rsp -32)
+                          (%cmp %rax 0)
+                          (%jump-cond jne .L_loop)
+                          (%return %rax))
+                        '()))
+             (still-uses-slot? (let chk ((xs loop-res))
+                                 (and (pair? xs)
+                                      (or (and (pair? (car xs)) (memv -32 (car xs)))
+                                          (chk (cdr xs)))))))
+        (assert-true "Issue #989: Scheme mode extends store-first loop interval across backward jump + call"
+                     still-uses-slot?)))
+    (lambda ()
+      (lir-set-c99-mode! prev-c99)
+      (set-lir-linear-scan-enabled! prev-ls))))
+
 (test-end "Pass 133 (LIR Peephole & DCE)")

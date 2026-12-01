@@ -6804,9 +6804,27 @@
                 (and (pair? (cdr inst)) (lir-reg-aliases? (cadr inst) reg))))
            ((%cmp %raw-cmp)
             (lir-reg-aliases? reg '%r11))
+           ((%store)
+            (and (>= (length inst) 4)
+                 (eq? (cadr inst) '%rdx)
+                 (not (integer? (cadddr inst)))
+                 (let ((off (caddr inst)))
+                   (cond
+                     ((or (eqv? off -1) (eqv? off 7))
+                      (lir-reg-aliases? reg '%rdx))
+                     ((or (eq? off '%rcx)
+                          (and (pair? off) (eq? (car off) '%sib)))
+                      (or (lir-reg-aliases? reg '%rdx)
+                          (lir-reg-aliases? reg '%rax)))
+                     (else #f)))))
            ((%atomic-cas!)
             (or (and (pair? (cdr inst)) (lir-reg-aliases? (cadr inst) reg))
-                (lir-reg-aliases? reg '%rax)))
+                (lir-reg-aliases? reg '%rax)
+                (lir-reg-aliases? reg '%rdx)
+                (lir-reg-aliases? reg '%r10)))
+           ((%managed-write-barrier)
+            (or (lir-reg-aliases? reg '%r10)
+                (lir-reg-aliases? reg '%r11)))
            ((%c-call %call-foreign %call-closure %direct-call %call-indirect %dispatch-consumer)
             (or (case reg
                   ((%rax %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11 %al
@@ -6833,7 +6851,7 @@
              ((%c-call %call-foreign %call-closure %direct-call %call-indirect %dispatch-consumer
                %syscall %memory-fence %managed-safepoint-poll %safepoint-poll %push %pop %raise
                %capture-cc %push-handler %pop-handler
-               %store-values-buf)
+               %store-values-buf %atomic-cas! %managed-write-barrier)
               #t)
              (else #f))
            (and (eq? (car inst) '%inline-asm)
@@ -31431,7 +31449,7 @@
   (entry Program)
   (terminals
     (symbol (x lbl var cond_op sp_lbl mty))
-    (integer (n offset shift frame_size tag si cnt bitmap line col al_val))
+    (integer (n offset shift frame_size tag si cnt bitmap line col al_val abi_info))
     (string (str fn_name))
     (boolean (bool_val)))
   (Register (reg)
@@ -31494,16 +31512,25 @@
     ;; Calls & ABI
     (%c-call fn_name shift)
     (%c-call fn_name shift al_val)
+    (%c-call fn_name shift al_val abi_info)
+    (%c-call fn_name shift bool_val abi_info)
     (%call-foreign fn_name shift)
     (%call-foreign fn_name shift al_val)
+    (%call-foreign fn_name shift al_val abi_info)
+    (%call-foreign fn_name shift bool_val abi_info)
     (%call-indirect reg shift)
     (%call-indirect reg shift al_val)
+    (%call-indirect reg shift al_val abi_info)
+    (%call-indirect reg shift bool_val abi_info)
     (%call-closure shift)
     (%call-closure shift sp_lbl)
     (%call-closure shift str)
     (%direct-call lbl shift)
     (%direct-call lbl shift sp_lbl)
     (%direct-call lbl shift str)
+    (%direct-call lbl shift sp_lbl abi_info)
+    (%direct-call lbl shift str abi_info)
+    (%direct-call lbl shift bool_val abi_info)
     (%dispatch-consumer si1 si2 shift)
 
     ;; Memory & Data Transfer
@@ -31680,7 +31707,7 @@
   (entry Program)
   (terminals
     (symbol (x lbl var cond_op sp_lbl mty))
-    (integer (n offset shift frame_size tag si cnt bitmap line col al_val))
+    (integer (n offset shift frame_size tag si cnt bitmap line col al_val abi_info))
     (string (str fn_name))
     (boolean (bool_val)))
   (Register (reg)
@@ -31746,16 +31773,25 @@
     ;; Calls & ABI
     (%c-call fn_name shift)
     (%c-call fn_name shift al_val)
+    (%c-call fn_name shift al_val abi_info)
+    (%c-call fn_name shift bool_val abi_info)
     (%call-foreign fn_name shift)
     (%call-foreign fn_name shift al_val)
+    (%call-foreign fn_name shift al_val abi_info)
+    (%call-foreign fn_name shift bool_val abi_info)
     (%call-indirect reg shift)
     (%call-indirect reg shift al_val)
+    (%call-indirect reg shift al_val abi_info)
+    (%call-indirect reg shift bool_val abi_info)
     (%call-closure shift)
     (%call-closure shift sp_lbl)
     (%call-closure shift str)
     (%direct-call lbl shift)
     (%direct-call lbl shift sp_lbl)
     (%direct-call lbl shift str)
+    (%direct-call lbl shift sp_lbl abi_info)
+    (%direct-call lbl shift str abi_info)
+    (%direct-call lbl shift bool_val abi_info)
     (%dispatch-consumer si1 si2 shift)
 
     ;; Memory & Data Transfer
@@ -32343,26 +32379,34 @@
 
           ;; Calls & ABI
           ((%c-call %call-foreign)
-           (if (or (and (= (length inst) 3)
-                        (or (symbol? (cadr inst)) (string? (cadr inst)))
-                        (integer? (caddr inst)))
-                   (and (= (length inst) 4)
-                        (or (symbol? (cadr inst)) (string? (cadr inst)))
-                        (integer? (caddr inst))
-                        (or (integer? (cadddr inst)) (not (cadddr inst)))))
-               #t
-               (lir-report-error "%c-call / %call-foreign format must be (%c-call <fn-name> <shift> [<al-val>])" inst)))
+           (let ((len (length inst)))
+             (if (or (and (= len 3)
+                          (or (symbol? (cadr inst)) (string? (cadr inst)))
+                          (integer? (caddr inst)))
+                     (and (or (= len 4) (= len 5))
+                          (or (symbol? (cadr inst)) (string? (cadr inst)))
+                          (integer? (caddr inst))
+                          (or (integer? (cadddr inst)) (not (cadddr inst)))
+                          (or (= len 4)
+                              (let ((ai (list-ref inst 4)))
+                                (and (integer? ai) (>= ai 0) (<= ai 22) (<= (modulo ai 16) 6))))))
+                 #t
+                 (lir-report-error "%c-call / %call-foreign format must be (%c-call <fn-name> <shift> [<al-val> [<abi-info>]])" inst))))
 
           ((%call-indirect)
-           (if (or (and (= (length inst) 3)
-                        (lir-valid-register? (cadr inst))
-                        (integer? (caddr inst)))
-                   (and (= (length inst) 4)
-                        (lir-valid-register? (cadr inst))
-                        (integer? (caddr inst))
-                        (or (integer? (cadddr inst)) (not (cadddr inst)))))
-               #t
-               (lir-report-error "%call-indirect format must be (%call-indirect <reg> <shift> [<al-val>])" inst)))
+           (let ((len (length inst)))
+             (if (or (and (= len 3)
+                          (lir-valid-register? (cadr inst))
+                          (integer? (caddr inst)))
+                     (and (or (= len 4) (= len 5))
+                          (lir-valid-register? (cadr inst))
+                          (integer? (caddr inst))
+                          (or (integer? (cadddr inst)) (not (cadddr inst)))
+                          (or (= len 4)
+                              (let ((ai (list-ref inst 4)))
+                                (and (integer? ai) (>= ai 0) (<= ai 22) (<= (modulo ai 16) 6))))))
+                 #t
+                 (lir-report-error "%call-indirect format must be (%call-indirect <reg> <shift> [<al-val> [<abi-info>]])" inst))))
 
           ((%call-closure)
            (if (or (and (= (length inst) 2) (integer? (cadr inst)))
@@ -32372,11 +32416,17 @@
                (lir-report-error "%call-closure format must be (%call-closure <shift> [<safepoint>])" inst)))
 
           ((%direct-call)
-           (if (or (and (= (length inst) 3) (or (symbol? (cadr inst)) (string? (cadr inst))) (integer? (caddr inst)))
-                   (and (= (length inst) 4) (or (symbol? (cadr inst)) (string? (cadr inst))) (integer? (caddr inst))
-                        (or (symbol? (cadddr inst)) (string? (cadddr inst)) (not (cadddr inst)))))
-               #t
-               (lir-report-error "%direct-call format must be (%direct-call <lbl> <shift> [<safepoint>])" inst)))
+           (let ((len (length inst)))
+             (if (or (and (= len 3) (or (symbol? (cadr inst)) (string? (cadr inst))) (integer? (caddr inst)))
+                     (and (or (= len 4) (= len 5))
+                          (or (symbol? (cadr inst)) (string? (cadr inst)))
+                          (integer? (caddr inst))
+                          (or (symbol? (cadddr inst)) (string? (cadddr inst)) (not (cadddr inst)))
+                          (or (= len 4)
+                              (let ((ai (list-ref inst 4)))
+                                (and (integer? ai) (>= ai 0) (<= ai 22) (<= (modulo ai 16) 6))))))
+                 #t
+                 (lir-report-error "%direct-call format must be (%direct-call <lbl> <shift> [<safepoint> [<abi-info>]])" inst))))
 
           ((%dispatch-consumer)
            (if (and (= (length inst) 4)
@@ -43746,25 +43796,18 @@
       form
       (case (car form)
         ((%lir-function %lir-main)
-         (let* ((p-clause (and (eq? (car form) '%lir-function) (assq 'params (cdr form))))
-                (p-cnt (if (and p-clause (pair? (cdr p-clause)) (list? (cadr p-clause)))
-                           (length (cadr p-clause))
-                           6))
-                (prev-m (car *lir-c99-fn-entry-arg-mask*)))
-           (set-car! *lir-c99-fn-entry-arg-mask* (lir-regalloc-argc->mask p-cnt))
-           (let ((new-rest
-                  (%lir-map-keep-eq
-                   (lambda (sub)
-                     (if (and (pair? sub) (eq? (car sub) 'body))
-                         (let* ((ob (cdr sub))
-                                (nb (body-fn ob)))
-                           (if (eq? nb ob) sub (cons 'body nb)))
-                         sub))
-                   (cdr form))))
-             (set-car! *lir-c99-fn-entry-arg-mask* prev-m)
-             (if (eq? new-rest (cdr form))
-                 form
-                 (cons (car form) new-rest)))))
+         (let ((new-rest
+                (%lir-map-keep-eq
+                 (lambda (sub)
+                   (if (and (pair? sub) (eq? (car sub) 'body))
+                       (let* ((ob (cdr sub))
+                              (nb (body-fn ob)))
+                         (if (eq? nb ob) sub (cons 'body nb)))
+                       sub))
+                 (cdr form))))
+           (if (eq? new-rest (cdr form))
+               form
+               (cons (car form) new-rest))))
         ((%lir-functions)
          (let ((new-fns (%lir-map-keep-eq (lambda (f) (%lir-transform-fn-body f body-fn)) (cdr form))))
            (if (eq? new-fns (cdr form))
@@ -44680,7 +44723,7 @@
                        (lir-inst-terminates-block? inst)
                        (lir-inst-memory-barrier? inst)
                        (case (car inst)
-                         ((%alloc %managed-alloc %box-flonum %inline-asm %atomic-cas! %store-wb %managed-write-barrier
+                         ((%alloc %managed-alloc %box-flonum %inline-asm %atomic-cas! %managed-write-barrier
                            %store-values-buf %set-values-count %dispatch-consumer
                            %push-handler %pop-handler %capture-cc %syscall)
                           #t)
@@ -45077,6 +45120,14 @@
   (let ((op (car inst))
         (aarch64-rax (if (eq? (current-target-arch) 'aarch64) 32 0)))
     (cond
+      ((and (memq op '(%direct-call %c-call %call-foreign %call-indirect))
+            (>= (length inst) 5)
+            (integer? (list-ref inst 4)))
+       (let* ((abi-info (list-ref inst 4))
+              (argc (bitwise-and abi-info 15))
+              (al-live? (not (= (bitwise-and abi-info 16) 0))))
+         (bitwise-ior (lir-regalloc-argc->mask argc)
+                      (if (and al-live? (eq? (current-target-arch) 'aarch64)) 32 0))))
       ((eq? op '%direct-call)
        (let* ((lbl (and (pair? (cdr inst)) (cadr inst)))
               (lbl-str (cond ((symbol? lbl) (symbol->raw-name lbl))
@@ -45186,49 +45237,20 @@
              (cons (bitwise-ior tm (if (lir-regalloc-inst-clobbers-rcx? inst) 8 0))
                    (lir-regalloc-inst-reg-mask inst))))))))
 
-(define (lir-regalloc-c99-arg-prefix-mask m)
-  (cond
-    ((not (= (bitwise-and m 2) 0)) 63)  ;; %r9 (6th) -> %rdi..%r9
-    ((not (= (bitwise-and m 1) 0)) 61)  ;; %r8 (5th) -> %rdi..%r8
-    ((not (= (bitwise-and m 8) 0)) 60)  ;; %rcx (4th) -> %rdi..%rcx
-    ((not (= (bitwise-and m 16) 0)) 52) ;; %rdx (3rd) -> %rdi..%rdx
-    ((not (= (bitwise-and m 4) 0)) 36)  ;; %rsi (2nd) -> %rdi,%rsi
-    ((not (= (bitwise-and m 32) 0)) 32) ;; %rdi (1st) -> %rdi
-    (else 0)))
-
 (define (lir-regalloc-compute-global-reg-masks ivec n lbl-idx)
   ;; Multi-pass backward register liveness across flat instruction vector -> mvec[i].
   (let* ((uvec (%lir-make-filled-vector n 0))
          (dvec (%lir-make-filled-vector n 0))
          (mvec (%lir-make-filled-vector n 0))
-         (c99? (not (lir-body-scheme-lir? '())))
-         (entry-m (if c99? (car *lir-c99-fn-entry-arg-mask*) 63))
          (lbl-live-box (cons (map (lambda (e) (cons (car e) 0)) lbl-idx) '())))
-    (let init ((i 0) (prev #f) (def-since-reset entry-m))
+    (let init ((i 0) (prev #f))
       (if (< i n)
           (let* ((inst (vector-ref ivec i))
-                 (op (and (pair? inst) (car inst)))
-                 (ud (lir-regalloc-inst-use-def-masks inst prev lbl-idx))
-                 (is-c99-call? (and c99?
-                                    (pair? inst)
-                                    (memq op '(%direct-call %c-call %call-foreign %call-indirect))))
-                 (u (if is-c99-call?
-                        (bitwise-ior (lir-regalloc-c99-arg-prefix-mask def-since-reset)
-                                     (lir-regalloc-tree-reg-mask inst))
-                        (car ud)))
-                 (d (cdr ud))
-                 (next-def
-                  (if (or (not (pair? inst))
-                          is-c99-call?
-                          (memq op '(%call-closure %dispatch-consumer %tail-call-closure
-                                     %jump %direct-jump %switch %return %ret %raise)))
-                      0
-                      (bitwise-ior def-since-reset (bitwise-and d 63)))))
-            (vector-set! uvec i u)
-            (vector-set! dvec i d)
+                 (ud (lir-regalloc-inst-use-def-masks inst prev lbl-idx)))
+            (vector-set! uvec i (car ud))
+            (vector-set! dvec i (cdr ud))
             (init (+ i 1)
-                  (if (and (pair? inst) (eq? op '%loc)) prev inst)
-                  next-def))))
+                  (if (and (pair? inst) (eq? (car inst) '%loc)) prev inst)))))
     (let pass-loop ((pass 0))
       (if (< pass 8)
           (let ((changed-box (cons #f '())))
@@ -45370,39 +45392,22 @@
                   (if (and (pair? blk) (lir-label-inst? (car blk)) (pair? (cdar blk)))
                       (set-car! lbl-map-box (cons (cons (cadar blk) i) (car lbl-map-box))))
                   (init (cdr bs) (+ i 1)))))
-          (let ((lbl-map (car lbl-map-box))
-                (entry-m (if c99? (car *lir-c99-fn-entry-arg-mask*) 63)))
-            (let udloop ((i 0) (cur-def entry-m))
+          (let ((lbl-map (car lbl-map-box)))
+            (let udloop ((i 0))
               (if (< i num-blks)
-                  (let* ((ud-res
-                          (let udl ((xs (vector-ref blk-vec i))
-                                    (ps (vector-ref prev-vec i))
-                                    (def-since-reset cur-def)
-                                    (acc '()))
-                            (if (null? xs)
-                                (cons def-since-reset acc)
-                                (let* ((inst (car xs))
-                                       (op (and (pair? inst) (car inst)))
-                                       (ud (lir-regalloc-inst-use-def-masks inst (car ps) lbl-map))
-                                       (is-c99-call? (and c99?
-                                                          (pair? inst)
-                                                          (memq op '(%direct-call %c-call %call-foreign %call-indirect))))
-                                       (u (if is-c99-call?
-                                              (bitwise-ior (lir-regalloc-c99-arg-prefix-mask def-since-reset)
-                                                           (lir-regalloc-tree-reg-mask inst))
-                                              (car ud)))
-                                       (d (cdr ud))
-                                       (next-def
-                                        (if (or (not (pair? inst))
-                                                is-c99-call?
-                                                (memq op '(%call-closure %dispatch-consumer %tail-call-closure
-                                                           %jump %direct-jump %switch %return %ret %raise)))
-                                            0
-                                            (bitwise-ior def-since-reset (bitwise-and d 63)))))
-                                  (udl (cdr xs) (cdr ps) next-def (cons (cons u d) acc)))))))
-                    (vector-set! rev-ud-vec i (cdr ud-res))
+                  (begin
+                    (vector-set! rev-ud-vec i
+                                 (let udl ((xs (vector-ref blk-vec i))
+                                           (ps (vector-ref prev-vec i))
+                                           (acc '()))
+                                   (if (null? xs)
+                                       acc
+                                       (udl (cdr xs)
+                                            (cdr ps)
+                                            (cons (lir-regalloc-inst-use-def-masks (car xs) (car ps) lbl-map)
+                                                  acc)))))
                     (vector-set! succ-vec i (lir-dse-block-succs (vector-ref blk-vec i) i num-blks lbl-map))
-                    (udloop (+ i 1) (car ud-res))))))
+                    (udloop (+ i 1))))))
           (if (not (and (= num-blks 1) (null? (vector-ref succ-vec 0))))
               (let ((blk0-labeled? (and (pair? (vector-ref blk-vec 0))
                                         (lir-label-inst? (car (vector-ref blk-vec 0))))))
@@ -45777,6 +45782,8 @@
                           (if c99-pre?
                               (lir-c99-safe-typed-int-slots insts (lir-collect-escaped-stack-ivs insts))
                               '())))
+                    ;; Scheme LIR (c99-pre? = #f) must always extend backward-jump intervals
+                    ;; because call/cc (%capture-cc) can re-enter loop bodies arbitrarily.
                     (lir-extend-slot-backward-jumps!
                      slots ivec n lbl-idx safe-typed-slots
                      (lambda (s) (car s))
@@ -46313,6 +46320,17 @@
          (scan (cdr t)))))
     (car m-box)))
 
+(define (%lir-opt-argc->gpr-mask argc)
+  ;; Maps SysV AMD64 GPR argument count (0..6) to %lir-opt-gpr-bit mask for rdi/rsi/rdx/rcx/r8/r9.
+  (cond
+    ((<= argc 0) 0)
+    ((= argc 1) 64)   ;; %rdi
+    ((= argc 2) 96)   ;; %rdi, %rsi
+    ((= argc 3) 100)  ;; %rdi, %rsi, %rdx
+    ((= argc 4) 102)  ;; %rdi, %rsi, %rdx, %rcx
+    ((= argc 5) 230)  ;; %rdi..%rcx, %r8
+    (else 486)))      ;; %rdi..%r9
+
 (define (%lir-opt-inst-step-backward inst dead-mask flags-live?)
   ;; Returns (cons new-dead-mask new-flags-live?)
   (if (not (pair? inst))
@@ -46330,11 +46348,17 @@
            (let ((all-mentions (lir-regalloc-tree-reg-mask-all inst)))
              (cons (bitwise-and dead-mask (- 32767 all-mentions)) #f)))
           ((memq op '(%c-call %call-foreign %direct-call %call-indirect))
-           ;; Calls read SysV ABI arg regs (486 = rcx/rdx/rsi/rdi/r8/r9; %rax=1 is not live
-           ;; except explicit %rax AL in varargs) + all-mentions, and clobber %rax/%r10/%r11 (1537).
+           ;; Use explicit 5th-operand abi_info when present; else conservative 486 (all 6 arg regs)
+           ;; and clobber caller-saved regs (2023 = rax..r11 on explicit ABI calls; 1537 otherwise).
            (let* ((all-mentions (lir-regalloc-tree-reg-mask-all inst))
-                  (live-mask (bitwise-ior all-mentions 486))
-                  (after-clob (bitwise-ior dead-mask 1537)))
+                  (has-abi? (and (>= (length inst) 5) (integer? (list-ref inst 4))))
+                  (abi-info (if has-abi? (list-ref inst 4) 6))
+                  (arg-mask (if has-abi?
+                                (bitwise-ior (%lir-opt-argc->gpr-mask (bitwise-and abi-info 15))
+                                             (if (not (= (bitwise-and abi-info 16) 0)) 1 0))
+                                486))
+                  (live-mask (bitwise-ior all-mentions arg-mask))
+                  (after-clob (bitwise-ior dead-mask (if has-abi? 2023 1537))))
              (cons (bitwise-and after-clob (- 32767 live-mask)) #f)))
           ((or (not (lir-ext-safe-intra-block-op? op))
                (lir-inst-terminates-block? inst))
@@ -46379,7 +46403,6 @@
 
 (define *lir-c99-mode* (cons #f '()))
 (define *lir-c99-m2r-first-iter* (cons #f '()))
-(define *lir-c99-fn-entry-arg-mask* (cons 63 '()))
 (define (lir-set-c99-mode! v)
   (set-car! *lir-c99-mode* v)
   (set-car! *lir-c99-m2r-first-iter* v)

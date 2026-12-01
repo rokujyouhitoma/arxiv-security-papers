@@ -395,9 +395,16 @@ for ((s = 0; s < JOBS; s++)); do
 
     if [ -n "${ULISP_CC_BIN:-}" ] && [ -x "${ULISP_CC_BIN}" ]; then
         (
-            [ "${#SHARD_CORE[@]}" -gt 0 ] && "$ULISP_CC_BIN" --sanitize-bounds -DLUA_USE_POSIX -O2 -I "$LUA_SRC_DIR" -include-pch "$CORE_PCH_SBI" -c -o "$LUA_SAN_OBJ/" "${SHARD_CORE[@]}"
-            [ "${#SHARD_LIB[@]}" -gt 0 ] && "$ULISP_CC_BIN" --sanitize-bounds -DLUA_USE_POSIX -O2 -I "$LUA_SRC_DIR" -include-pch "$LIB_PCH_SBI" -c -o "$LUA_SAN_OBJ/" "${SHARD_LIB[@]}"
-            [ "${#SHARD_CLI[@]}" -gt 0 ] && "$ULISP_CC_BIN" --sanitize-bounds -DLUA_USE_POSIX -O2 -I "$LUA_SRC_DIR" -c -o "$LUA_SAN_OBJ/" "${SHARD_CLI[@]}"
+            set -e
+            if [ "${#SHARD_CORE[@]}" -gt 0 ]; then
+                "$ULISP_CC_BIN" --sanitize-bounds -DLUA_USE_POSIX -O2 -I "$LUA_SRC_DIR" -include-pch "$CORE_PCH_SBI" -c -o "$LUA_SAN_OBJ/" "${SHARD_CORE[@]}"
+            fi
+            if [ "${#SHARD_LIB[@]}" -gt 0 ]; then
+                "$ULISP_CC_BIN" --sanitize-bounds -DLUA_USE_POSIX -O2 -I "$LUA_SRC_DIR" -include-pch "$LIB_PCH_SBI" -c -o "$LUA_SAN_OBJ/" "${SHARD_LIB[@]}"
+            fi
+            if [ "${#SHARD_CLI[@]}" -gt 0 ]; then
+                "$ULISP_CC_BIN" --sanitize-bounds -DLUA_USE_POSIX -O2 -I "$LUA_SRC_DIR" -c -o "$LUA_SAN_OBJ/" "${SHARD_CLI[@]}"
+            fi
         ) > "$LUA_SAN_OBJ/shard_${s}.log" 2>&1 &
         PIDS+=("$!")
     else

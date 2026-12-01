@@ -3580,9 +3580,27 @@
                 (and (pair? (cdr inst)) (lir-reg-aliases? (cadr inst) reg))))
            ((%cmp %raw-cmp)
             (lir-reg-aliases? reg '%r11))
+           ((%store)
+            (and (>= (length inst) 4)
+                 (eq? (cadr inst) '%rdx)
+                 (not (integer? (cadddr inst)))
+                 (let ((off (caddr inst)))
+                   (cond
+                     ((or (eqv? off -1) (eqv? off 7))
+                      (lir-reg-aliases? reg '%rdx))
+                     ((or (eq? off '%rcx)
+                          (and (pair? off) (eq? (car off) '%sib)))
+                      (or (lir-reg-aliases? reg '%rdx)
+                          (lir-reg-aliases? reg '%rax)))
+                     (else #f)))))
            ((%atomic-cas!)
             (or (and (pair? (cdr inst)) (lir-reg-aliases? (cadr inst) reg))
-                (lir-reg-aliases? reg '%rax)))
+                (lir-reg-aliases? reg '%rax)
+                (lir-reg-aliases? reg '%rdx)
+                (lir-reg-aliases? reg '%r10)))
+           ((%managed-write-barrier)
+            (or (lir-reg-aliases? reg '%r10)
+                (lir-reg-aliases? reg '%r11)))
            ((%c-call %call-foreign %call-closure %direct-call %call-indirect %dispatch-consumer)
             (or (case reg
                   ((%rax %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11 %al
@@ -3609,7 +3627,7 @@
              ((%c-call %call-foreign %call-closure %direct-call %call-indirect %dispatch-consumer
                %syscall %memory-fence %managed-safepoint-poll %safepoint-poll %push %pop %raise
                %capture-cc %push-handler %pop-handler
-               %store-values-buf)
+               %store-values-buf %atomic-cas! %managed-write-barrier)
               #t)
              (else #f))
            (and (eq? (car inst) '%inline-asm)

@@ -10,11 +10,16 @@
 | **975** | 継続化（Contification）の相互再帰・複数束縛 letrec 拡張および Flonum 関数間アンボックス化強化 | Feature | New | [975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md](975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md) |
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
+| **990** | C99 複雑 CFG の %rsp アクセス 80% 削減（大域 SSA レジスタ割り付け・XMM f64 昇格・型付き Forwarding 拡張） | Feature | New | [990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md](990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) |
+| **991** | Lua 5.4.7 33 TU 純粋 .text コードサイズでの GCC -O2 撃破（disp8 フレーム圧縮・命令選択小型化） | Feature | New | [991-beat-gcc-pure-text-code-size-on-lua-33-tu.md](991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) |
+| **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（ホット関数インライン化・複雑 CFG 最適化・VM ワークロード高速化） | Feature | New | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **989** | Scheme LIR ヒープ %store / %atomic-cas! ライトバリアのレジスタ破壊メタデータ欠落および C99 専用最適化ゲート（test_call_cc type-error）の恒久修正 | Bug | 2026-12-01 | [989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md](closed/989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md) |
+| **988** | C99 呼び出し引数レジスタ生存解析の欠落（luaL_loadbufferx %rdi 上書き）に対する回帰テスト追加と明示的 ABI 引数マスクの恒久化 | Bug | 2026-12-01 | [988-harden-c99-call-arg-register-liveness-with-explicit-abi-masks.md](closed/988-harden-c99-call-arg-register-liveness-with-explicit-abi-masks.md) |
 | **983** | 複雑 CFG（switch/goto/ループ）対応の C99 SSA mem2reg 拡張・ブロック内 Load-Store Forwarding・スタックフレーム圧縮 | Feature | 2026-11-30 | [983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md](closed/983-extend-c99-ssa-mem2reg-and-register-allocation-for-complex-cfgs.md) |
 | **976** | SSA ループ解析基盤（自然ループ検出）と LICM（ループ不変コード移動）パスの実装 | Feature | 2026-11-30 | [976-implement-ssa-loop-analysis-and-licm-pass.md](closed/976-implement-ssa-loop-analysis-and-licm-pass.md) |
 | **973** | L_mir_ssa 上の共通 SSA データフロー最適化群（SCCP・SSA-GVN・ADCE）の実装と 133_lir_peephole.scm のパス分解 | Feature | 2026-11-30 | [973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md](closed/973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md) |

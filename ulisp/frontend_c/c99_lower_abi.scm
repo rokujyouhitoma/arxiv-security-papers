@@ -206,6 +206,19 @@
                                      (count-p (cdr pcs)
                                               (if (eq? (caar pcs) 'sse) (+ kk 1) kk))))
                                (count-x (cdr ps) k))))))
+         (gpr-used (min 6
+                        (let count-g ((ps param-plans)
+                                      (k (if (eq? (car ret-plan) 'sret) 1 0)))
+                          (if (null? ps)
+                              k
+                              (let ((p (car ps)))
+                                (if (eq? (car p) 'regs)
+                                    (let count-p ((pcs (cadr p)) (kk k))
+                                      (if (null? pcs)
+                                          (count-g (cdr ps) kk)
+                                          (count-p (cdr pcs)
+                                                   (if (eq? (caar pcs) 'gpr) (+ kk 1) kk))))
+                                    (count-g (cdr ps) k)))))))
          (all-scalar-reg-args?
           (and (= stack-arg-bytes 0)
                (not (%c99-lower-aggregate-like? call-ret-ty))
@@ -354,19 +367,19 @@
               (let* ((resolved-fn-sym (%c99-lower-resolve-runtime-fn! ctx direct-fn-sym))
                      (internal? (or (memq resolved-fn-sym (lower-ctx-internal-fns ctx))
                                     (c99-builtin-weak-fn-sym? resolved-fn-sym)))
-                     (needs-al? (%c99-call-needs-al? fty arg-nodes)))
+                     (needs-al? (%c99-call-needs-al? fty arg-nodes))
+                     (al-arg (if needs-al? (min 8 xmm-used) #f))
+                     (abi-info (+ gpr-used (if (and internal? needs-al?) 16 0))))
                 (if internal?
                     (begin
                       (if needs-al?
                           (%c99-lower-emit! ctx (list '%mov '%rax (min 8 xmm-used))))
-                      (%c99-emit-call-inst! ctx (list '%direct-call resolved-fn-sym shift) #t))
-                    (if needs-al?
-                        (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift (min 8 xmm-used)) #t)
-                        (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift) #t))))
+                      (%c99-emit-call-inst! ctx (list '%direct-call resolved-fn-sym shift #f abi-info) #t))
+                    (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift al-arg abi-info) #t)))
               (begin
                 (if (eq? (car fn-ptr-loc) 'slot)
                     (%c99-lower-emit! ctx (list '%load '%r11 '%rsp (cdr fn-ptr-loc))))
-                (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used)) #t)))
+                (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used) gpr-used) #t)))
           (if (and (not (eq? call-ret-ty 'void)) (not (c-float-type? call-ret-ty)))
               (%c99-lower-emit-cast! ctx call-ret-ty))
           (lower-ctx-next-si-set! ctx saved-si)
@@ -452,18 +465,18 @@
                 (let* ((resolved-fn-sym (%c99-lower-resolve-runtime-fn! ctx direct-fn-sym))
                        (internal? (or (memq resolved-fn-sym (lower-ctx-internal-fns ctx))
                                       (c99-builtin-weak-fn-sym? resolved-fn-sym)))
-                       (needs-al? (%c99-call-needs-al? fty arg-nodes)))
+                       (needs-al? (%c99-call-needs-al? fty arg-nodes))
+                       (al-arg (if needs-al? (min 8 xmm-used) #f))
+                       (abi-info (+ gpr-used (if (and internal? needs-al?) 16 0))))
                   (if internal?
                       (begin
                         (if needs-al?
                             (%c99-lower-emit! ctx (list '%mov '%rax (min 8 xmm-used))))
-                        (%c99-emit-call-inst! ctx (list '%direct-call resolved-fn-sym shift) zero-stk?))
-                      (if needs-al?
-                          (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift (min 8 xmm-used)) zero-stk?)
-                          (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift) zero-stk?))))
+                        (%c99-emit-call-inst! ctx (list '%direct-call resolved-fn-sym shift #f abi-info) zero-stk?))
+                      (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift al-arg abi-info) zero-stk?)))
                 (begin
                   (%c99-lower-emit! ctx (list '%load '%r11 '%rsp fn-ptr-si))
-                  (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used)) zero-stk?))))
+                  (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used) gpr-used) zero-stk?))))
           ;; Handle aggregate or scalar return value
           (cond
             ((and (%c99-lower-aggregate-like? call-ret-ty)

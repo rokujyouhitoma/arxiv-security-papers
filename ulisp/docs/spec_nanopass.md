@@ -656,7 +656,7 @@ graph TD
 | 述語 (Predicate) | メタ変数パターン (Meta-Variables) |
 | :--- | :--- |
 | `symbol` | `(x lbl var cond_op sp_lbl mty)` |
-| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val)` |
+| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val abi_info)` |
 | `string` | `(str fn_name)` |
 | `boolean` | `(bool_val)` |
 
@@ -784,16 +784,25 @@ graph TD
   (%return opnd)
   (%c-call fn_name shift)
   (%c-call fn_name shift al_val)
+  (%c-call fn_name shift al_val abi_info)
+  (%c-call fn_name shift bool_val abi_info)
   (%call-foreign fn_name shift)
   (%call-foreign fn_name shift al_val)
+  (%call-foreign fn_name shift al_val abi_info)
+  (%call-foreign fn_name shift bool_val abi_info)
   (%call-indirect reg shift)
   (%call-indirect reg shift al_val)
+  (%call-indirect reg shift al_val abi_info)
+  (%call-indirect reg shift bool_val abi_info)
   (%call-closure shift)
   (%call-closure shift sp_lbl)
   (%call-closure shift str)
   (%direct-call lbl shift)
   (%direct-call lbl shift sp_lbl)
   (%direct-call lbl shift str)
+  (%direct-call lbl shift sp_lbl abi_info)
+  (%direct-call lbl shift str abi_info)
+  (%direct-call lbl shift bool_val abi_info)
   (%dispatch-consumer si1 si2 shift)
   (%mov lval opnd)
   (%load reg1 reg2 offset)
@@ -964,7 +973,7 @@ graph TD
 | 述語 (Predicate) | メタ変数パターン (Meta-Variables) |
 | :--- | :--- |
 | `symbol` | `(x lbl var cond_op sp_lbl mty)` |
-| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val)` |
+| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val abi_info)` |
 | `string` | `(str fn_name)` |
 | `boolean` | `(bool_val)` |
 
@@ -1092,16 +1101,25 @@ graph TD
   (%return opnd)
   (%c-call fn_name shift)
   (%c-call fn_name shift al_val)
+  (%c-call fn_name shift al_val abi_info)
+  (%c-call fn_name shift bool_val abi_info)
   (%call-foreign fn_name shift)
   (%call-foreign fn_name shift al_val)
+  (%call-foreign fn_name shift al_val abi_info)
+  (%call-foreign fn_name shift bool_val abi_info)
   (%call-indirect reg shift)
   (%call-indirect reg shift al_val)
+  (%call-indirect reg shift al_val abi_info)
+  (%call-indirect reg shift bool_val abi_info)
   (%call-closure shift)
   (%call-closure shift sp_lbl)
   (%call-closure shift str)
   (%direct-call lbl shift)
   (%direct-call lbl shift sp_lbl)
   (%direct-call lbl shift str)
+  (%direct-call lbl shift sp_lbl abi_info)
+  (%direct-call lbl shift str abi_info)
+  (%direct-call lbl shift bool_val abi_info)
   (%dispatch-consumer si1 si2 shift)
   (%mov lval opnd)
   (%load reg1 reg2 offset)
@@ -1292,7 +1310,7 @@ graph TD
 | 述語 (Predicate) | メタ変数パターン (Meta-Variables) |
 | :--- | :--- |
 | `symbol` | `(x lbl var cond_op sp_lbl mty)` |
-| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val)` |
+| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val abi_info)` |
 | `string` | `(str fn_name)` |
 | `boolean` | `(bool_val)` |
 
@@ -1420,16 +1438,25 @@ graph TD
   (%return opnd)
   (%c-call fn_name shift)
   (%c-call fn_name shift al_val)
+  (%c-call fn_name shift al_val abi_info)
+  (%c-call fn_name shift bool_val abi_info)
   (%call-foreign fn_name shift)
   (%call-foreign fn_name shift al_val)
+  (%call-foreign fn_name shift al_val abi_info)
+  (%call-foreign fn_name shift bool_val abi_info)
   (%call-indirect reg shift)
   (%call-indirect reg shift al_val)
+  (%call-indirect reg shift al_val abi_info)
+  (%call-indirect reg shift bool_val abi_info)
   (%call-closure shift)
   (%call-closure shift sp_lbl)
   (%call-closure shift str)
   (%direct-call lbl shift)
   (%direct-call lbl shift sp_lbl)
   (%direct-call lbl shift str)
+  (%direct-call lbl shift sp_lbl abi_info)
+  (%direct-call lbl shift str abi_info)
+  (%direct-call lbl shift bool_val abi_info)
   (%dispatch-consumer si1 si2 shift)
   (%mov lval opnd)
   (%load reg1 reg2 offset)
@@ -1600,7 +1627,7 @@ graph TD
 | 述語 (Predicate) | メタ変数パターン (Meta-Variables) |
 | :--- | :--- |
 | `symbol` | `(x lbl var cond_op sp_lbl mty)` |
-| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val)` |
+| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val abi_info)` |
 | `string` | `(str fn_name)` |
 | `boolean` | `(bool_val)` |
 
@@ -1725,16 +1752,25 @@ graph TD
   (%return opnd)
   (%c-call fn_name shift)
   (%c-call fn_name shift al_val)
+  (%c-call fn_name shift al_val abi_info)
+  (%c-call fn_name shift bool_val abi_info)
   (%call-foreign fn_name shift)
   (%call-foreign fn_name shift al_val)
+  (%call-foreign fn_name shift al_val abi_info)
+  (%call-foreign fn_name shift bool_val abi_info)
   (%call-indirect reg shift)
   (%call-indirect reg shift al_val)
+  (%call-indirect reg shift al_val abi_info)
+  (%call-indirect reg shift bool_val abi_info)
   (%call-closure shift)
   (%call-closure shift sp_lbl)
   (%call-closure shift str)
   (%direct-call lbl shift)
   (%direct-call lbl shift sp_lbl)
   (%direct-call lbl shift str)
+  (%direct-call lbl shift sp_lbl abi_info)
+  (%direct-call lbl shift str abi_info)
+  (%direct-call lbl shift bool_val abi_info)
   (%dispatch-consumer si1 si2 shift)
   (%mov lval opnd)
   (%load reg1 reg2 offset)
@@ -1912,7 +1948,7 @@ graph TD
 | 述語 (Predicate) | メタ変数パターン (Meta-Variables) |
 | :--- | :--- |
 | `symbol` | `(x lbl var cond_op sp_lbl mty)` |
-| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val)` |
+| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val abi_info)` |
 | `string` | `(str fn_name)` |
 | `boolean` | `(bool_val)` |
 
@@ -2041,16 +2077,25 @@ graph TD
   (%return opnd)
   (%c-call fn_name shift)
   (%c-call fn_name shift al_val)
+  (%c-call fn_name shift al_val abi_info)
+  (%c-call fn_name shift bool_val abi_info)
   (%call-foreign fn_name shift)
   (%call-foreign fn_name shift al_val)
+  (%call-foreign fn_name shift al_val abi_info)
+  (%call-foreign fn_name shift bool_val abi_info)
   (%call-indirect reg shift)
   (%call-indirect reg shift al_val)
+  (%call-indirect reg shift al_val abi_info)
+  (%call-indirect reg shift bool_val abi_info)
   (%call-closure shift)
   (%call-closure shift sp_lbl)
   (%call-closure shift str)
   (%direct-call lbl shift)
   (%direct-call lbl shift sp_lbl)
   (%direct-call lbl shift str)
+  (%direct-call lbl shift sp_lbl abi_info)
+  (%direct-call lbl shift str abi_info)
+  (%direct-call lbl shift bool_val abi_info)
   (%dispatch-consumer si1 si2 shift)
   (%mov lval opnd)
   (%load reg1 reg2 offset)
@@ -2234,7 +2279,7 @@ graph TD
 | 述語 (Predicate) | メタ変数パターン (Meta-Variables) |
 | :--- | :--- |
 | `symbol` | `(x lbl var cond_op sp_lbl mty)` |
-| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val)` |
+| `integer` | `(n offset shift frame_size tag si cnt bitmap line col al_val abi_info)` |
 | `string` | `(str fn_name)` |
 | `boolean` | `(bool_val)` |
 
@@ -2362,16 +2407,25 @@ graph TD
   (%return opnd)
   (%c-call fn_name shift)
   (%c-call fn_name shift al_val)
+  (%c-call fn_name shift al_val abi_info)
+  (%c-call fn_name shift bool_val abi_info)
   (%call-foreign fn_name shift)
   (%call-foreign fn_name shift al_val)
+  (%call-foreign fn_name shift al_val abi_info)
+  (%call-foreign fn_name shift bool_val abi_info)
   (%call-indirect reg shift)
   (%call-indirect reg shift al_val)
+  (%call-indirect reg shift al_val abi_info)
+  (%call-indirect reg shift bool_val abi_info)
   (%call-closure shift)
   (%call-closure shift sp_lbl)
   (%call-closure shift str)
   (%direct-call lbl shift)
   (%direct-call lbl shift sp_lbl)
   (%direct-call lbl shift str)
+  (%direct-call lbl shift sp_lbl abi_info)
+  (%direct-call lbl shift str abi_info)
+  (%direct-call lbl shift bool_val abi_info)
   (%dispatch-consumer si1 si2 shift)
   (%mov lval opnd)
   (%load reg1 reg2 offset)

@@ -221,3 +221,40 @@ graph TD
 | Vector Indexing & Traverse (100k) | 0.95 | 1.43 | 0.86 | 1.09x |
 
 - ビルド時間の詳細は [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md)（`profile_lua_build.py` が自動生成）を参照してください。
+
+---
+
+## 12. Issues #988・#989 完了後再計測（2026-12-01 / 明示的 ABI 引数マスク ＆ Scheme WB 契約恒久化）
+
+- **Measurement Timestamp**: `2026-12-01T12:13:35Z`（`ULISP_CC_BIN=ulisp/bin/ulisp-cc bash ulisp/tests/test_compile_lua.sh`、`test_lua_selfhost_e2e.sh`、`test_c99_bounds_sanitizer.sh`、`test_ulisp_cc_native`、`profile_lua_build.py --runs 3 --gosh-runs 1`）
+- 本節は Issue `#988`（5 オペランド `abi_info` 明示化と `def-since-reset` 撤廃）および Issue `#989`（`nanopass_meta.scm` での `%store`/`%atomic-cas!`/`%managed-write-barrier` clobber 契約恒久化）実装後の実測値です。§11 の値は `#988/#989` 導入前（`add0f188d`）の履歴として残します。
+
+### (1) C99 / Lua 5.4.7 静的指標（33 TU `.o` & 静的 ELF）
+
+| 指標 | `#988/#989` 後 ULisp `-O2` | `#988/#989` 前（§11） | GCC 13 `-O2 -c`（同 33 TU） | 備考 |
+| :--- | ---: | ---: | ---: | :--- |
+| `size -B` `.text` 合算 | **224,729 B** | 227,623 B | 235,900 B | ULisp が **-4.7% (-11,171 B)**、前比 `-2,894 B` |
+| 純粋 `.text` セクション合算 (`readelf -SW`) | **213,342 B** (`208.3 KB`) | 216,236 B | 183,482 B | ULisp が +16.3%（Issue [#991](../../docs/issues/991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) で継続） |
+| `.rodata` 合算 (`readelf -SW`) | **11,387 B** | 11,387 B | 6,239 B | `.data = 4,952 B`, `.bss = 16 B` |
+| 総機械語命令数 (`objdump -d`) | **55,501** | 56,408 *(§10)* | 50,180 | `sub/add rsp = 1,922`, `movsxd = 3,725`, `nop = 0` |
+| `%rsp` 参照命令数（`objdump -d` `%rsp` 全出現） | **11,406** | 11,559 | — | 基線 `21,222` から **-46.3%**、`lvm.o` `1,336 → 1,196` |
+| ├ `(%rsp` メモリ参照命令 / `mov` ストア | **9,471** / **4,286** | — / 3,932 | — | Issue [#990](../../docs/issues/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) で 80% 削減継続 |
+| `luaV_execute` スタックフレーム / `(%rsp` 参照 | **600 B** / **758** | 600 B *(未再計測)* | — | 修正後も `sub $0x258,%rsp` を維持検証 |
+| `lua_ulisp` 静的 ELF サイズ（`musl` 込） | **384,016 B** | 388,112 B | `lua_gcc` 313,904 B *(動的)* | 前比 **-4,096 B**、対 `lua_gcc` **1.22x** |
+
+- **`%rsp` 参照上位 TU (`objdump -d` `%rsp` 出現数)**: `lvm.o` `1,196`（`(%rsp` `1,136`）、`lparser.o` `1,058`（`888`）、`lcode.o` `1,053`（`874`）、`lstrlib.o` `1,043`（`907`）、`lapi.o` `714`（`571`）、`lauxlib.o` `651`（`518`）。
+
+### (2) Lua 実行性能 ＆ ビルド性能（`ulisp/build/lua_perf_comparison.md` / `lua_547_build_phase_profile.md`）
+
+| ワークロード | `lua_gcc` (s) | `lua_ulisp` (s) | 比率 (`ULisp / GCC`) | チェックサム / 補足 |
+| :--- | ---: | ---: | :---: | :--- |
+| **Official `all.lua` (`_U=true`, 26 モジュール)** | 0.590 s | 0.910 s | **1.54x** | PASS (`final OK !!!`)；5回中央値: `0.546 s` vs `1.051 s` |
+| **Heavy `big.lua` (非 soft)** | 0.133 s | 0.319 s | **2.40x** | PASS；5回中央値: `0.1141 s` vs `0.3678 s` |
+| **`vm_arith_loop`** | 0.1094 s | 0.1640 s | **1.50x** | Exact Match (`37491572188592:625001.50`) |
+| **`fib_recursion`** | 0.0907 s | 0.1510 s | **1.66x** | Exact Match (`1346269`) |
+| **`table_hash_array`** | 0.0918 s | 0.1687 s | **1.84x** | Exact Match (`67500300000`) |
+| **`string_pattern_pack`** | 0.1362 s | 0.2561 s | **1.88x** | Exact Match (`16250125000`) |
+| **`coroutine_gc_churn`** | 0.0400 s | 0.1000 s | **2.50x** | Exact Match (`40000600000`) |
+
+- **Lua 5.4.7 33 TU ビルド時間（`profile_lua_build.py --runs 3 --gosh-runs 1`）**: `ulisp-cc JOBS=1` 中央値 **`9,322.81 ms`**、`ulisp-cc JOBS=4` **`4,925.69 ms`** vs `gosh JOBS=4` **`61,590.85 ms`**（**12.50x 高速化**、`PROFILE_PHASES=0/1` 34/34 SHA-256 一致）。
+- ビルド内訳の詳細は [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md)、残課題は Open Issue [#990](../../docs/issues/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) / [#991](../../docs/issues/991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) / [#992](../../docs/issues/992-beat-gcc-execution-speed-on-lua-547-workloads.md) を参照。
