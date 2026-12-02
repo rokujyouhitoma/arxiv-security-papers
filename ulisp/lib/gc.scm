@@ -31,9 +31,13 @@
 (define (set-gc-count! v) (%raw-store! (%get-gc-state-ptr) 32 v))
 (define (set-gc-free! v) (%raw-store! (%get-gc-state-ptr) 40 v))
 
-;; Current heap allocation position (nursery bump pointer %r12)
+;; Current cumulative + active heap allocation bytes
 (define (gc-current-heap-bytes)
-  (%to-fixnum (%get-heap-ptr)))
+  (let ((from (gc-from)))
+    (if (= (%to-fixnum from) 0)
+        (%to-fixnum (%get-heap-ptr))
+        (+ (- (%to-fixnum (%get-heap-ptr)) (%to-fixnum from))
+           (%to-fixnum (%raw-load (%get-gc-state-ptr) 208))))))
 
 
 ;; Generational mode accessors
@@ -182,6 +186,10 @@
   (%raw-store! (%get-gc-state-ptr) 88 (%to-raw 1))   ; generational mode = 1
   (%raw-store! (%get-gc-state-ptr) 96 (%to-raw (* mature-size 32))) ; default max mature size: 32x
   (%raw-store! (%get-gc-state-ptr) 104 0)            ; mature growth count = 0
+  (%raw-store! (%get-gc-state-ptr) 208 0)            ; cumul_alloc_bytes = 0
+  (%raw-store! (%get-gc-state-ptr) 216 0)            ; remset_overflow = 0
+  (%raw-store! (%get-gc-state-ptr) 224 (%to-raw mature-size)) ; mature_to_size
+  (%raw-store! (%get-gc-state-ptr) 248 0)            ; next_reclaim_bytes = 0
   (set-gc-profile-id! 0)                             ; profile 0: standard default
   (%raw-store! (%get-heap-limit-ptr) 0 (%ptr-add nursery-base nursery-size))
   (%set-heap-ptr! nursery-base))

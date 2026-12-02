@@ -8,43 +8,93 @@
 ;;; =======================================================================
 
 ;;; -----------------------------------------------------------------------
-;;; Nanopass DSL Pass: contify-subst
+;;; Direct Zero-Alloc Copy-on-Change Substitution: contify-subst
 ;;; Substitutes call sites of `var` into `(%cont-call var . args)` within `expr`.
 ;;; -----------------------------------------------------------------------
-(define-pass contify-subst : L_core (ir var) -> L_core ()
-  (Expr : Expr (ir var) -> Expr ()
-    ((quote ,datum)
-     ir)
-    ((lambda (,params ...) ,body)
-     ir) ; Do not cross lambda boundaries into separate procedure CFGs
-    ((let ((,x* ,e*) ...) ,body)
-     (let ((opt-bindings (let loop ((xs x*) (es e*) (acc '()))
-                           (if (or (null? xs) (null? es))
-                               (reverse acc)
-                               (loop (cdr xs) (cdr es) (cons (list (car xs) (Expr (car es) var)) acc))))))
-       (if (memq var x*)
-           (list 'let opt-bindings body) ; shadowed
-           (list 'let opt-bindings (Expr body var)))))
-    ((letrec ((,x* ,e*) ...) ,body)
-     (if (memq var x*)
-         ir ; shadowed
-         (let ((opt-bindings (let loop ((xs x*) (es e*) (acc '()))
-                               (if (or (null? xs) (null? es))
-                                   (reverse acc)
-                                   (loop (cdr xs) (cdr es) (cons (list (car xs) (Expr (car es) var)) acc))))))
-           (list 'letrec opt-bindings (Expr body var)))))
-    ((%cont-fun ,f-name (,params ...) ,f-body ,in-body)
-     (if (eq? f-name var)
-         ir ; shadowed
-         (list '%cont-fun f-name params
-               (Expr f-body var)
-               (Expr in-body var))))
-    ((%cont-call ,target ,es ...)
-     (cons '%cont-call (cons target (map (lambda (e) (Expr e var)) es))))
-    ((,op ,args ...)
-     (if (eq? op var)
-         (cons '%cont-call (cons var (map (lambda (e) (Expr e var)) args)))
-         (cons (Expr op var) (map (lambda (e) (Expr e var)) args))))))
+(define (contify-subst-list lst var)
+  (let loop ((xs lst) (rev '()) (changed? #f))
+    (if (null? xs)
+        (if changed? (reverse rev) lst)
+        (let* ((x (car xs))
+               (nx (contify-subst-walk x var)))
+          (loop (cdr xs) (cons nx rev) (or changed? (not (eq? nx x))))))))
+
+(define (contify-subst-bindings bs var)
+  (let loop ((cur bs) (rev '()) (changed? #f))
+    (if (null? cur)
+        (if changed? (reverse rev) bs)
+        (let* ((b (car cur))
+               (rhs (cadr b))
+               (nrhs (contify-subst-walk rhs var))
+               (nb (if (eq? nrhs rhs) b (list (car b) nrhs))))
+          (loop (cdr cur) (cons nb rev) (or changed? (not (eq? nb b))))))))
+
+(define (contify-bindings-shadow? bs var)
+  (let loop ((cur bs))
+    (cond
+      ((null? cur) #f)
+      ((eq? (caar cur) var) #t)
+      (else (loop (cdr cur))))))
+
+(define (contify-subst-walk ir var)
+  (cond
+    ((not (pair? ir)) ir)
+    ((or (eq? (car ir) 'quote) (eq? (car ir) 'declare)) ir)
+    ((eq? (car ir) 'lambda) ir)
+    ((eq? (car ir) 'let)
+     (let* ((bs (cadr ir))
+            (body (caddr ir))
+            (nbs (contify-subst-bindings bs var))
+            (nbody (if (contify-bindings-shadow? bs var)
+                       body
+                       (contify-subst-walk body var))))
+       (if (and (eq? nbs bs) (eq? nbody body))
+           ir
+           (list 'let nbs nbody))))
+    ((eq? (car ir) 'letrec)
+     (let ((bs (cadr ir)))
+       (if (contify-bindings-shadow? bs var)
+           ir
+           (let* ((body (caddr ir))
+                  (nbs (contify-subst-bindings bs var))
+                  (nbody (contify-subst-walk body var)))
+             (if (and (eq? nbs bs) (eq? nbody body))
+                 ir
+                 (list 'letrec nbs nbody))))))
+    ((eq? (car ir) '%cont-fun)
+     (let ((f-name (cadr ir)))
+       (if (eq? f-name var)
+           ir
+           (let* ((params (caddr ir))
+                  (f-body (cadddr ir))
+                  (in-body (cadddr (cdr ir)))
+                  (nf-body (contify-subst-walk f-body var))
+                  (nin-body (contify-subst-walk in-body var)))
+             (if (and (eq? nf-body f-body) (eq? nin-body in-body))
+                 ir
+                 (list '%cont-fun f-name params nf-body nin-body))))))
+    ((eq? (car ir) '%cont-call)
+     (let* ((target (cadr ir))
+            (es (cddr ir))
+            (nes (contify-subst-list es var)))
+       (if (eq? nes es)
+           ir
+           (cons '%cont-call (cons target nes)))))
+    (else
+     (let* ((op (car ir))
+            (args (cdr ir))
+            (nargs (contify-subst-list args var)))
+       (if (eq? op var)
+           (cons '%cont-call (cons var nargs))
+           (let ((nop (contify-subst-walk op var)))
+             (if (and (eq? nop op) (eq? nargs args))
+                 ir
+                 (cons nop nargs))))))))
+
+(define (contify-subst ir var)
+  (if (not (occurs-in? var ir))
+      ir
+      (contify-subst-walk ir var)))
 
 (define (contify-calls var expr)
   (contify-subst expr var))
@@ -250,10 +300,98 @@
 ;;; Nanopass DSL Pass: contify-opt
 ;;; Bottom-up Contification using fused Picopass + Femtopass cache (DSN-33-01)
 ;;; -----------------------------------------------------------------------
-(define-pass contify-opt : L_core (ir) -> L_core ()
-  (Expr : Expr (ir) -> Expr ()
-    (fuse-rules :order post
-      rule-contify-letrec)))
+(define (contify-opt-map-copy fn lst)
+  (let loop ((cur lst) (rev '()) (changed? #f))
+    (if (null? cur)
+        (if changed? (reverse rev) lst)
+        (let* ((x (car cur))
+               (nx (fn x)))
+          (loop (cdr cur) (cons nx rev) (or changed? (not (eq? nx x))))))))
+
+(define (contify-opt-walk-bindings bs)
+  (contify-opt-map-copy
+    (lambda (b)
+      (if (and (pair? b) (pair? (cdr b)))
+          (let* ((rhs (cadr b))
+                 (nrhs (contify-opt-walk rhs)))
+            (if (eq? nrhs rhs)
+                b
+                (if (null? (cddr b))
+                    (list (car b) nrhs)
+                    (cons (car b) (cons nrhs (cddr b))))))
+          b))
+    bs))
+
+(define (contify-opt-walk ir)
+  (cond
+    ((not (pair? ir)) ir)
+    ((or (eq? (car ir) 'quote) (eq? (car ir) 'declare)) ir)
+    ((eq? (car ir) 'letrec)
+     (if (and (pair? (cdr ir)) (list? (cadr ir)) (pair? (cddr ir)) (null? (cdddr ir)))
+         (let* ((bs (cadr ir))
+                (body (caddr ir))
+                (nbs (contify-opt-walk-bindings bs))
+                (nbody (contify-opt-walk body))
+                (lr1 (if (and (eq? nbs bs) (eq? nbody body))
+                         ir
+                         (list 'letrec nbs nbody)))
+                (res (rule-contify-letrec lr1)))
+           (if res
+               (begin
+                 (record-picopass-firing! 'rule-contify-letrec lr1 res)
+                 res)
+               lr1))
+         (contify-opt-map-copy contify-opt-walk ir)))
+    ((eq? (car ir) 'let)
+     (let* ((bs (cadr ir))
+            (body (caddr ir))
+            (nbs (contify-opt-walk-bindings bs))
+            (nbody (contify-opt-walk body)))
+       (if (and (eq? nbs bs) (eq? nbody body) (null? (cdddr ir)))
+           ir
+           (cons 'let (cons nbs (cons nbody (cdddr ir)))))))
+    ((eq? (car ir) 'lambda)
+     (let* ((params (cadr ir))
+            (bodies (cddr ir))
+            (nbodies (contify-opt-map-copy contify-opt-walk bodies)))
+       (if (eq? nbodies bodies)
+           ir
+           (cons 'lambda (cons params nbodies)))))
+    ((eq? (car ir) 'define)
+     (let* ((name (cadr ir))
+            (rest (cddr ir))
+            (nrest (contify-opt-map-copy contify-opt-walk rest)))
+       (if (eq? nrest rest)
+           ir
+           (cons 'define (cons name nrest)))))
+    (else
+     (let ((res (contify-opt-map-copy contify-opt-walk ir)))
+       res))))
+
+(define (contify-opt form)
+  (cond
+    ((not (pair? form)) form)
+    ((eq? (car form) '%program)
+     (let* ((defs (cadr form))
+            (main (caddr form))
+            (mask-pair (frontend-dirty-mask))
+            (mask-vec (and (pair? mask-pair) (car mask-pair)))
+            (main-dirty? (if (pair? mask-pair) (cdr mask-pair) #t))
+            (use-mask? (and (vector? mask-vec) (= (vector-length mask-vec) (length defs))))
+            (new-defs
+             (let loop ((ds defs) (idx 0) (rev '()) (changed? #f))
+               (if (null? ds)
+                   (if changed? (reverse rev) defs)
+                   (let* ((d (car ds))
+                          (dirty? (if use-mask? (vector-ref mask-vec idx) #t))
+                          (nd (if dirty? (contify-opt-walk d) d)))
+                     (loop (cdr ds) (+ idx 1) (cons nd rev) (or changed? (not (eq? nd d))))))))
+            (new-main (if main-dirty? (contify-opt-walk main) main)))
+       (if (and (eq? new-defs defs) (eq? new-main main))
+           form
+           (list '%program new-defs new-main))))
+    (else
+     (contify-opt-walk form))))
 
 (define (contify-expr expr)
   (contify-opt expr))

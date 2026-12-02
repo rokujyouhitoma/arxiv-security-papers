@@ -205,6 +205,7 @@
   sys-bench-passes?
   sys-clock-gettime-monotonic
   gc-current-heap-bytes
+  gc-reclaim-if-over!
   occurs-in?
   unboxed-fn?
   *top-level-vars*
@@ -234,6 +235,7 @@
   run-lir-core-fixpoint-pipeline
   lvn-all
   anf-all
+  reset-last-resolved-scope-tree!
   reset-cfa-state!
   cfa-analyze-program
   cfa-monomorphize-all
@@ -528,6 +530,8 @@
   *last-fixpoint-converged?*
   last-fixpoint-iterations
   last-fixpoint-converged?
+  frontend-dirty-mask
+  set-frontend-dirty-mask!
   resolve-fixpoint-pass-descriptor
   make-pass-descriptor-with-opts
   scope-define-opts

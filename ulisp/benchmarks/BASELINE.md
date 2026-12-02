@@ -324,4 +324,28 @@ graph TD
 | **`string_pattern_pack`** | 0.1531 s | 0.2673 s | **1.75x** | Exact Match (`16250125000`) |
 | **`coroutine_gc_churn`** | 0.0444 s | 0.1371 s | **3.09x** | Exact Match (`40000600000`) |
 
-- 実行速度での GCC `-O2` 撃破は Open Issue [#992](../../docs/issues/992-beat-gcc-execution-speed-on-lua-547-workloads.md)、コンパイラ本体メモリ削減は Open Issue [#998](../../docs/issues/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) にて継続追跡します。
+- 実行速度での GCC `-O2` 撃破は Open Issue [#992](../../docs/issues/992-beat-gcc-execution-speed-on-lua-547-workloads.md)、コンパイラ本体メモリ削減は [Issue #998 (Closed)](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) にて完了しました。
+
+---
+
+## 15. Issue #998 完了後再計測（2026-12-02 / セルフホストコンパイラ省メモリ化 ＆ GC 物理回収）
+
+- **Measurement Timestamp**: `2026-12-02T07:50:38Z`（`stage2-modular --time-passes`、`ULISP_CC_BIN=ulisp/bin/ulisp-cc bash tests/test_compile_lua.sh`、クリーン `-j4` `make -C ulisp bootstrap_modular`、`test_ulisp_cc_native`、`make -C ulisp test`）
+- 本節は [Issue #998](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md)（`133e/f` ビットセット生存解析・`pm-run-lir-core/frontend-dirty-fixpoint` シンボルセンチネル有効化・`050_cp0`/`060_lvn`/`080_annotator`/`100_contify` Copy-on-Change ＆ハッシュ化・x86-64 GC ランタイム 14 GPR 退避＋Remset 4096 超過フォールバック＋Major GC＋`sys_madvise(MADV_DONTNEED)`・`gc-reclaim-if-over! 128` 段階回収）完了後の最終実測値です。
+
+### (1) セルフホストコンパイラ 単体モジュール別 MaxRSS / Heap / Wall 比較
+
+| モジュール (`ulisp/build/*_in.scm`) | 変更前 MaxRSS (`ulisp-boot`) | 変更後 MaxRSS (`stage2-modular`) | 削減率 | 変更前 Heap | 変更後 Heap | 変更前 Wall | 変更後 Wall |
+| :--- | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
+| `backend_passes` | 6,883 MB | **827.0 MB** (`846,864 KB`) | **-87.7%** | 6,848 MB | **3,186 MB** (`3,185,630 KB`) | 25.20 s | **11.42 s** (-54.7%) |
+| `frontend_passes` | 6,074 MB | **805.7 MB** (`825,008 KB`) | **-86.4%** | 6,053 MB | **2,980 MB** (`2,980,332 KB`) | 30.81 s | **11.53 s** (-62.6%) |
+| `lir_passes` | 4,867 MB | **801.8 MB** (`821,040 KB`) | **-83.1%** | 4,838 MB | **2,516 MB** (`2,515,566 KB`) | 17.35 s | **7.51 s** (-56.7%) |
+| `compiler_base` | 4,715 MB | **1,005.9 MB** (`1,030,096 KB`) | **-78.2%** | 4,678 MB | **3,314 MB** (`3,313,585 KB`) | 17.16 s | **10.14 s** (-40.9%) |
+
+### (2) `bin/ulisp-cc`（Lua 5.4.7 33 TU）＆ 並列 3-Stage ブートストラップ実測
+
+| ワークロード | 変更前 | 変更後 | 削減・改善 | 検証結果 |
+| :--- | ---: | ---: | :---: | :--- |
+| **クリーン `-j4` 3-Stage モジュラーブートストラップ** (`bootstrap_modular`) | 4 並列不可 (`MEM_PER_JOB=7000 MB`, 12 GB 環境 `-j1`) | **Wall = 67.34 s** / 単体ピーク **1,007.3 MB** (`1,031,520 KB`, **`-j4` 並列**) | **約 7× 省メモリ + 4 並列安全完走** | Stage 2 == Stage 3 全 5 モジュール完全一致 |
+| **`bin/ulisp-cc` Lua 5.4.7 33 TU コンパイル** (`test_compile_lua.sh`) | 1,757 MB (`ULISP_CC_MEM_PER_JOB=3000 MB`) | **839.4 MB** (`859,512 KB`, `Wall = 10.68 s`, `MEM_PER_JOB=1200 MB`) | **-52.3%** (`< 1.0 GB` 達成) | 33/33 `.o` & ELF `100% SHA-256` 一致・11/11 smoke・`test_lua_e2e` 171/171 PASS |
+| **`test_ulisp_cc_native` ベンチマーク** (`FUZZ=500` / Lua 33 TU) | — | **4.619 s** (対 `gosh` 24.04×) / **4.549 s** (対 `gosh` 13.22×) | **13.22×–24.04× 高速** | `ALL Issue #932 Native AOT Driver Checks PASSED` |

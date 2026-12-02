@@ -522,13 +522,13 @@ verify_and_promote() {
 
 if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     CPU_JOBS="$(nproc 2>/dev/null || echo 4)"
-    MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-7000}"
+    MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-2000}"
     if [ -n "${BOOTSTRAP_JOBS:-}" ]; then
         JOBS="$BOOTSTRAP_JOBS"
     elif [ -r /proc/meminfo ]; then
         MEM_AVAIL_KB="$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
         if [ "${MEM_AVAIL_KB:-0}" -gt 0 ]; then
-            # Reserve ~7.0 GB per concurrent (!gc none) compiler process (backend_passes peaks ~6.7 GB RSS; see Issue #998)
+            # Reserve ~2.0 GB per concurrent compiler process (modules peak ~0.80-1.01 GB RSS; see Issue #998)
             MEM_JOBS=$(( MEM_AVAIL_KB / (MEM_PER_JOB_MB * 1024) ))
             if [ "$MEM_JOBS" -lt 1 ]; then
                 MEM_JOBS=1

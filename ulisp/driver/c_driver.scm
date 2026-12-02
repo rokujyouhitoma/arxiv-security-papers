@@ -1326,7 +1326,12 @@
                                  #f
                                  (string-append (%c-drv-strip-ext (%c-drv-basename src))
                                                 (if (eq? target 'c) ".c" ".s"))))))
-            (c-compile-translation-unit src tgt-out opts)))
+            (c-compile-translation-unit src tgt-out opts)
+            (reset-cfa-state!)
+            (reset-analysis-cache!)
+            (femto-cache-reset!)
+            (reset-pass-timings!)
+            (gc-reclaim-if-over! 128)))
         inputs)
        0)
 
@@ -1353,7 +1358,12 @@
                       (if (file-exists? tmp-c) (delete-file tmp-c))
                       (if (not (= rc 0))
                           (%c-drv-error! "C99-DRV-003" "Portable C object compilation failed" tgt-out))))
-                  (c-compile-translation-unit src tgt-out opts))))
+                  (c-compile-translation-unit src tgt-out opts))
+              (reset-cfa-state!)
+              (reset-analysis-cache!)
+              (femto-cache-reset!)
+              (reset-pass-timings!)
+              (gc-reclaim-if-over! 128)))
           inputs)
          0))
 

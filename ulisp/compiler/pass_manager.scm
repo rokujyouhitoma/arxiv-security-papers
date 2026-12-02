@@ -1298,6 +1298,16 @@
                       output-ast)
                   output-ast)))))))
 
+(define (pm-post-pass-cleanup! pid)
+  (cond
+    ((eq? pid 'pass-040-analysis)
+     (reset-last-resolved-scope-tree!))
+    ((eq? pid 'pass-100-contify)
+     (femto-cache-reset!))
+    ((eq? pid 'pass-110-closure-convert)
+     (reset-cfa-state!)))
+  (gc-reclaim-if-over! 128))
+
 (define (run-pass-pipeline forms verify-mode trace-mode)
   (if (null? (car *pass-registry*))
       (init-default-pass-registry!))
@@ -1345,10 +1355,11 @@
                              (if (pair? (cdr ordered))
                                  (run-pass-fixpoint-opts ordered current-ast
                                                          (list ':max-iterations (frontend-fixpoint-max-iterations)
-                                                               ':equiv? equal?
+                                                               ':equiv? *pm-default-equiv*
                                                                ':verify verify-mode
                                                                ':trace trace-mode))
                                  (run-single-pass (car ordered) current-ast verify-mode trace-mode))))
+                       (pm-post-pass-cleanup! 'frontend-fixpoint)
                        (loop rem next-ast)))))
               ((and (>= opt-level 2) (lir-core-fixpoint-pass-id? (pass-id (car ps))))
                (let collect ((rem ps) (cluster '()))
@@ -1359,13 +1370,16 @@
                              (if (pair? (cdr ordered))
                                  (run-pass-fixpoint-opts ordered current-ast
                                                          (list ':max-iterations (lir-core-fixpoint-max-iterations)
-                                                               ':equiv? equal?
+                                                               ':equiv? *pm-default-equiv*
                                                                ':verify verify-mode
                                                                ':trace trace-mode))
                                  (run-single-pass (car ordered) current-ast verify-mode trace-mode))))
+                       (pm-post-pass-cleanup! 'lir-core-fixpoint)
                        (loop rem next-ast)))))
               (else
-               (let ((next-ast (run-single-pass (car ps) current-ast verify-mode trace-mode)))
+               (let* ((desc (car ps))
+                      (next-ast (run-single-pass desc current-ast verify-mode trace-mode)))
+                 (pm-post-pass-cleanup! (pass-id desc))
                  (loop (cdr ps) next-ast)))))))))
 
 ;;; -----------------------------------------------------------------------
@@ -1430,10 +1444,11 @@
                              (if (pair? (cdr ordered))
                                  (run-pass-fixpoint-opts ordered current-ast
                                                          (list ':max-iterations (frontend-fixpoint-max-iterations)
-                                                               ':equiv? equal?
+                                                               ':equiv? *pm-default-equiv*
                                                                ':verify verify-mode
                                                                ':trace trace-mode))
-                                 (run-single-pass (car ordered) current-ast verify-mode trace-mode))))
+                                  (run-single-pass (car ordered) current-ast verify-mode trace-mode))))
+                       (pm-post-pass-cleanup! 'frontend-fixpoint)
                        (loop rem next-ast)))))
               ((and (>= opt-level 2) (lir-core-fixpoint-pass-id? (car ids)))
                (let collect ((rem ids) (cluster '()))
@@ -1444,14 +1459,16 @@
                              (if (pair? (cdr ordered))
                                  (run-pass-fixpoint-opts ordered current-ast
                                                          (list ':max-iterations (lir-core-fixpoint-max-iterations)
-                                                               ':equiv? equal?
+                                                               ':equiv? *pm-default-equiv*
                                                                ':verify verify-mode
                                                                ':trace trace-mode))
                                  (run-single-pass (car ordered) current-ast verify-mode trace-mode))))
+                       (pm-post-pass-cleanup! 'lir-core-fixpoint)
                        (loop rem next-ast)))))
               (else
                (let* ((desc (lookup-pass (car ids)))
                       (next-ast (run-single-pass desc current-ast verify-mode trace-mode)))
+                 (pm-post-pass-cleanup! (pass-id desc))
                  (loop (cdr ids) next-ast)))))))))
 
 (define (run-current-pipeline forms verify-mode trace-mode)
@@ -1462,11 +1479,301 @@
 ;;; -----------------------------------------------------------------------
 
 (define *default-fixpoint-max-iterations* 32)
+(define *pm-default-equiv* 'pm-default-equal?)
 (define *last-fixpoint-iterations* (cons 0 '()))
 (define *last-fixpoint-converged?* (cons #t '()))
+(define *frontend-dirty-mask* (cons #f '()))
 
 (define (last-fixpoint-iterations) (car *last-fixpoint-iterations*))
 (define (last-fixpoint-converged?) (car *last-fixpoint-converged?*))
+(define (frontend-dirty-mask) (car *frontend-dirty-mask*))
+(define (set-frontend-dirty-mask! v) (set-car! *frontend-dirty-mask* v))
+
+(define (pm-list-replace-clause clauses key new-clause)
+  (let loop ((cs clauses) (acc '()))
+    (if (null? cs)
+        (reverse acc)
+        (let ((c (car cs)))
+          (if (and (pair? c) (eq? (car c) key))
+              (loop (cdr cs) (cons new-clause acc))
+              (loop (cdr cs) (cons c acc)))))))
+
+(define (pm-lir-core-dirty-fixpoint? descs initial-ast equiv-fn verify-mode trace-mode)
+  (and (pair? descs)
+       (let loop ((ds descs))
+         (or (null? ds)
+             (and (let ((id (pass-id (car ds))))
+                    (or (eq? id 'pass-128-lir-branch-fusion)
+                        (eq? id 'pass-133-lir-peephole)))
+                  (loop (cdr ds)))))
+       (pair? initial-ast)
+       (eq? (car initial-ast) '%lir-program)
+       (assq '%lir-functions (cdr initial-ast))
+       (not verify-mode)
+       (not trace-mode)
+       (not (verify-each-pass-vm-vectors))
+       (not (self-sast-enabled?))
+       (not (pipeline-print-after-all?))
+       (not (pipeline-dump-ir))
+       (or (eq? equiv-fn *pm-default-equiv*) (not equiv-fn) (eq? equiv-fn equal?))))
+
+(define (pm-run-lir-core-dirty-fixpoint descs initial-ast max-iters verify-mode trace-mode on-limit)
+  (let* ((fns-c (assq '%lir-functions (cdr initial-ast)))
+         (orig-fns (cdr fns-c))
+         (nf (length orig-fns))
+         (fn-vec (list->vector orig-fns))
+         (dirty-vec (make-vector nf #t))
+         (main-box (cons (assq '%lir-main (cdr initial-ast)) '()))
+         (main-dirty-box (cons (if (car main-box) #t #f) '()))
+         (sp-box (cons (assq 'stackmaps (cdr initial-ast)) '())))
+    (let iter-loop ((iter 0) (cur-ast initial-ast))
+      (if (>= iter max-iters)
+          (begin
+            (set-car! *last-fixpoint-iterations* iter)
+            (set-car! *last-fixpoint-converged?* #f)
+            (if (eq? on-limit 'error)
+                (raise (list 'fixpoint-max-iterations-error iter))
+                cur-ast))
+          (if (= iter 0)
+              (let pass-loop ((ps descs) (s-ast cur-ast))
+                (if (null? ps)
+                    (let ((next-iter (+ iter 1)))
+                      (if (eq? s-ast cur-ast)
+                          (begin
+                            (set-car! *last-fixpoint-iterations* next-iter)
+                            (set-car! *last-fixpoint-converged?* #t)
+                            s-ast)
+                          (let* ((nfns-c (assq '%lir-functions (cdr s-ast)))
+                                 (nfns (if nfns-c (cdr nfns-c) '()))
+                                 (nmain-c (assq '%lir-main (cdr s-ast)))
+                                 (nsp-c (assq 'stackmaps (cdr s-ast)))
+                                 (any-fn-dirty-box (cons #f '())))
+                            (if (= (length nfns) nf)
+                                (let cmp-loop ((xs nfns) (i 0))
+                                  (if (pair? xs)
+                                      (let ((new-f (car xs))
+                                            (old-f (vector-ref fn-vec i)))
+                                        (if (eq? new-f old-f)
+                                            (vector-set! dirty-vec i #f)
+                                            (begin
+                                              (vector-set! fn-vec i new-f)
+                                              (vector-set! dirty-vec i #t)
+                                              (set-car! any-fn-dirty-box #t)))
+                                        (cmp-loop (cdr xs) (+ i 1)))))
+                                (set-car! any-fn-dirty-box #t))
+                            (if (and nmain-c (not (eq? nmain-c (car main-box))))
+                                (begin
+                                  (set-car! main-box nmain-c)
+                                  (set-car! main-dirty-box #t))
+                                (set-car! main-dirty-box #f))
+                            (if nsp-c (set-car! sp-box nsp-c))
+                            (if (and (= (length nfns) nf)
+                                     (not (car any-fn-dirty-box))
+                                     (not (car main-dirty-box)))
+                                (begin
+                                  (set-car! *last-fixpoint-iterations* next-iter)
+                                  (set-car! *last-fixpoint-converged?* #t)
+                                  s-ast)
+                                (if (= (length nfns) nf)
+                                    (begin
+                                      (gc-reclaim-if-over! 128)
+                                      (iter-loop next-iter s-ast))
+                                    (run-pass-fixpoint-opts descs s-ast
+                                                            (list ':max-iterations (- max-iters next-iter)
+                                                                  ':equiv? *pm-default-equiv*
+                                                                  ':verify verify-mode
+                                                                  ':trace trace-mode
+                                                                  ':on-limit on-limit)))))))
+                    (pass-loop (cdr ps)
+                               (run-single-pass (car ps) s-ast verify-mode trace-mode))))
+              (let* ((dirty-pair
+                      (let collect ((i (- nf 1)) (fns '()) (idxs '()))
+                        (if (< i 0)
+                            (cons fns idxs)
+                            (if (vector-ref dirty-vec i)
+                                (collect (- i 1) (cons (vector-ref fn-vec i) fns) (cons i idxs))
+                                (collect (- i 1) fns idxs)))))
+                     (dirty-fns (car dirty-pair))
+                     (dirty-idxs (cdr dirty-pair))
+                     (sub-main (if (car main-dirty-box) (car main-box) '(%lir-main (frame-size 0) (body))))
+                     (sub-sp (if (car sp-box) (car sp-box) '(stackmaps ())))
+                     (sub-fns (cons '%lir-functions dirty-fns))
+                     (sub-ast (list '%lir-program '(strings ()) sub-sp sub-fns sub-main)))
+                (let pass-loop ((ps descs) (s-ast sub-ast))
+                  (if (null? ps)
+                      (let ((next-iter (+ iter 1)))
+                        (if (eq? s-ast sub-ast)
+                            (begin
+                              (set-car! *last-fixpoint-iterations* next-iter)
+                              (set-car! *last-fixpoint-converged?* #t)
+                              cur-ast)
+                            (let* ((sub-fns-c (assq '%lir-functions (cdr s-ast)))
+                                   (sub-fns (if sub-fns-c (cdr sub-fns-c) '()))
+                                   (sub-main-c (assq '%lir-main (cdr s-ast)))
+                                   (sub-sp-c (assq 'stackmaps (cdr s-ast)))
+                                   (any-fn-dirty-box (cons #f '())))
+                              (let clr ((i 0))
+                                (if (< i nf)
+                                    (begin (vector-set! dirty-vec i #f) (clr (+ i 1)))))
+                              (let splice ((fs sub-fns) (is dirty-idxs))
+                                (if (and (pair? fs) (pair? is))
+                                    (let ((idx (car is))
+                                          (nf-item (car fs)))
+                                      (if (not (eq? nf-item (vector-ref fn-vec idx)))
+                                          (begin
+                                            (vector-set! fn-vec idx nf-item)
+                                            (vector-set! dirty-vec idx #t)
+                                            (set-car! any-fn-dirty-box #t)))
+                                      (splice (cdr fs) (cdr is)))))
+                              (if (and (car main-dirty-box) sub-main-c (not (eq? sub-main-c (car main-box))))
+                                  (set-car! main-box sub-main-c)
+                                  (set-car! main-dirty-box #f))
+                              (let* ((sp-changed? (and (car sp-box) sub-sp-c (not (eq? sub-sp-c (car sp-box)))))
+                                     (_upd-sp (if sp-changed? (set-car! sp-box sub-sp-c)))
+                                     (c0 (cdr cur-ast))
+                                     (c1 (if (car any-fn-dirty-box)
+                                             (pm-list-replace-clause c0 '%lir-functions (cons '%lir-functions (vector->list fn-vec)))
+                                             c0))
+                                     (c2 (if (car main-dirty-box)
+                                             (pm-list-replace-clause c1 '%lir-main (car main-box))
+                                             c1))
+                                     (c3 (if sp-changed?
+                                             (pm-list-replace-clause c2 'stackmaps (car sp-box))
+                                             c2))
+                                     (next-ast (if (eq? c3 c0) cur-ast (cons '%lir-program c3))))
+                                (if (and (not (car any-fn-dirty-box))
+                                         (not (car main-dirty-box)))
+                                    (begin
+                                      (set-car! *last-fixpoint-iterations* next-iter)
+                                      (set-car! *last-fixpoint-converged?* #t)
+                                      next-ast)
+                                    (begin
+                                      (gc-reclaim-if-over! 128)
+                                      (iter-loop next-iter next-ast)))))))
+                      (pass-loop (cdr ps)
+                                 (run-single-pass (car ps) s-ast verify-mode trace-mode))))))))))
+
+(define (pm-frontend-dirty-fixpoint? descs initial-ast equiv-fn verify-mode trace-mode)
+  (and (pair? descs)
+       (let loop ((ds descs))
+         (or (null? ds)
+             (and (frontend-fixpoint-pass-id? (pass-id (car ds)))
+                  (loop (cdr ds)))))
+       (pair? initial-ast)
+       (eq? (car initial-ast) '%program)
+       (pair? (cdr initial-ast))
+       (list? (cadr initial-ast))
+       (pair? (cddr initial-ast))
+       (not verify-mode)
+       (not trace-mode)
+       (not (pipeline-print-after-all?))
+       (not (pipeline-dump-ir))
+       (or (eq? equiv-fn *pm-default-equiv*) (not equiv-fn) (eq? equiv-fn equal?))))
+
+(define (pm-mark-dirty-defs! dirty-vec nd old-defs new-defs)
+  (let ((any-box (cons #f '())))
+    (if (= (length new-defs) nd)
+        (let loop ((os old-defs) (ns new-defs) (i 0))
+          (if (pair? os)
+              (begin
+                (if (not (eq? (car ns) (car os)))
+                    (begin
+                      (vector-set! dirty-vec i #t)
+                      (set-car! any-box #t)))
+                (loop (cdr os) (cdr ns) (+ i 1)))))
+        (let fill ((i 0))
+          (if (< i nd)
+              (begin (vector-set! dirty-vec i #t) (fill (+ i 1)))
+              (set-car! any-box #t))))
+    (car any-box)))
+
+(define (pm-run-frontend-dirty-fixpoint descs initial-ast max-iters verify-mode trace-mode on-limit)
+  (let* ((orig-defs (cadr initial-ast))
+         (nd (length orig-defs))
+         (dirty-vec (make-vector nd #t))
+         (main-dirty-box (cons #t '())))
+    (let iter-loop ((iter 0) (cur-ast initial-ast))
+      (if (>= iter max-iters)
+          (begin
+            (set-car! *last-fixpoint-iterations* iter)
+            (set-car! *last-fixpoint-converged?* #f)
+            (if (eq? on-limit 'error)
+                (raise (list 'fixpoint-max-iterations-error iter))
+                cur-ast))
+          (let* ((start-defs (if (and (pair? cur-ast) (eq? (car cur-ast) '%program)) (cadr cur-ast) '()))
+                 (start-main (if (and (pair? cur-ast) (eq? (car cur-ast) '%program)) (caddr cur-ast) #f))
+                 (step-dirty (if (= iter 0) #f (make-vector nd #f)))
+                 (step-main-dirty-box (cons (= iter 0) '())))
+            (if (and (> iter 0) (= (length start-defs) nd))
+                (let cp ((i 0))
+                  (if (< i nd)
+                      (begin
+                        (vector-set! step-dirty i (vector-ref dirty-vec i))
+                        (cp (+ i 1)))))
+                (if (> iter 0)
+                    (let fl ((i 0))
+                      (if (< i nd)
+                          (begin (vector-set! step-dirty i #t) (fl (+ i 1)))))))
+            (if (> iter 0)
+                (set-car! step-main-dirty-box (car main-dirty-box)))
+            (let pass-loop ((ps descs) (s-ast cur-ast))
+              (if (null? ps)
+                  (let ((next-iter (+ iter 1)))
+                    (if (eq? s-ast cur-ast)
+                        (begin
+                          (set-car! *last-fixpoint-iterations* next-iter)
+                          (set-car! *last-fixpoint-converged?* #t)
+                          cur-ast)
+                        (let* ((end-defs (if (and (pair? s-ast) (eq? (car s-ast) '%program)) (cadr s-ast) '()))
+                               (end-main (if (and (pair? s-ast) (eq? (car s-ast) '%program)) (caddr s-ast) #f))
+                               (len-ok? (and (= (length start-defs) nd) (= (length end-defs) nd))))
+                          (if (not len-ok?)
+                              (run-pass-fixpoint-opts descs s-ast
+                                                      (list ':max-iterations (- max-iters next-iter)
+                                                            ':equiv? *pm-default-equiv*
+                                                            ':verify verify-mode
+                                                            ':trace trace-mode
+                                                            ':on-limit on-limit))
+                              (begin
+                                (let clr ((i 0))
+                                  (if (< i nd)
+                                      (begin (vector-set! dirty-vec i #f) (clr (+ i 1)))))
+                                (let ((any-d? (pm-mark-dirty-defs! dirty-vec nd start-defs end-defs))
+                                      (m-d? (not (eq? end-main start-main))))
+                                  (set-car! main-dirty-box m-d?)
+                                  (if (and (not any-d?) (not m-d?))
+                                      (begin
+                                        (set-car! *last-fixpoint-iterations* next-iter)
+                                        (set-car! *last-fixpoint-converged?* #t)
+                                        s-ast)
+                                      (begin
+                                        (gc-reclaim-if-over! 128)
+                                        (iter-loop next-iter s-ast)))))))))
+                  (let* ((pdesc (car ps))
+                         (pid (pass-id pdesc))
+                         (use-mask? (and (> iter 0)
+                                         (or (eq? pid 'pass-050-cp0)
+                                             (eq? pid 'pass-060-lvn))))
+                         (next-s-ast
+                          (if use-mask?
+                              (begin
+                                (set-frontend-dirty-mask! (cons step-dirty (car step-main-dirty-box)))
+                                (guard (ex (else (set-frontend-dirty-mask! #f) (raise ex)))
+                                  (let ((r (run-single-pass pdesc s-ast verify-mode trace-mode)))
+                                    (set-frontend-dirty-mask! #f)
+                                    r)))
+                              (begin
+                                (set-frontend-dirty-mask! #f)
+                                (run-single-pass pdesc s-ast verify-mode trace-mode)))))
+                    (if (and (> iter 0)
+                             (not (eq? next-s-ast s-ast))
+                             (pair? s-ast) (eq? (car s-ast) '%program)
+                             (pair? next-s-ast) (eq? (car next-s-ast) '%program))
+                        (begin
+                          (pm-mark-dirty-defs! step-dirty nd (cadr s-ast) (cadr next-s-ast))
+                          (if (not (eq? (caddr next-s-ast) (caddr s-ast)))
+                              (set-car! step-main-dirty-box #t))))
+                    (pass-loop (cdr ps) next-s-ast)))))))))
 
 (define (resolve-fixpoint-pass-descriptor spec)
   (cond
@@ -1485,7 +1792,7 @@
 (define (parse-fixpoint-opts opts)
   (let loop ((rem opts)
              (max-iters *default-fixpoint-max-iterations*)
-             (equiv-fn equal?)
+             (equiv-fn *pm-default-equiv*)
              (verify-mode #f)
              (trace-mode #f)
              (on-limit 'return)
@@ -1531,25 +1838,37 @@
          (descs (map resolve-fixpoint-pass-descriptor pass-specs)))
     (if (< max-iters 0)
         (error "run-pass-fixpoint: max-iterations must be non-negative" max-iters))
-    (let iter-loop ((iter 0) (ast initial-ast))
-      (if (>= iter max-iters)
-          (begin
-            (set-car! *last-fixpoint-iterations* iter)
-            (set-car! *last-fixpoint-converged?* #f)
-            (if (eq? on-limit 'error)
-                (raise (list 'fixpoint-max-iterations-error iter))
-                ast))
-          (let pass-loop ((ps descs) (cur-ast ast))
-            (if (null? ps)
-                (let ((next-iter (+ iter 1)))
-                  (if (equiv-fn cur-ast ast)
-                      (begin
-                        (set-car! *last-fixpoint-iterations* next-iter)
-                        (set-car! *last-fixpoint-converged?* #t)
-                        cur-ast)
-                      (iter-loop next-iter cur-ast)))
-                (pass-loop (cdr ps)
-                           (run-single-pass (car ps) cur-ast verify-mode trace-mode))))))))
+    (cond
+      ((and (> max-iters 0)
+            (pm-lir-core-dirty-fixpoint? descs initial-ast equiv-fn verify-mode trace-mode))
+       (pm-run-lir-core-dirty-fixpoint descs initial-ast max-iters verify-mode trace-mode on-limit))
+      ((and (> max-iters 0)
+            (pm-frontend-dirty-fixpoint? descs initial-ast equiv-fn verify-mode trace-mode))
+       (pm-run-frontend-dirty-fixpoint descs initial-ast max-iters verify-mode trace-mode on-limit))
+      (else
+       (let iter-loop ((iter 0) (ast initial-ast))
+         (if (>= iter max-iters)
+             (begin
+               (set-car! *last-fixpoint-iterations* iter)
+               (set-car! *last-fixpoint-converged?* #f)
+               (if (eq? on-limit 'error)
+                   (raise (list 'fixpoint-max-iterations-error iter))
+                   ast))
+             (let pass-loop ((ps descs) (cur-ast ast))
+               (if (null? ps)
+                   (let ((next-iter (+ iter 1)))
+                     (if (if (or (eq? equiv-fn *pm-default-equiv*) (not equiv-fn))
+                             (equal? cur-ast ast)
+                             (equiv-fn cur-ast ast))
+                         (begin
+                           (set-car! *last-fixpoint-iterations* next-iter)
+                           (set-car! *last-fixpoint-converged?* #t)
+                           cur-ast)
+                         (begin
+                           (gc-reclaim-if-over! 128)
+                           (iter-loop next-iter cur-ast))))
+                   (pass-loop (cdr ps)
+                              (run-single-pass (car ps) cur-ast verify-mode trace-mode))))))))))
 
 (define run-pass-fixpoint
   (case-lambda
@@ -1596,7 +1915,7 @@
            forms
            (run-pass-fixpoint active-ids forms
                               ':max-iterations max-iters
-                              ':equiv? equal?))))))
+                              ':equiv? *pm-default-equiv*))))))
 
 (define *lir-core-fixpoint-max-iterations* (cons 4 '()))
 (define (lir-core-fixpoint-max-iterations) (car *lir-core-fixpoint-max-iterations*))
@@ -1632,7 +1951,7 @@
            lir
            (run-pass-fixpoint active-ids lir
                               ':max-iterations max-iters
-                              ':equiv? equal?))))))
+                              ':equiv? *pm-default-equiv*))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 8. Default Pass Registry Initialization

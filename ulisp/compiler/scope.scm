@@ -57,6 +57,9 @@
 (define (get-last-resolved-scope-tree)
   (car *last-resolved-scope-tree*))
 
+(define (reset-last-resolved-scope-tree!)
+  (set-car! *last-resolved-scope-tree* #f))
+
 (define (make-scope-node parent kind)
   (list 'scope-node
         parent
@@ -483,7 +486,7 @@
     power-assert-report dump-lir-unbound-variable-diagnostic
     %raw-load %raw-load-u8 %raw-store! %raw-syscall %raw-add %raw-sub %raw-mul %raw-cmp
     %ptr-add %ptr-tag %ptr-untag %ptr-tag-add %to-raw %to-fixnum %box-fixnum %unbox-fixnum
-    %num-args %get-rsp %get-heap-ptr %get-heap-limit-ptr %get-gc-state-ptr %get-safepoint-flag-ptr %get-environ-ptr %get-symtab-bounds %get-stackmap-table %get-initial-heap-ptr %get-initial-heap sys-initial-heap
+    %num-args %get-rsp %get-heap-ptr %get-heap-limit-ptr %get-gc-state-ptr %get-safepoint-flag-ptr %get-environ-ptr %get-symtab-bounds %get-stackmap-table %get-initial-heap-ptr %get-initial-heap sys-initial-heap gc-reclaim-if-over!
     %memory-fence %atomic-cas!))
 
 (define (scope-primitive-symbol? sym)

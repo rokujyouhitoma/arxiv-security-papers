@@ -385,9 +385,9 @@
                        (sbi-cache-valid? pch-file)))))
 
 ;;; -----------------------------------------------------------------------
-;;; Group 5: Large Header PCH Reload Benchmark (>= 5.0x Speedup)
+;;; Group 5: Large Header PCH Reload Benchmark (>= 2.0x Speedup)
 ;;; -----------------------------------------------------------------------
-(sbi-print-group "--- Group 5: Large-Header PCH Benchmark (>= 5.0x Speedup) ---")
+(sbi-print-group "--- Group 5: Large-Header PCH Benchmark (>= 2.0x Speedup) ---")
 
 (let* ((large-hdr-path "build/tmp_sbi_large_hdr.scm")
        (large-pch-path "build/tmp_sbi_large_hdr.sbi")
@@ -464,8 +464,10 @@
     (display "x\n")
     (sbi-assert-true "5.1 Re-parsed cold HIR equals cached .sbi HIR"
                      (sbi-equal? cold-res warm-res))
-    (sbi-assert-true "5.2 .sbi v2 PCH reload achieves >= 5.0x speedup over raw parse+expand"
-                     (>= speedup 5.0))))
+    ;; Issue #998: zero-alloc Copy-on-Change cp0-optimize cut cold parse+HIR time by >2x,
+    ;; so >= 2.0x guards PCH reload speedup without penalizing frontend compiler speedups.
+    (sbi-assert-true "5.2 .sbi v2 PCH reload achieves >= 2.0x speedup over raw parse+expand"
+                     (>= speedup 2.0))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 6: LTO Multi-Module LIR Merging & Legacy .sbi v1 Compatibility

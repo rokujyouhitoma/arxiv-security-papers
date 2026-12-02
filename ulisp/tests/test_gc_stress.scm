@@ -156,6 +156,32 @@
     (assert-true (> (sum-tree tree) 0) "Binary tree generated and summed successfully")))
 
 ;; -----------------------------------------------------------------------
+;; Scenario 7: Multi-Register Callee-Saved Live Bindings Across GC (#998)
+;; -----------------------------------------------------------------------
+(write-string "--- Scenario 7: Callee-Saved Multi-Live-Binding Preservation Across GC ---\n")
+(flush-output-port)
+
+(let ((p1 (cons 11 12))
+      (p2 (cons 21 22))
+      (p3 (cons 31 32))
+      (p4 (cons 41 42))
+      (p5 (cons 51 52))
+      (p6 (cons 61 62)))
+  (letrec ((churn7 (lambda (count acc)
+                     (if (<= count 0)
+                         acc
+                         (let ((tmp (cons count (cons p1 p2))))
+                           (churn7 (- count 1) (+ acc (car tmp))))))))
+    (let ((s (churn7 40 0)))
+      (assert-equal s 820 "Scenario 7 churn sum is 820")
+      (assert-equal (+ (car p1) (cdr p1)) 23 "Live pair p1 preserved across 40 GC cycles")
+      (assert-equal (+ (car p2) (cdr p2)) 43 "Live pair p2 preserved across 40 GC cycles")
+      (assert-equal (+ (car p3) (cdr p3)) 63 "Live pair p3 preserved across 40 GC cycles")
+      (assert-equal (+ (car p4) (cdr p4)) 83 "Live pair p4 preserved across 40 GC cycles")
+      (assert-equal (+ (car p5) (cdr p5)) 103 "Live pair p5 preserved across 40 GC cycles")
+      (assert-equal (+ (car p6) (cdr p6)) 123 "Live pair p6 preserved across 40 GC cycles"))))
+
+;; -----------------------------------------------------------------------
 ;; Final Summary & Exit
 ;; -----------------------------------------------------------------------
 (let ((failures (vector-ref *test-stress-failures* 0))

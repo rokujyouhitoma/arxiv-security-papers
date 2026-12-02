@@ -1909,7 +1909,7 @@ build/scheme-stage3: build/ulisp_stdlib.o build/stage3_compiler.o
 stage3: build/scheme-stage3
 bootstrap_stage3: stage3
 
-BOOTSTRAP_MEM_PER_JOB_MB ?= 7000
+BOOTSTRAP_MEM_PER_JOB_MB ?= 2000
 BOOTSTRAP_JOBS ?= $(shell cpu=$$(nproc 2>/dev/null || echo 4); mem_kb=$$(awk '/^MemAvailable:/ {print $$2; exit}' /proc/meminfo 2>/dev/null || echo 0); if [ "$${mem_kb:-0}" -gt 0 ]; then mj=$$(( mem_kb / ($(BOOTSTRAP_MEM_PER_JOB_MB) * 1024) )); [ "$$mj" -lt 1 ] && mj=1; [ "$$mj" -lt "$$cpu" ] && echo "$$mj" || echo "$$cpu"; else echo "$$cpu"; fi)
 BOOTSTRAP_JFLAG = $(if $(filter -j% --jobserver%,$(MAKEFLAGS)),,-j$(BOOTSTRAP_JOBS))
 

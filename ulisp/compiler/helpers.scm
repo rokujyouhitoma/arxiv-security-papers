@@ -347,7 +347,8 @@
       expt
       %synapse-safepoint-poll!
       synapse-safepoint-poll!
-      %safepoint-poll!)
+      %safepoint-poll!
+      gc-reclaim-if-over!)
      #t)
     (else #f)))
 
@@ -1747,6 +1748,7 @@
     (sys-bench-passes? . "sys-bench-passes?")
     (sys-clock-gettime-monotonic . "sys-clock-gettime-monotonic")
     (gc-current-heap-bytes . "gc-current-heap-bytes")
+    (gc-reclaim-if-over! . "gc-reclaim-if-over!")
     (ulisp_arity_error . "ulisp_arity_error")
     (L_cst . "L_cst")
     (L_src . "L_src")
@@ -2282,6 +2284,9 @@
 
 (define (gc-current-heap-bytes)
   0)
+
+(define (gc-reclaim-if-over! threshold-mb)
+  #f)
 
 (define (sys-getenv name)
   #f)

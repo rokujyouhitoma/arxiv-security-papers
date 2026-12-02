@@ -383,7 +383,7 @@ done
 if [ "${#MISSING_OBJS[@]}" -gt 0 ]; then
   if [ -z "${JOBS:-}" ]; then
     CPU_JOBS="$(nproc 2>/dev/null || echo 4)"
-    ULISP_CC_MEM_PER_JOB_MB="${ULISP_CC_MEM_PER_JOB_MB:-3000}"
+    ULISP_CC_MEM_PER_JOB_MB="${ULISP_CC_MEM_PER_JOB_MB:-1200}"
     if [ -r /proc/meminfo ]; then
       MEM_AVAIL_KB="$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
       if [ "${MEM_AVAIL_KB:-0}" -gt 0 ]; then

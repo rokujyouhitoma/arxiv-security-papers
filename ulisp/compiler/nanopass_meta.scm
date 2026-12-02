@@ -2277,22 +2277,35 @@
   (cond
     ((and (pair? ir) (eq? (car ir) '%lir-program))
      (let* ((rest (cdr ir))
-            (strings-entry (or (assq 'strings rest) '(strings ())))
-            (data-entry (assq 'data rest))
-            (stackmaps-entry (or (assq 'stackmaps rest) '(stackmaps ())))
-            (functions-clause (or (assq '%lir-functions rest) '(%lir-functions)))
-            (main-clause (or (assq '%lir-main rest) '(%lir-main (frame-size 0) (body))))
-            (extra-clauses (%nanopass-extra-program-clauses rest '(strings data stackmaps %lir-functions %lir-main)))
+            (functions-clause (assq '%lir-functions rest))
+            (main-clause (assq '%lir-main rest))
             (raw-funcs (if (and (pair? functions-clause) (eq? (car functions-clause) '%lir-functions))
                            (cdr functions-clause)
                            '()))
-            (opt-funcs (map (lambda (f) (nanopass-optimize-function-body opt-proc f)) raw-funcs))
-            (opt-main (nanopass-optimize-main-body opt-proc main-clause)))
-       (append
-        (if data-entry
-            (list '%lir-program strings-entry data-entry stackmaps-entry (cons '%lir-functions opt-funcs) opt-main)
-            (list '%lir-program strings-entry stackmaps-entry (cons '%lir-functions opt-funcs) opt-main))
-        extra-clauses)))
+            (opt-funcs
+             (let loop ((fs raw-funcs) (rev '()) (changed? #f))
+               (if (null? fs)
+                   (if changed? (reverse rev) raw-funcs)
+                   (let* ((f (car fs))
+                          (nf (nanopass-optimize-function-body opt-proc f)))
+                     (loop (cdr fs) (cons nf rev) (or changed? (not (eq? nf f))))))))
+            (main-in (if main-clause main-clause '(%lir-main (frame-size 0) (body))))
+            (opt-main (nanopass-optimize-main-body opt-proc main-in)))
+       (if (and functions-clause
+                main-clause
+                (eq? opt-funcs raw-funcs)
+                (eq? opt-main main-in))
+           ir
+           (let* ((strings-entry (or (assq 'strings rest) '(strings ())))
+                  (data-entry (assq 'data rest))
+                  (stackmaps-entry (or (assq 'stackmaps rest) '(stackmaps ())))
+                  (extra-clauses (%nanopass-extra-program-clauses rest '(strings data stackmaps %lir-functions %lir-main)))
+                  (funcs-out (if (eq? opt-funcs raw-funcs) functions-clause (cons '%lir-functions opt-funcs))))
+             (append
+              (if data-entry
+                  (list '%lir-program strings-entry data-entry stackmaps-entry funcs-out opt-main)
+                  (list '%lir-program strings-entry stackmaps-entry funcs-out opt-main))
+              extra-clauses)))))
     ((and (pair? ir) (eq? (car ir) '%asm-program))
      (let* ((strings (assq 'strings (cdr ir)))
             (data-entry (assq 'data (cdr ir)))

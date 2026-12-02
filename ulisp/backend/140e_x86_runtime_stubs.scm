@@ -153,18 +153,56 @@
        (emit "    syscall")
        (emit "    test rax, rax")
        (emit "    jns .L_mmap_none_ok")
-       ;; Fallback to BSS Demand-Paged Initial Heap (16MB) - Issue #905 / DSN-33-07
+       ;; Fallback to BSS Demand-Paged Initial Heap (2 x 8MB = 16MB Dual-Space) - Issue #998
        (emit "    lea rax, [rip + ulisp_initial_heap]")
+       (emit "    lea rbx, [rip + ulisp_gc_state]")
+       (emit "    mov [rbx + 0], rax")             ; from
        (emit "    mov rdi, rax")                   ; rdi = heap_base
-       (emit "    lea rcx, [rax + 16777216]")      ; limit = base + 16MB
+       (emit "    mov rdx, 8388608")               ; 8MB semi-space
+       (emit "    lea rcx, [rax + rdx]")           ; to = base + 8MB
+       (emit "    mov [rbx + 8], rcx")             ; to
+       (emit "    mov [rbx + 16], rdx")            ; size = 8MB
+       (emit "    mov [rbx + 24], rbp")            ; bottom
+       (emit "    mov qword ptr [rbx + 32], 0")    ; count = 0
+       (emit "    mov [rbx + 40], rcx")            ; free_ptr = to
+       (emit "    mov qword ptr [rbx + 88], 0")    ; gen_mode = 0
+       (emit "    mov qword ptr [rbx + 112], 3")   ; profile_id = 3 (none)
+       (emit "    lea r8, [rip + __start_ulisp_globals_sec]")
+       (emit "    mov [rbx + 192], r8")
+       (emit "    lea r8, [rip + __stop_ulisp_globals_sec]")
+       (emit "    mov [rbx + 200], r8")
+       (emit "    mov qword ptr [rbx + 208], 0")   ; cumul_alloc_bytes = 0
+       (emit "    mov qword ptr [rbx + 216], 0")   ; remset_overflow = 0
+       (emit "    mov qword ptr [rbx + 224], 0")
+       (emit "    mov qword ptr [rbx + 232], 0")
+       (emit "    mov qword ptr [rbx + 240], 0")
+       (emit "    mov qword ptr [rbx + 248], 0")
        (emit "    lea rdx, [rip + ulisp_heap_limit]")
        (emit "    mov [rdx], rcx")
        (emit "    jmp .L_mmap_none_done")
        (emit ".L_mmap_none_ok:")
+       (emit "    lea rbx, [rip + ulisp_gc_state]")
+       (emit "    mov [rbx + 0], rax")             ; from
        (emit "    mov rdi, rax")                   ; rdi = heap_base
-       (emit "    mov rcx, rax")
-       (emit "    mov rdx, 34359738368")
-       (emit "    add rcx, rdx")
+       (emit "    mov rdx, 17179869184")           ; 16GB semi-space
+       (emit "    lea rcx, [rax + rdx]")           ; to = base + 16GB
+       (emit "    mov [rbx + 8], rcx")             ; to
+       (emit "    mov [rbx + 16], rdx")            ; size = 16GB
+       (emit "    mov [rbx + 24], rbp")            ; bottom
+       (emit "    mov qword ptr [rbx + 32], 0")    ; count = 0
+       (emit "    mov [rbx + 40], rcx")            ; free_ptr = to
+       (emit "    mov qword ptr [rbx + 88], 0")    ; gen_mode = 0
+       (emit "    mov qword ptr [rbx + 112], 3")   ; profile_id = 3 (none)
+       (emit "    lea r8, [rip + __start_ulisp_globals_sec]")
+       (emit "    mov [rbx + 192], r8")
+       (emit "    lea r8, [rip + __stop_ulisp_globals_sec]")
+       (emit "    mov [rbx + 200], r8")
+       (emit "    mov qword ptr [rbx + 208], 0")   ; cumul_alloc_bytes = 0
+       (emit "    mov qword ptr [rbx + 216], 0")   ; remset_overflow = 0
+       (emit "    mov qword ptr [rbx + 224], 0")
+       (emit "    mov qword ptr [rbx + 232], 0")
+       (emit "    mov qword ptr [rbx + 240], 0")
+       (emit "    mov qword ptr [rbx + 248], 0")
        (emit "    lea rdx, [rip + ulisp_heap_limit]")
        (emit "    mov [rdx], rcx")
        (emit ".L_mmap_none_done:"))
@@ -386,6 +424,7 @@
        (emit "    mov [rbx + 96], r8")             ; max_size
        (emit "    mov qword ptr [rbx + 104], 0")   ; growth_count = 0
        (emit "    mov [rbx + 112], r10")           ; profile_id (0: standard, 1: compiler, 2: server)
+       (emit "    mov [rbx + 224], r13")           ; mature_to_size = r13
        (emit "    mov rdi, rax")                   ; rdi = nursery_base
        (emit "    lea rcx, [rax + r12]")
        (emit "    lea rdx, [rip + ulisp_heap_limit]")
@@ -403,13 +442,19 @@
        (emit "    mov qword ptr [rbx + 88], 0")    ; gen_mode = 0
        (emit "    mov qword ptr [rbx + 112], 4")   ; profile_id = 4
        (emit "    mov qword ptr [rbx + 128], 1")   ; stress_mode = 1
+       (emit "    mov qword ptr [rbx + 224], 0")
        (emit "    lea rdx, [rip + ulisp_heap_limit]")
        (emit "    mov [rdx], rcx")                 ; limit = from + 64MB
        (emit ".L_gc_state_setup_done:")
        (emit "    lea rax, [rip + __start_ulisp_globals_sec]")
        (emit "    mov [rbx + 192], rax")
        (emit "    lea rax, [rip + __stop_ulisp_globals_sec]")
-       (emit "    mov [rbx + 200], rax")))
+       (emit "    mov [rbx + 200], rax")
+       (emit "    mov qword ptr [rbx + 208], 0")   ; cumul_alloc_bytes = 0
+       (emit "    mov qword ptr [rbx + 216], 0")   ; remset_overflow = 0
+       (emit "    mov qword ptr [rbx + 232], 0")
+       (emit "    mov qword ptr [rbx + 240], 0")
+       (emit "    mov qword ptr [rbx + 248], 0")))
     (emit "    call scheme_entry")
     (emit "    mov r15, rax")
     (emit "    lea rax, [rip + ulisp_print_result_mode]")
@@ -514,11 +559,9 @@
     (emit-freestanding-runtime funcs)
     (emit-oom-panic)
     (emit-arity-error-panic)
-    ;; Emit GC routines unless disabled
-    (cond
-      ((eq? gc-mode 'none) #f)
-      (else
-       (emit-gc-collector)))
+    ;; Emit GC routines for driver/standalone executables or whenever GC is active
+    (if (or (not (module-mode?)) (not (eq? gc-mode 'none)))
+        (emit-gc-collector funcs))
     ;; Emit stackmap metadata table in its own .rodata section
     (let* ((stackmaps-clause (assq 'stackmaps (cdr asm-prog)))
            (safepoints (if stackmaps-clause (cadr stackmaps-clause) '())))

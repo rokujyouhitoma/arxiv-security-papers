@@ -644,10 +644,59 @@
 (define *cfa-lam-returns* (make-vector 256 '()))
 (define *cfa-singleton-targets* (make-vector 256 '()))
 (define *cfa-expr-lam-ids* (cons '() '()))
+(define *cfa-expr-lam-buckets* (make-vector 256 '()))
 (define *cfa-mutated-vars* (cons '() '()))
+(define *cfa-mutated-var-set* (make-vector 256 '()))
+(define *cfa-dup-bucket-count* 512)
 
 (define (cfa-bucket-idx sym)
   (modulo (symbol->hash-idx sym) *cfa-bucket-count*))
+
+(define (cfa-symvec-has? vec bcount sym)
+  (and (symbol? sym)
+       (let ((b (modulo (symbol->hash-idx sym) bcount)))
+         (if (memq sym (vector-ref vec b)) #t #f))))
+
+(define (cfa-symvec-add! vec bcount sym)
+  (if (symbol? sym)
+      (let* ((b (modulo (symbol->hash-idx sym) bcount))
+             (cur (vector-ref vec b)))
+        (if (memq sym cur)
+            #f
+            (begin
+              (vector-set! vec b (cons sym cur))
+              #t)))
+      #f))
+
+(define (cfa-mutated-var? sym)
+  (cfa-symvec-has? *cfa-mutated-var-set* *cfa-bucket-count* sym))
+
+(define (cfa-any-mutated? syms)
+  (let loop ((s syms))
+    (cond
+      ((null? s) #f)
+      ((cfa-mutated-var? (car s)) #t)
+      (else (loop (cdr s))))))
+
+(define (cfa-lam-sym-hash obj depth)
+  (cond
+    ((symbol? obj) (symbol->hash-idx obj))
+    ((and (integer? obj) (exact? obj))
+     (bitwise-and (if (< obj 0) (- 0 obj) obj) 1073741823))
+    ((and (pair? obj) (> depth 0))
+     (let ((h1 (cfa-lam-sym-hash (car obj) (- depth 1)))
+           (h2 (cfa-lam-sym-hash (cdr obj) (- depth 1))))
+       (bitwise-and (+ (* h1 33) h2) 1073741823)))
+    (else 7)))
+
+(define (cfa-expr-lam-bucket lam-expr)
+  (if (and (pair? lam-expr) (pair? (cdr lam-expr)))
+      (let* ((h1 (cfa-lam-sym-hash (cadr lam-expr) 4))
+             (h2 (if (pair? (cddr lam-expr))
+                     (cfa-lam-sym-hash (caddr lam-expr) 4)
+                     0)))
+        (modulo (bitwise-and (+ (* h1 131) h2) 1073741823) *cfa-bucket-count*))
+      0))
 
 (define (reset-cfa-state!)
   (set-car! *cfa-expr-lam-ids* '())
@@ -659,6 +708,8 @@
           (vector-set! *cfa-var-closures* i '())
           (vector-set! *cfa-lam-returns* i '())
           (vector-set! *cfa-singleton-targets* i '())
+          (vector-set! *cfa-expr-lam-buckets* i '())
+          (vector-set! *cfa-mutated-var-set* i '())
           (loop (+ i 1))))))
 
 (define (cfa-top? s) (eq? s *cfa-top*))
@@ -731,7 +782,7 @@
         (vector-set! *cfa-var-closures* idx (cons (cons var cset) bucket)))))
 
 (define (join-cfa-var-set! var incoming changed-box)
-  (let* ((eff (if (memq var (car *cfa-mutated-vars*)) *cfa-top* incoming))
+  (let* ((eff (if (cfa-mutated-var? var) *cfa-top* incoming))
          (cur (get-cfa-closure-set var))
          (joined (cfa-join cur eff)))
     (if (not (cfa-set-equal? cur joined))
@@ -756,10 +807,17 @@
 
 (define (cfa-record-bound-var! name seen-box dup-box)
   (if (symbol? name)
-      (if (memq name (car seen-box))
-          (if (not (memq name (car dup-box)))
-              (set-car! dup-box (cons name (car dup-box))))
-          (set-car! seen-box (cons name (car seen-box))))))
+      (if (vector? seen-box)
+          (if (not (cfa-symvec-add! seen-box *cfa-dup-bucket-count* name))
+              (if (and (pair? dup-box) (vector? (cdr dup-box)))
+                  (if (cfa-symvec-add! (cdr dup-box) *cfa-dup-bucket-count* name)
+                      (set-car! dup-box (cons name (car dup-box))))
+                  (if (not (memq name (car dup-box)))
+                      (set-car! dup-box (cons name (car dup-box))))))
+          (if (memq name (car seen-box))
+              (if (not (memq name (car dup-box)))
+                  (set-car! dup-box (cons name (car dup-box))))
+              (set-car! seen-box (cons name (car seen-box)))))))
 
 (define (cfa-collect-mutated-and-dups expr seen-defs dup-defs seen-all dup-all)
   (cond
@@ -773,7 +831,9 @@
            (for-each (lambda (p) (cfa-record-bound-var! p seen-all dup-all))
                      (cp0-lambda-formal-syms (cdr (cadr expr)))))
        (cfa-collect-mutated-and-dups (cddr expr) seen-defs dup-defs seen-all dup-all)))
-    ((and (memq (car expr) '(let letrec)) (pair? (cdr expr)) (list? (cadr expr)))
+    ((and (or (eq? (car expr) 'let) (eq? (car expr) 'letrec))
+          (pair? (cdr expr))
+          (list? (cadr expr)))
      (for-each
        (lambda (b)
          (if (pair? b)
@@ -788,7 +848,7 @@
                (cp0-lambda-formal-syms (cadr expr)))
      (cfa-collect-mutated-and-dups (cddr expr) seen-defs dup-defs seen-all dup-all))
     ((and (eq? (car expr) 'set!) (pair? (cdr expr)) (symbol? (cadr expr)))
-     (if (not (memq (cadr expr) (car *cfa-mutated-vars*)))
+     (if (cfa-symvec-add! *cfa-mutated-var-set* *cfa-bucket-count* (cadr expr))
          (set-car! *cfa-mutated-vars* (cons (cadr expr) (car *cfa-mutated-vars*))))
      (if (pair? (cddr expr))
          (cfa-collect-mutated-and-dups (caddr expr) seen-defs dup-defs seen-all dup-all)))
@@ -797,7 +857,8 @@
      (cfa-collect-mutated-and-dups (cdr expr) seen-defs dup-defs seen-all dup-all))))
 
 (define (cfa-lookup-expr-lam-id lam-expr)
-  (let ((e (assq lam-expr (car *cfa-expr-lam-ids*))))
+  (let* ((b (cfa-expr-lam-bucket lam-expr))
+         (e (assq lam-expr (vector-ref *cfa-expr-lam-buckets* b))))
     (if e (cdr e) #f)))
 
 (define (cfa-extract-lambda-body expr)
@@ -826,17 +887,21 @@
 (define (cfa-expr-has-unsafe-op? expr)
   (cond
     ((symbol? expr)
-     (if (memq expr '(%synapse-safepoint-poll! %safepoint-poll!))
-         #f
-         (cp0-has-unsafe-inline-op? expr)))
+     (case expr
+       ((%synapse-safepoint-poll! %safepoint-poll!) #f)
+       (else (cp0-has-unsafe-inline-op? expr))))
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
-    ((memq (car expr) '(%synapse-safepoint-poll! %safepoint-poll!)) #f)
-    ((memq (car expr)
-           '(set! %num-args %get-rsp %get-rbp gc-collect! gc-minor-collect!
-             call/cc %raw-call/cc dynamic-wind %with-handler
-             with-exception-handler guard %cont-fun %cont-call
-             %make-closure %make-closure-env %inline-asm error raise))
+    ((case (car expr)
+       ((%synapse-safepoint-poll! %safepoint-poll!) #t)
+       (else #f))
+     #f)
+    ((case (car expr)
+       ((set! %num-args %get-rsp %get-rbp gc-collect! gc-minor-collect!
+         call/cc %raw-call/cc dynamic-wind %with-handler
+         with-exception-handler guard %cont-fun %cont-call
+         %make-closure %make-closure-env %inline-asm error raise) #t)
+       (else #f))
      #t)
     ((and (symbol? (car expr)) (cp0-asm-or-runtime-stub-name? (car expr)))
      #t)
@@ -863,8 +928,11 @@
                          (let ((c (cp0-expr-cost body *cfa-max-inline-body-cost*)))
                            (if c c (+ *cfa-max-inline-body-cost* 1)))
                          (+ *cfa-max-inline-body-cost* 1)))
-               (lam-id (unique-label-sym "cfa_lam")))
-          (set-car! *cfa-expr-lam-ids* (cons (cons lam-expr lam-id) (car *cfa-expr-lam-ids*)))
+               (lam-id (unique-label-sym "cfa_lam"))
+               (b (cfa-expr-lam-bucket lam-expr)))
+          (vector-set! *cfa-expr-lam-buckets* b
+                       (cons (cons lam-expr lam-id)
+                             (vector-ref *cfa-expr-lam-buckets* b)))
           (register-cfa-lambda! lam-id owner-sym params (or body #f) frees arity unsafe? cost)
           lam-id))))
 
@@ -880,7 +948,8 @@
              (cfa-register-lambda-node! rhs head)
              (for-each cfa-harvest-lambdas! (cddr rhs)))
            (cfa-harvest-lambdas! (cdr expr)))))
-    ((and (memq (car expr) '(let letrec)) (pair? (cdr expr)) (list? (cadr expr)) (pair? (cddr expr)))
+    ((and (or (eq? (car expr) 'let) (eq? (car expr) 'letrec))
+          (pair? (cdr expr)) (list? (cadr expr)) (pair? (cddr expr)))
      (for-each
        (lambda (b)
          (let ((var (car b))
@@ -907,24 +976,30 @@
       (septop-prim? op)
       (pure-prim? op)
       (lir-primitive? op)
-      (memq op '(cons car cdr list vector vector-ref vector-set! make-vector
-                 make-string string-ref string-set! string-length string=?
-                 %raw-add %raw-sub %raw-mul %unbox-fixnum %box-fixnum
-                 %cont-call %make-closure %make-closure-env %closure-ref %closure-set!
-                 %global-ref %global-set! %direct-call annotate))))
+      (case op
+        ((cons car cdr list vector vector-ref vector-set! make-vector
+          make-string string-ref string-set! string-length string=?
+          %raw-add %raw-sub %raw-mul %unbox-fixnum %box-fixnum
+          %cont-call %make-closure %make-closure-env %closure-ref %closure-set!
+          %global-ref %global-set! %direct-call annotate) #t)
+        (else #f))))
 
 (define (cfa-opaque-extractor-op? op)
-  (memq op '(car cdr caar cadr cdar cddr
-             caaar caadr cadar caddr cdaar cdadr cddar cdddr
-             caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
-             cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr
-             list-ref list-tail vector-ref %closure-ref %global-ref
-             apply call/cc call-with-current-continuation %raw-call/cc
-             values call-with-values %call-with-values)))
+  (case op
+    ((car cdr caar cadr cdar cddr
+      caaar caadr cadar caddr cdaar cdadr cddar cdddr
+      caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
+      cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr
+      list-ref list-tail vector-ref %closure-ref %global-ref
+      apply call/cc call-with-current-continuation %raw-call/cc
+      values call-with-values %call-with-values) #t)
+    (else #f)))
 
 (define (cfa-container-mutator-op? op)
-  (memq op '(cons list vector make-vector set-car! set-cdr!
-             vector-set! %closure-set! %global-set!)))
+  (case op
+    ((cons list vector make-vector set-car! set-cdr!
+      vector-set! %closure-set! %global-set!) #t)
+    (else #f)))
 
 (define (cfa-widen-closure-set! cset changed-box)
   (if (and (pair? cset) (not (cfa-top? cset)))
@@ -1103,33 +1178,41 @@
                                 (loop (cdr lids) (cfa-join ret-acc body-ret))))))))))))))))
 
 (define (cfa-finalize-singletons! dup-defs)
-  (let loop ((i 0))
-    (if (< i *cfa-bucket-count*)
-        (begin
-          (for-each
-            (lambda (entry)
-              (let ((var (car entry))
-                    (cset (cdr entry)))
-                (if (and (symbol? var)
-                         (not (memq var (car *cfa-mutated-vars*)))
-                         (not (memq var dup-defs))
-                         (pair? cset)
-                         (not (cfa-top? cset))
-                         (null? (cdr cset)))
-                    (let ((info (get-cfa-lambda-info (car cset))))
-                      (if (and info (>= (cfa-lam-arity info) 0))
-                          (record-cfa-singleton-target! var (car cset)))))))
-            (vector-ref *cfa-var-closures* i))
-          (loop (+ i 1))))))
+  (let ((dup-vec (if (and (pair? dup-defs) (vector? (cdr dup-defs)))
+                     (cdr dup-defs)
+                     #f))
+        (dup-list (if (and (pair? dup-defs) (vector? (cdr dup-defs)))
+                      (car dup-defs)
+                      dup-defs)))
+    (let loop ((i 0))
+      (if (< i *cfa-bucket-count*)
+          (begin
+            (for-each
+              (lambda (entry)
+                (let ((var (car entry))
+                      (cset (cdr entry)))
+                  (if (and (symbol? var)
+                           (not (cfa-mutated-var? var))
+                           (not (if dup-vec
+                                    (cfa-symvec-has? dup-vec *cfa-dup-bucket-count* var)
+                                    (memq var dup-list)))
+                           (pair? cset)
+                           (not (cfa-top? cset))
+                           (null? (cdr cset)))
+                      (let ((info (get-cfa-lambda-info (car cset))))
+                        (if (and info (>= (cfa-lam-arity info) 0))
+                            (record-cfa-singleton-target! var (car cset)))))))
+              (vector-ref *cfa-var-closures* i))
+            (loop (+ i 1)))))))
 
 (define (cfa-analyze-program form)
   (reset-cfa-state!)
   (if (or (not (pair? form)) (number? form) (boolean? form) (string? form) (char? form))
       #f
-      (let ((seen-defs (cons '() '()))
-            (dup-defs (cons '() '()))
-            (seen-all (cons '() '()))
-            (dup-all (cons '() '())))
+      (let ((seen-defs (make-vector *cfa-dup-bucket-count* '()))
+            (dup-defs (cons '() (make-vector *cfa-dup-bucket-count* '())))
+            (seen-all (make-vector *cfa-dup-bucket-count* '()))
+            (dup-all (cons '() (make-vector *cfa-dup-bucket-count* '()))))
         (cfa-collect-mutated-and-dups form seen-defs dup-defs seen-all dup-all)
         (for-each (lambda (m) (record-cfa-closure-set! m *cfa-top*))
                   (car *cfa-mutated-vars*))
@@ -1146,7 +1229,7 @@
                     (cfa-eval-flow form changed-box))
                 (if (car changed-box)
                     (iter-loop (+ iter 1))))))
-        (cfa-finalize-singletons! (car dup-all))
+        (cfa-finalize-singletons! dup-all)
         #t)))
 
 ;;; -----------------------------------------------------------------------
@@ -1316,7 +1399,7 @@
        (not (and (cfa-lam-owner lam-info)
                  (occurs-in? (cfa-lam-owner lam-info) (cfa-lam-body lam-info))))
        (not (cfa-any-memq? (cfa-lam-frees lam-info) forbidden-vars))
-       (not (cfa-any-memq? (cfa-lam-frees lam-info) (car *cfa-mutated-vars*)))))
+       (not (cfa-any-mutated? (cfa-lam-frees lam-info)))))
 
 (define (cfa-inline-param-calls expr param-var lam-params lam-body)
   (cond
@@ -1471,13 +1554,13 @@
              (params (cadr fn-lam))
              (lbody (caddr fn-lam)))
         (if (or (not (cp0-proper-formal-list? params))
-                (memq fn-name (car *cfa-mutated-vars*)))
+                (cfa-mutated-var? fn-name))
             #f
             (let param-loop ((ps params) (idx 0))
               (if (null? ps)
                   #f
                   (let ((p (car ps)))
-                    (if (memq p (car *cfa-mutated-vars*))
+                    (if (cfa-mutated-var? p)
                         (param-loop (cdr ps) (+ idx 1))
                         (let ((call-linfos-box (cons '() '())))
                       (cfa-collect-entry-arg-lambdas body fn-name idx local-lam-env call-linfos-box)
