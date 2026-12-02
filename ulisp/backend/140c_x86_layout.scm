@@ -251,22 +251,45 @@
                       (begin
                         (if (not (vector-ref drop-flags i))
                             (let ((inst (vector-ref ivec i)))
-                              (let* ((ld (let ((op (car inst)))
-                                           (cond
-                                             ((memq op '(%load %load-byte-zx))
-                                              (and (x86-rsp-sym? (caddr inst)) (cadddr inst)))
-                                             ((eq? op '%load-typed)
-                                              (and (x86-rsp-sym? (cadddr inst)) (list-ref inst 4)))
-                                             (else #f))))
-                                     (st (let ((op (car inst)))
-                                           (cond
-                                             ((memq op '(%store %store-byte))
-                                              (and (x86-rsp-sym? (cadr inst)) (caddr inst)))
-                                             ((eq? op '%store-typed)
-                                              (and (x86-rsp-sym? (caddr inst)) (cadddr inst)))
-                                             (else #f))))
+                              (let* ((op (car inst))
+                                     (ty-w (lambda (ty)
+                                             (case ty
+                                               ((i8 u8) 1)
+                                               ((i16 u16) 2)
+                                               ((i32 u32 f32) 4)
+                                               (else 8))))
+                                     (ld (cond
+                                           ((eq? op '%load)
+                                            (and (x86-rsp-sym? (caddr inst))
+                                                 (integer? (cadddr inst))
+                                                 (cons (cadddr inst) (+ (cadddr inst) 8))))
+                                           ((eq? op '%load-byte-zx)
+                                            (and (x86-rsp-sym? (caddr inst))
+                                                 (integer? (cadddr inst))
+                                                 (cons (cadddr inst) (+ (cadddr inst) 1))))
+                                           ((eq? op '%load-typed)
+                                            (and (x86-rsp-sym? (cadddr inst))
+                                                 (integer? (list-ref inst 4))
+                                                 (cons (list-ref inst 4)
+                                                       (+ (list-ref inst 4) (ty-w (cadr inst))))))
+                                           (else #f)))
+                                     (st (cond
+                                           ((eq? op '%store)
+                                            (and (x86-rsp-sym? (cadr inst))
+                                                 (integer? (caddr inst))
+                                                 (cons (caddr inst) (+ (caddr inst) 8))))
+                                           ((eq? op '%store-byte)
+                                            (and (x86-rsp-sym? (cadr inst))
+                                                 (integer? (caddr inst))
+                                                 (cons (caddr inst) (+ (caddr inst) 1))))
+                                           ((eq? op '%store-typed)
+                                            (and (x86-rsp-sym? (caddr inst))
+                                                 (integer? (cadddr inst))
+                                                 (cons (cadddr inst)
+                                                       (+ (cadddr inst) (ty-w (cadr inst))))))
+                                           (else #f)))
                                      (bad-lea?
-                                      (and (eq? (car inst) '%mov)
+                                      (and (eq? op '%mov)
                                            (x86-rsp-sym? (caddr inst))
                                            (let* ((dst (cadr inst))
                                                   (nxt (and (< (+ i 1) len) (vector-ref ivec (+ i 1))))
@@ -280,15 +303,17 @@
                                                        nxt-int
                                                        (< nxt-int 0)))))))
                                 (if (or bad-lea?
-                                        (and (integer? ld)
+                                        (and ld
                                              (let ov ((ps cs-pairs))
                                                (and (pair? ps)
-                                                    (or (and (< ld (+ (cdar ps) 8)) (> (+ ld 8) (cdar ps)))
+                                                    (or (and (< (car ld) (+ (cdar ps) 8))
+                                                             (> (cdr ld) (cdar ps)))
                                                         (ov (cdr ps))))))
-                                        (and (integer? st)
+                                        (and st
                                              (let ov ((ps cs-pairs))
                                                (and (pair? ps)
-                                                    (or (and (< st (+ (cdar ps) 8)) (> (+ st 8) (cdar ps)))
+                                                    (or (and (< (car st) (+ (cdar ps) 8))
+                                                             (> (cdr st) (cdar ps)))
                                                         (ov (cdr ps))))))
                                         (let chk-stk ((x inst))
                                           (cond
@@ -325,8 +350,13 @@
       (if (null? xs)
           (cond
             ((= call-ord 0)
-             (if (and (pair? push-regs) (= max-neg 0))
-                 (list 0 '() push-regs flat)
+             (if (pair? push-regs)
+                 (if (= max-neg 0)
+                     (list 0 '() push-regs flat)
+                     (list (if odd-push?
+                               (x86-align-frame-16k max-neg)
+                               (x86-align-frame-16k+8 max-neg))
+                           '() push-regs flat))
                  #f))
             ((<= max-call-shift 0)
              #f)
@@ -378,7 +408,7 @@
                                  (dloop (cdr cs) acc)))))))
                (cond
                  ((and odd-push? (pair? deltas))
-                  #f)
+                  'need-even-push)
                  ((and (eq? (car *backend-gc-mode*) 'c-tu)
                        (= max-neg 0)
                        (null? rsp-addr-offs)
@@ -528,11 +558,27 @@
          (can-cs? (and c-tu? (not (x86-body-has-nested-blocks? body))))
          (cs-res (and can-cs? (c-tu-extract-callee-saves body))))
     (if cs-res
-        (or (c-tu-analyze-hoist-frame-body (cdr cs-res) #t (car cs-res))
-            (let ((flat (x86-flatten-lir-body body)))
-              (c-tu-analyze-hoist-frame-body flat #f '())))
+        (let* ((p1 (c-tu-analyze-hoist-frame-body (cdr cs-res) #t (car cs-res)))
+               (p2 (if (eq? p1 'need-even-push)
+                       (let ((align-reg
+                              (let find ((rs '(%rbp %rbx %r12 %r13 %r14 %r15)))
+                                (cond
+                                  ((null? rs) #f)
+                                  ((not (memq (car rs) (car cs-res))) (car rs))
+                                  (else (find (cdr rs)))))))
+                         (if align-reg
+                             (let ((r (c-tu-analyze-hoist-frame-body
+                                       (cdr cs-res) #t (append (car cs-res) (list align-reg)))))
+                               (if (eq? r 'need-even-push) #f r))
+                             #f))
+                       p1)))
+          (or p2
+              (let ((flat (x86-flatten-lir-body body)))
+                (let ((r (c-tu-analyze-hoist-frame-body flat #f '())))
+                  (if (eq? r 'need-even-push) #f r)))))
         (let ((flat (x86-flatten-lir-body body)))
-          (c-tu-analyze-hoist-frame-body flat #f '())))))
+          (let ((r (c-tu-analyze-hoist-frame-body flat #f '())))
+            (if (eq? r 'need-even-push) #f r))))))
 
 (define (x86-hoist-rsp-disp disp)
   (let ((f (car *x86-c-tu-hoist-frame*))
@@ -610,7 +656,7 @@
 
 (define (x86-switch-emit-cmp-r10 v)
   (if (x86-switch-imm32? v)
-      (list (list '%raw-asm (string-append "    cmp r10, " (number->string v))))
+      (list (list 'cmp 'r10 (list '%imm v)))
       (let ((op-str (if (integer? v) (number->string v) (operand->str v))))
         (list (list '%raw-asm (string-append "    mov r11, " op-str))
               (list '%raw-asm "    cmp r10, r11")))))

@@ -144,7 +144,22 @@ OBJ_DIR="$ULISP_DIR/build/lua_obj"
 rm -rf "$OBJ_DIR"
 mkdir -p "$OBJ_DIR"
 
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+if [ -z "${JOBS:-}" ]; then
+  CPU_JOBS="$(nproc 2>/dev/null || echo 4)"
+  ULISP_CC_MEM_PER_JOB_MB="${ULISP_CC_MEM_PER_JOB_MB:-3000}"
+  if [ -r /proc/meminfo ]; then
+    MEM_AVAIL_KB="$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+    if [ "${MEM_AVAIL_KB:-0}" -gt 0 ]; then
+      MEM_JOBS=$(( MEM_AVAIL_KB / (ULISP_CC_MEM_PER_JOB_MB * 1024) ))
+      [ "$MEM_JOBS" -lt 1 ] && MEM_JOBS=1
+      [ "$MEM_JOBS" -lt "$CPU_JOBS" ] && JOBS="$MEM_JOBS" || JOBS="$CPU_JOBS"
+    else
+      JOBS="$CPU_JOBS"
+    fi
+  else
+    JOBS="$CPU_JOBS"
+  fi
+fi
 if [ "$JOBS" -lt 1 ]; then
   JOBS=1
 fi

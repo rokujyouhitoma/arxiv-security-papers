@@ -64,6 +64,7 @@
     (idiv opnd)
     (div opnd)
     (inc opnd)
+    (dec opnd)
     (syscall)
     (cld)
     (rep-movsb))

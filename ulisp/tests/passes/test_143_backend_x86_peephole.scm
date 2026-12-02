@@ -275,4 +275,111 @@
                   (set ne al)
                   (ret))))
 
+;; 20. Issue #991: Compact codegen peepholes, bool diamonds, dead movsxd & c-tu TCO
+(assert-equal "Issue #991: jcc inversion over jmp across trailing labels"
+              '((cmp rax rbx) (jcc jne L_else) (%label L_next) (mov rax 1) (%label L_next2) (%label L_else) (ret))
+              (optimize-x86-peephole-insts
+                '((cmp rax rbx)
+                  (jcc je L_next)
+                  (jmp L_else)
+                  (%label L_next)
+                  (mov rax 1)
+                  (jmp L_next2)
+                  (%label L_next2)
+                  (%label L_else)
+                  (ret))))
+
+(assert-equal "Issue #991: mov -1 folds to or -1 and add/sub 1 fold to inc/dec"
+              '((or rax (%imm -1)) (inc rbx) (dec rcx) (ret))
+              (optimize-x86-peephole-insts
+                '((mov rax (%imm -1))
+                  (add rbx (%imm 1))
+                  (sub rcx (%imm 1))
+                  (ret))))
+
+(assert-equal "Issue #991: movsxd+mov coalescing & movsxd+test shrink"
+              '((%raw-asm "    movsxd rbx, eax") (%raw-asm "    movsxd rdx, eax") (test eax eax) (ret))
+              (optimize-x86-peephole-insts
+                '((%raw-asm "    movsxd rcx, eax")
+                  (mov rbx rcx)
+                  (%raw-asm "    movsxd rdx, eax")
+                  (test rdx rdx)
+                  (ret))))
+
+(assert-equal "Issue #991: 3op ALU coalescing folds mov r2,r1 + add r2,op + mov r1,r2 to add r1,op"
+              '((add rdx r8) (xor ecx ecx) (ret))
+              (optimize-x86-peephole-insts
+                '((mov rcx rdx)
+                  (add rcx r8)
+                  (mov rdx rcx)
+                  (xor ecx ecx)
+                  (ret))))
+
+(assert-equal "Issue #991: constant non-zero mov+test+je folds away dead test and branch"
+              '((mov eax 1) (mov rbx 1) (ret))
+              (optimize-x86-peephole-insts
+                '((mov eax 1)
+                  (test eax eax)
+                  (jcc je L_dead)
+                  (mov rbx 1)
+                  (ret))))
+
+(assert-equal "Issue #991: xor self already sets zero flags so redundant test is dropped"
+              '((xor eax eax) (jcc jne L_skip) (ret))
+              (optimize-x86-peephole-insts
+                '((xor eax eax)
+                  (test eax eax)
+                  (jcc jne L_skip)
+                  (ret))))
+
+(assert-equal "Issue #991: memory mov eax, dword ptr [rax] must NOT drop as dead imm move"
+              '((%raw-asm "    mov eax, dword ptr [rax]") (mov rdx rax) (ret))
+              (optimize-x86-peephole-insts
+                '((%raw-asm "    mov eax, dword ptr [rax]")
+                  (mov rdx rax)
+                  (ret))))
+
+(let ((prev-gc (car *backend-gc-mode*)))
+  (dynamic-wind
+    (lambda () (set-car! *backend-gc-mode* 'c-tu))
+    (lambda ()
+      (assert-equal "Issue #991: %raw-asm setae + movzx rax, al + test rax, rax + je -> jcc jb"
+                    '((%label fn_entry) (ucomisd xmm1 xmm0) (jcc jb L_out) (mov eax 1) (ret) (%label L_out) (xor eax eax) (ret))
+                    (optimize-x86-peephole-insts
+                      '((%label fn_entry)
+                        (ucomisd xmm1 xmm0)
+                        (%raw-asm "    setae al")
+                        (%raw-asm "    movzx rax, al")
+                        (test rax rax)
+                        (jcc je L_out)
+                        (%label .L_c99_if_else_1)
+                        (mov eax 1)
+                        (ret)
+                        (%label L_out)
+                        (xor eax eax)
+                        (ret))))
+      (assert-equal "Issue #991: dead movsxd rax, eax before test+jcc dropped when rax overwritten on both paths"
+                    '((%label fn_e) (%raw-asm "    call helper") (test eax eax) (jcc je L_zero)
+                      (mov eax 5) (ret) (%label L_zero) (xor eax eax) (ret))
+                    (optimize-x86-peephole-insts
+                      '((%label fn_e)
+                        (%raw-asm "    call helper")
+                        (%raw-asm "    movsxd rax, eax")
+                        (test eax eax)
+                        (jcc je L_zero)
+                        (mov eax 5)
+                        (ret)
+                        (%label L_zero)
+                        (xor eax eax)
+                        (ret))))
+      (assert-equal "Issue #991: dead internal .L_c99_ret label stripped and direct call+pop+ret becomes tail jmp"
+                    '((%label fn_tco) (pop rbx) (%raw-asm "    jmp tail_target"))
+                    (optimize-x86-peephole-insts
+                      '((%label fn_tco)
+                        (%raw-asm "    call tail_target")
+                        (%label .L_c99_ret_9)
+                        (pop rbx)
+                        (ret)))))
+    (lambda () (set-car! *backend-gc-mode* prev-gc))))
+
 (test-end "Pass 143 (x86-64 Machine Peephole)")

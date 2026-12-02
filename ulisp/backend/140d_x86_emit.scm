@@ -260,6 +260,8 @@
        (emit-inst2 "div" (asm-opnd->str (cadr inst))))
       ((inc)
        (emit-inst2 "inc" (asm-opnd->str (cadr inst))))
+      ((dec)
+       (emit-inst2 "dec" (asm-opnd->str (cadr inst))))
       ((syscall)
        (emit "    syscall"))
       ((cld)

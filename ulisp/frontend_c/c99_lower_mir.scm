@@ -1880,13 +1880,15 @@
      (if (c-float-type? ty)
          (%c99-lower-emit! ctx (list '%store-typed ty '%rsp (cadr target) '%xmm0))
          (begin
-           (%c99-lower-emit-cast! ctx ty)
+           (if (not (memq ty '(i8 u8 i16 u16 i32 u32)))
+               (%c99-lower-emit-cast! ctx ty))
            (%c99-lower-store-to-mem! ctx '%rsp (cadr target) '%rax ty))))
     ((addr-reg-disp)
      (if (c-float-type? ty)
          (%c99-lower-emit! ctx (list '%store-typed ty (cadr target) (caddr target) '%xmm0))
          (begin
-           (%c99-lower-emit-cast! ctx ty)
+           (if (not (memq ty '(i8 u8 i16 u16 i32 u32)))
+               (%c99-lower-emit-cast! ctx ty))
            (%c99-lower-store-to-mem! ctx (cadr target) (caddr target) '%rax ty))))
     ((addr-disp)
      (if (c-float-type? ty)
@@ -1894,14 +1896,16 @@
            (%c99-lower-emit! ctx (list '%load '%rdx '%rsp (cadr target)))
            (%c99-lower-emit! ctx (list '%store-typed ty '%rdx (caddr target) '%xmm0)))
          (begin
-           (%c99-lower-emit-cast! ctx ty)
+           (if (not (memq ty '(i8 u8 i16 u16 i32 u32)))
+               (%c99-lower-emit-cast! ctx ty))
            (%c99-lower-emit! ctx (list '%load '%rdx '%rsp (cadr target)))
            (%c99-lower-store-to-mem! ctx '%rdx (caddr target) '%rax ty))))
     ((addr-reg)
      (if (c-float-type? ty)
          (%c99-lower-emit! ctx (list '%store-typed ty (cadr target) 0 '%xmm0))
          (begin
-           (%c99-lower-emit-cast! ctx ty)
+           (if (not (memq ty '(i8 u8 i16 u16 i32 u32)))
+               (%c99-lower-emit-cast! ctx ty))
            (%c99-lower-store-to-mem! ctx (cadr target) 0 '%rax ty))))
     ((addr)
      (if (c-float-type? ty)
@@ -1909,7 +1913,8 @@
            (%c99-lower-emit! ctx (list '%load '%rdx '%rsp (cadr target)))
            (%c99-lower-emit! ctx (list '%store-typed ty '%rdx 0 '%xmm0)))
          (begin
-           (%c99-lower-emit-cast! ctx ty)
+           (if (not (memq ty '(i8 u8 i16 u16 i32 u32)))
+               (%c99-lower-emit-cast! ctx ty))
            (%c99-lower-emit! ctx (list '%load '%rdx '%rsp (cadr target)))
            (%c99-lower-store-to-mem! ctx '%rdx 0 '%rax ty))))))
 
@@ -3075,7 +3080,8 @@
                    (cadr rplan)))))
            (else
             (%c99-lower-expr! ctx expr)
-            (if (not (c-float-type? (c-typed-type expr)))
+            (if (and (not (c-float-type? (c-typed-type expr)))
+                     (not (memq (c-typed-type expr) '(i8 u8 i16 u16 i32 u32))))
                 (%c99-lower-emit-cast! ctx (c-typed-type expr)))))
          (%c99-lower-emit! ctx (list '%direct-jump (lower-ctx-ret-lbl ctx)))))
 

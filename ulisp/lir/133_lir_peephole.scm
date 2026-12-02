@@ -1727,12 +1727,29 @@
                        ;; End of function where reg is non-return caller-saved scratch
                        ((memq op '(%return %ret))
                         (if (memq reg '(%rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11)) #t #f))
+                       ((and (> depth 0) (eq? op '%label))
+                        (loop (cdr xs)))
+                       ;; Call instruction in C99 mode: clobbers caller-saved scratch GPRs not passed as arguments
                        ((and (> depth 0)
-                             (eq? op '%label)
-                             (pair? (cdr xs))
-                             (pair? (cadr xs))
-                             (memq (caadr xs) '(%return %ret)))
-                        (if (memq reg '(%rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11)) #t #f))
+                             (memq op '(%c-call %direct-call %call-foreign %call-indirect))
+                             (not (lir-peephole-inst-returns-twice? inst))
+                             (memq reg '(%rax %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11))
+                             (not (lir-dse-tree-contains-sym? inst reg))
+                             (>= (length inst) 5)
+                             (integer? (list-ref inst 4)))
+                        (let* ((abi-info (list-ref inst 4))
+                               (argc (bitwise-and abi-info 15))
+                               (al-live? (not (= (bitwise-and abi-info 16) 0))))
+                          (cond
+                            ((memq reg '(%r10 %r11)) #t)
+                            ((eq? reg '%rax) (not al-live?))
+                            ((eq? reg '%rdi) (< argc 1))
+                            ((eq? reg '%rsi) (< argc 2))
+                            ((eq? reg '%rdx) (< argc 3))
+                            ((eq? reg '%rcx) (< argc 4))
+                            ((eq? reg '%r8) (< argc 5))
+                            ((eq? reg '%r9) (< argc 6))
+                            (else #f))))
                        ;; Unconditional overwrite of reg without reading reg
                        ((and (eq? op '%mov)
                              (= (length inst) 3)
@@ -1769,11 +1786,9 @@
                              (= (length inst) 4)
                              (memq (cadr inst) '(i8 u8 i16 u16 i32 u32))
                              (equal? (cadddr inst) reg))
-                        (if (and (equal? (caddr inst) reg) (eq? op '%sext) (eq? (cadr inst) 'i32))
-                            (loop (cdr xs))
-                            (if (equal? (caddr inst) reg)
-                                #t
-                                (loop (cdr xs)))))
+                        (if (equal? (caddr inst) reg)
+                            #t
+                            (loop (cdr xs))))
                        ;; Transitive demand propagation across %mov and ring-32bit arithmetic
                        ((and (> depth 0)
                              (eq? op '%mov)
@@ -1828,65 +1843,78 @@
   (%lir-ext-reg-only-32bit-demand-d? rest reg (car *lir-ext-demand-depth*)))
 
 (define (lir-fold-redundant-extensions insts)
-  (set-car! *lir-ext-demand-depth* (if (lir-body-scheme-lir? insts) 0 4))
-  (if (or (null? insts)
-          (not (let has-ext? ((xs insts))
-                 (and (pair? xs)
-                      (or (lir-ext-inst->kind (car xs))
-                          (has-ext? (cdr xs)))))))
-      insts
-      (let loop ((xs insts) (env '()) (acc '()) (changed? #f))
-        (if (null? xs)
-            (if changed? (reverse acc) insts)
-            (let* ((inst (car xs))
-                   (rest (cdr xs))
-                   (tk (lir-ext-inst->kind inst)))
-              (cond
-                (tk
-                 (let* ((dst (caddr inst))
-                        (src (cadddr inst))
-                        (sf (lir-ext-env-lookup env src)))
-                   (cond
-                     ((or (and sf (lir-ext-fact-subsumes? sf tk))
-                          (and (memq tk '(i32 u32))
-                               (lir-ext-reg-only-32bit-demand? rest dst)))
-                      (let ((cur-acc (if changed? acc (%lir-copy-prefix insts xs))))
-                        (if (equal? dst src)
-                            (loop rest env cur-acc #t)
-                            (loop rest
-                                  (lir-ext-env-set env dst sf)
-                                  (cons (list '%mov dst src) cur-acc)
-                                  #t))))
-                     ((equal? dst src)
-                      (let* ((cur-acc (if changed? acc (%lir-copy-prefix insts xs)))
-                             (imm-fold (lir-ext-try-fold-imm-prev cur-acc dst tk)))
-                        (if imm-fold
-                            (loop rest
-                                  (lir-ext-env-set env dst (cons 'const (car imm-fold)))
-                                  (cdr imm-fold)
-                                  #t)
-                            (let ((trimmed (lir-ext-try-overwrite-prev cur-acc dst (lir-ext-kind-width tk))))
-                              (if trimmed
-                                  (loop rest
-                                        (lir-ext-env-set env dst tk)
-                                        (cons inst trimmed)
-                                        #t)
-                                  (loop rest
-                                        (lir-ext-env-set env dst tk)
-                                        (if changed? (cons inst acc) acc)
-                                        changed?))))))
-                     (else
-                      (loop rest
-                            (lir-ext-env-set env dst tk)
-                            (if changed? (cons inst acc) acc)
-                            changed?)))))
-                ((and (pair? inst) (lir-ext-safe-intra-block-op? (car inst)))
-                 (loop rest
-                       (lir-ext-post-inst-env env inst)
-                       (if changed? (cons inst acc) acc)
-                       changed?))
-                (else
-                 (loop rest '() (if changed? (cons inst acc) acc) changed?))))))))
+  (let ((c99? (not (lir-body-scheme-lir? insts))))
+    (set-car! *lir-ext-demand-depth* (if c99? 4 0))
+    (if (or (null? insts)
+            (not (let has-ext? ((xs insts))
+                   (and (pair? xs)
+                        (or (lir-ext-inst->kind (car xs))
+                            (has-ext? (cdr xs)))))))
+        insts
+        (let loop ((xs insts) (env '()) (acc '()) (changed? #f))
+          (if (null? xs)
+              (if changed? (reverse acc) insts)
+              (let* ((inst (car xs))
+                     (rest (cdr xs))
+                     (tk (lir-ext-inst->kind inst)))
+                (cond
+                  (tk
+                   (let* ((dst (caddr inst))
+                          (src (cadddr inst))
+                          (sf (lir-ext-env-lookup env src)))
+                     (cond
+                       ((or (and sf (lir-ext-fact-subsumes? sf tk))
+                            (and (memq tk '(i32 u32))
+                                 (lir-ext-reg-only-32bit-demand? rest dst)))
+                        (let ((cur-acc (if changed? acc (%lir-copy-prefix insts xs))))
+                          (if (equal? dst src)
+                              (loop rest env cur-acc #t)
+                              (loop rest
+                                    (lir-ext-env-set env dst sf)
+                                    (cons (list '%mov dst src) cur-acc)
+                                    #t))))
+                       ((equal? dst src)
+                        (let* ((cur-acc (if changed? acc (%lir-copy-prefix insts xs)))
+                               (imm-fold (lir-ext-try-fold-imm-prev cur-acc dst tk)))
+                          (if imm-fold
+                              (loop rest
+                                    (lir-ext-env-set env dst (cons 'const (car imm-fold)))
+                                    (cdr imm-fold)
+                                    #t)
+                              (let ((trimmed (lir-ext-try-overwrite-prev cur-acc dst (lir-ext-kind-width tk))))
+                                (if trimmed
+                                    (loop rest
+                                          (lir-ext-env-set env dst tk)
+                                          (cons inst trimmed)
+                                          #t)
+                                    (loop rest
+                                          (lir-ext-env-set env dst tk)
+                                          (if changed? (cons inst acc) acc)
+                                          changed?))))))
+                       (else
+                        (loop rest
+                              (lir-ext-env-set env dst tk)
+                              (if changed? (cons inst acc) acc)
+                              changed?)))))
+                  ((and (pair? inst) (lir-ext-safe-intra-block-op? (car inst)))
+                   (loop rest
+                         (lir-ext-post-inst-env env inst)
+                         (if changed? (cons inst acc) acc)
+                         changed?))
+                  ((and c99?
+                        (pair? inst)
+                        (memq (car inst) '(%c-call %direct-call %call-foreign %call-indirect))
+                        (not (lir-peephole-inst-returns-twice? inst)))
+                   (let ((kept-env
+                          (let kloop ((es env) (kacc '()))
+                            (if (null? es)
+                                (reverse kacc)
+                                (if (memq (caar es) '(%rbx %rbp %r12 %r13 %r14 %r15))
+                                    (kloop (cdr es) (cons (car es) kacc))
+                                    (kloop (cdr es) kacc))))))
+                     (loop rest kept-env (if changed? (cons inst acc) acc) changed?)))
+                  (else
+                   (loop rest '() (if changed? (cons inst acc) acc) changed?)))))))))
 
 (define (lir-ext-transform-clause form)
   (%lir-transform-fn-body form lir-fold-redundant-extensions))
@@ -3967,7 +3995,7 @@
                            (let* ((caller-pool (lir-regalloc-caller-pool))
                                   (xmm-pool (if x86-c99? (lir-regalloc-xmm-pool) '()))
                                   (callee-pool (if x86-c99?
-                                                   '(%rbx %r12 %rbp %r13 %r14 %r15)
+                                                   '(%rbx %rbp %r12 %r13 %r14 %r15)
                                                    '(%r13 %r14 %r15)))
                                   (already-saved-cs
                                    (if x86-c99?
@@ -4962,6 +4990,21 @@
         blk-res
         insts)))
 
+(define (lir-slot-has-calls? insts)
+  (let loop ((xs insts))
+    (and (pair? xs)
+         (let ((inst (car xs)))
+           (or (and (pair? inst)
+                    (memq (car inst) '(%direct-call %c-call %call-foreign %call-indirect
+                                       %call-closure %syscall %dispatch-consumer)))
+               (loop (cdr xs)))))))
+
+(define (lir-slot-desc-list-last xs default)
+  (if (null? xs)
+      default
+      (let loop ((cur xs))
+        (if (null? (cdr cur)) (car cur) (loop (cdr cur))))))
+
 (define (lir-compact-stack-slots insts)
   (if (or (null? insts)
           (lir-body-scheme-lir? insts)
@@ -4977,23 +5020,8 @@
                                         m
                                         (floop (cdr ivs) (min m (caar ivs)))))))
                    (esc-top (lir-floor8 esc-floor))
-                   (blk-list (lir-dse-split-blocks insts))
-                   (arg-ivs
-                    (let aloop ((bs blk-list) (acc '()))
-                      (if (null? bs)
-                          acc
-                          (let ((crs (lir-dse-build-call-arg-reads-list (car bs))))
-                            (let cloop ((cs crs) (cur acc))
-                              (if (null? cs)
-                                  (aloop (cdr bs) cur)
-                                  (let ((cr (car cs)))
-                                    (if (pair? cr)
-                                        (let iloop ((rs cr) (cur2 cur))
-                                          (if (null? rs)
-                                              (cloop (cdr cs) cur2)
-                                              (iloop (cdr rs) (lir-iv-insert cur2 (caar rs) (cdar rs)))))
-                                        (cloop (cdr cs) cur)))))))))
-                   (slot-bases-box (cons '() '()))
+                   (arg-ivs (let ((raw (lir-collect-call-arg-ivs insts))) (if (eq? raw 'all) '() raw)))
+                   (slot-counts-box (cons '() '()))
                    (ok-box (cons #t '())))
               (for-each
                (lambda (inst)
@@ -5009,9 +5037,11 @@
                                   (if (or (> hi (+ sb 8))
                                           (> hi esc-top))
                                       (set-car! ok-box #f)
-                                      (if (and (not (lir-iv-overlaps? arg-ivs sb (+ sb 8)))
-                                               (not (memv sb (car slot-bases-box))))
-                                          (set-car! slot-bases-box (cons sb (car slot-bases-box)))))))))
+                                      (if (not (lir-iv-overlaps? arg-ivs sb (+ sb 8)))
+                                          (let ((e (assv sb (car slot-counts-box))))
+                                            (if e
+                                                (set-cdr! e (+ (cdr e) 1))
+                                                (set-car! slot-counts-box (cons (cons sb 1) (car slot-counts-box)))))))))))
                          (st
                           (let ((lo (car st)) (hi (cdr st)))
                             (if (< lo esc-top)
@@ -5019,15 +5049,18 @@
                                   (if (or (> hi (+ sb 8))
                                           (> hi esc-top))
                                       (set-car! ok-box #f)
-                                      (if (and (not (lir-iv-overlaps? arg-ivs sb (+ sb 8)))
-                                               (not (memv sb (car slot-bases-box))))
-                                          (set-car! slot-bases-box (cons sb (car slot-bases-box)))))))))
+                                      (if (not (lir-iv-overlaps? arg-ivs sb (+ sb 8)))
+                                          (let ((e (assv sb (car slot-counts-box))))
+                                            (if e
+                                                (set-cdr! e (+ (cdr e) 1))
+                                                (set-car! slot-counts-box (cons (cons sb 1) (car slot-counts-box)))))))))))
                          (else #f)))))
                insts)
               (if (not (car ok-box))
                   insts
-                  (let* ((sorted-bases
-                          (let sloop ((xs (car slot-bases-box)) (acc '()))
+                  (let* ((slot-counts (car slot-counts-box))
+                         (sorted-bases
+                          (let sloop ((xs (map (lambda (p) (car p)) slot-counts)) (acc '()))
                             (if (null? xs)
                                 acc
                                 (let ((v (car xs)))
@@ -5035,7 +5068,7 @@
                                     (if (or (null? ys) (> v (car ys)))
                                         (sloop (cdr xs) (append (reverse hd) (cons v ys)))
                                         (ins (cdr ys) (cons (car ys) hd))))))))
-                         (remap
+                         (free-offs-desc
                           (let rloop ((bs sorted-bases) (cur (- esc-top 8)) (acc '()))
                             (if (null? bs)
                                 (reverse acc)
@@ -5043,7 +5076,32 @@
                                                  (if (lir-iv-overlaps? arg-ivs c (+ c 8))
                                                      (skip-args (- c 8))
                                                      c))))
-                                  (rloop (cdr bs) (- nxt-cur 8) (cons (cons (car bs) nxt-cur) acc)))))))
+                                  (rloop (cdr bs) (- nxt-cur 8) (cons nxt-cur acc))))))
+                         (min-off (lir-slot-desc-list-last free-offs-desc 0))
+                         (use-hot-disp8? (and (< min-off -128) (lir-slot-has-calls? insts)))
+                         (remap
+                          (if (not use-hot-disp8?)
+                              (let mloop ((bs sorted-bases) (fs free-offs-desc) (acc '()))
+                                (if (null? bs)
+                                    (reverse acc)
+                                    (mloop (cdr bs) (cdr fs) (cons (cons (car bs) (car fs)) acc))))
+                              (let ((hot-bases
+                                     (let hloop ((xs sorted-bases) (acc '()))
+                                       (if (null? xs)
+                                           acc
+                                           (let* ((v (car xs))
+                                                  (vc (cdr (assv v slot-counts))))
+                                             (let ins ((ys acc) (hd '()))
+                                               (if (or (null? ys)
+                                                       (> vc (cdr (assv (car ys) slot-counts)))
+                                                       (and (= vc (cdr (assv (car ys) slot-counts)))
+                                                            (> v (car ys))))
+                                                   (hloop (cdr xs) (append (reverse hd) (cons v ys)))
+                                                   (ins (cdr ys) (cons (car ys) hd)))))))))
+                                (let mloop ((bs hot-bases) (fs (reverse free-offs-desc)) (acc '()))
+                                  (if (null? bs)
+                                      (reverse acc)
+                                      (mloop (cdr bs) (cdr fs) (cons (cons (car bs) (car fs)) acc))))))))
                     (lir-apply-slot-remap-and-shrink-calls insts remap esc-top))))))))
 
 (define (lir-compact-stack-slots-in-ir ir)
@@ -5079,6 +5137,7 @@
                    (lbl-idx-box (cons '() '()))
                    ;; entry = (sb fst lst orig-lst first-is-store?)
                    (slots-box (cons '() '()))
+                   (counts-box (cons '() '()))
                    (ok-box (cons #t '())))
               ;; 1. Index instructions, collect labels, verify slot bounds, record [fst .. lst]
               (let init ((xs insts) (i 0))
@@ -5098,7 +5157,11 @@
                                    (if (or (> hi (+ sb 8)) (> hi esc-top))
                                        (set-car! ok-box #f)
                                        (if (not (lir-iv-overlaps? arg-ivs sb (+ sb 8)))
-                                           (let ((e (assv sb (car slots-box))))
+                                           (let ((ce (assv sb (car counts-box)))
+                                                 (e (assv sb (car slots-box))))
+                                             (if ce
+                                                 (set-cdr! ce (+ (cdr ce) 1))
+                                                 (set-car! counts-box (cons (cons sb 1) (car counts-box))))
                                              (if e
                                                  (begin
                                                    (set-car! (cddr e) i)
@@ -5112,11 +5175,15 @@
                                    (if (or (> hi (+ sb 8)) (> hi esc-top))
                                        (set-car! ok-box #f)
                                        (if (not (lir-iv-overlaps? arg-ivs sb (+ sb 8)))
-                                           (let* ((e (assv sb (car slots-box)))
+                                           (let* ((ce (assv sb (car counts-box)))
+                                                  (e (assv sb (car slots-box)))
                                                   (full-kill?
                                                    (and (= lo sb)
                                                         (or (= hi (+ sb 8))
                                                             (assv sb safe-typed-slots)))))
+                                             (if ce
+                                                 (set-cdr! ce (+ (cdr ce) 1))
+                                                 (set-car! counts-box (cons (cons sb 1) (car counts-box))))
                                              (if e
                                                  (begin
                                                    (set-car! (cddr e) i)
@@ -5152,7 +5219,7 @@
                                           (sloop (cdr xs) (append (reverse hd) (cons v ys)))
                                           (ins (cdr ys) (cons (car ys) hd))))))))
                            (color-bins-box (cons '() '()))
-                           (remap
+                           (remap-raw
                             (let cloop ((ss sorted-slots) (acc '()))
                               (if (null? ss)
                                   acc
@@ -5182,7 +5249,61 @@
                                                             (begin
                                                               (set-cdr! bin (cons (cons fst lst) (cdr bin)))
                                                               c)))))))))
-                                    (cloop (cdr ss) (cons (cons sb chosen) acc)))))))
+                                    (cloop (cdr ss) (cons (cons sb chosen) acc))))))
+                           (free-offs-desc
+                            (let sloop ((xs (map (lambda (p) (car p)) (car color-bins-box))) (acc '()))
+                              (if (null? xs)
+                                  acc
+                                  (let ((v (car xs)))
+                                    (let ins ((ys acc) (hd '()))
+                                      (if (or (null? ys) (> v (car ys)))
+                                          (sloop (cdr xs) (append (reverse hd) (cons v ys)))
+                                          (ins (cdr ys) (cons (car ys) hd))))))))
+                           (min-off (lir-slot-desc-list-last free-offs-desc 0))
+                           (remap
+                            (if (not (< min-off -128))
+                                remap-raw
+                                (let* ((bin-counts-box (cons '() '()))
+                                       (_accum
+                                        (for-each
+                                         (lambda (p)
+                                           (let* ((sb (car p))
+                                                  (c (cdr p))
+                                                  (ce (assv sb (car counts-box)))
+                                                  (sc (if ce (cdr ce) 1))
+                                                  (be (assv c (car bin-counts-box))))
+                                             (if be
+                                                 (set-cdr! be (+ (cdr be) sc))
+                                                 (set-car! bin-counts-box
+                                                           (cons (cons c sc) (car bin-counts-box))))))
+                                         remap-raw))
+                                       (hot-cs
+                                        (let hloop ((xs free-offs-desc) (acc '()))
+                                          (if (null? xs)
+                                              acc
+                                              (let* ((v (car xs))
+                                                     (ve (assv v (car bin-counts-box)))
+                                                     (vc (if ve (cdr ve) 0)))
+                                                (let ins ((ys acc) (hd '()))
+                                                  (if (or (null? ys)
+                                                          (let ((ye (assv (car ys) (car bin-counts-box))))
+                                                            (or (> vc (if ye (cdr ye) 0))
+                                                                (and (= vc (if ye (cdr ye) 0))
+                                                                     (> v (car ys))))))
+                                                      (hloop (cdr xs) (append (reverse hd) (cons v ys)))
+                                                      (ins (cdr ys) (cons (car ys) hd))))))))
+                                       (phys-offs (if (lir-slot-has-calls? insts)
+                                                      (reverse free-offs-desc)
+                                                      free-offs-desc))
+                                       (c->phys
+                                        (let mloop ((cs hot-cs) (ps phys-offs) (acc '()))
+                                          (if (null? cs)
+                                              acc
+                                              (mloop (cdr cs) (cdr ps)
+                                                     (cons (cons (car cs) (car ps)) acc))))))
+                                  (map (lambda (p)
+                                         (cons (car p) (cdr (assv (cdr p) c->phys))))
+                                       remap-raw)))))
                       (lir-apply-slot-remap-and-shrink-calls insts remap esc-top)))))))))
 
 (define (lir-color-stack-slots-in-ir ir)

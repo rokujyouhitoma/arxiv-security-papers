@@ -10,15 +10,16 @@
 | **975** | 継続化（Contification）の相互再帰・複数束縛 letrec 拡張および Flonum 関数間アンボックス化強化 | Feature | New | [975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md](975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md) |
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
-| **991** | Lua 5.4.7 33 TU 純粋 .text コードサイズでの GCC -O2 撃破（disp8 フレーム圧縮・命令選択小型化） | Feature | New | [991-beat-gcc-pure-text-code-size-on-lua-33-tu.md](991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) |
-| **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（ホット関数インライン化・複雑 CFG 最適化・VM ワークロード高速化） | Feature | New | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
+| **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（ホット関数インライン化・複雑 CFG 最適化・VM ワークロード高速化） | Feature | In Progress | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
 | **994** | Lean 型契約検証ゲート：ulisp/proof 宣言的証明 DSL（define/total・define-theorem・差分論理ソルバ）の実装と証明封緘属性による BCE・Fuel 省略 | Feature | New | [994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md](994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) |
 | **995** | Self-Compile 品質ゲート：5 モジュール並列ブートストラップの完全自前ツールチェーン化（Pass 144a/144・ホスト as/ld/python 撤廃）と Stage 2 == Stage 3 ELF 完全一致検証 | Feature | New | [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md) |
+| **998** | ULisp セルフホストコンパイラ (ulisp-boot / ulisp-cc) のメモリ消費量削減と GC 有効化・ゼロアロケーション走査化 | Feature | New | [998-reduce-ulisp-compiler-bootstrap-memory-footprint.md](998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **991** | Lua 5.4.7 33 TU 純粋 .text コードサイズでの GCC -O2 撃破（disp8 フレーム圧縮・命令選択小型化） | Feature | 2026-12-02 | [991-beat-gcc-pure-text-code-size-on-lua-33-tu.md](closed/991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) |
 | **990** | C99 複雑 CFG の %rsp アクセス 80% 削減（大域 SSA レジスタ割り付け・XMM f64 昇格・型付き Forwarding 拡張） | Feature | 2026-12-02 | [990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md](closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) |
 | **996** | Self-DAST 品質ゲート：PEG 文法反転ファジング・真の 3 重差分オラクル（Now 評価 × LIR Shadow VM × Native ELF）接続・構造認識型 AST Shrinking の実装 | Feature | 2026-12-01 | [996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md](closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md) |
 | **993** | Self-SAST 品質ゲート：共通 IR 単一走査 Fused attopass 監査（CWE-119/843/400・セルフホスト制約違反 0 件）と S 式・SARIF 2.1.0 二重診断出力 | Feature | 2026-12-01 | [993-implement-self-sast-fused-attopass-and-sarif-gate.md](closed/993-implement-self-sast-fused-attopass-and-sarif-gate.md) |
