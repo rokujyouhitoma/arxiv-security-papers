@@ -192,6 +192,57 @@
                   (lir-compile-expr inner si env tail?))))
               (else
                (lir-compile-expr inner si env tail?)))))
+         ((eq? op '%proof-seal)
+          (let ((inner (proof-seal-inner expr)))
+            (if (not (proof-valid-seal? expr))
+                (begin
+                  (proof-report-forged-seal! expr)
+                  (lir-compile-expr inner si env tail?))
+                (let ((uop (if (and (proof-seal-has-attr? expr ':bounds-checked)
+                                    (pair? inner))
+                               (case (car inner)
+                                 ((vector-ref/checked) 'vector-ref)
+                                 ((vector-set!/checked) 'vector-set!)
+                                 ((string-ref/checked) 'string-ref)
+                                 ((bytevector-u8-ref/checked) 'bytevector-u8-ref)
+                                 (else #f))
+                               #f)))
+                  (if uop
+                      (begin
+                        (proof-record-scheme-bce!)
+                        (lir-compile-expr (cons uop (cdr inner)) si env tail?))
+                      (lir-compile-expr inner si env tail?))))))
+         ((memq op '(vector-ref/checked vector-set!/checked string-ref/checked bytevector-u8-ref/checked))
+          (let* ((coll (cadr expr))
+                 (idx (caddr expr))
+                 (len-op (case op
+                           ((vector-ref/checked vector-set!/checked) 'vector-length)
+                           ((string-ref/checked) 'string-length)
+                           (else 'bytevector-length)))
+                 (uop (case op
+                        ((vector-ref/checked) 'vector-ref)
+                        ((vector-set!/checked) 'vector-set!)
+                        ((string-ref/checked) 'string-ref)
+                        (else 'bytevector-u8-ref)))
+                 (t-coll (unique-label-sym "chk_c"))
+                 (t-idx (unique-label-sym "chk_i"))
+                 (t-len (unique-label-sym "chk_n"))
+                 (t-neg (unique-label-sym "chk_neg"))
+                 (t-lt (unique-label-sym "chk_lt"))
+                 (u-call (if (eq? op 'vector-set!/checked)
+                             (list uop t-coll t-idx (cadddr expr))
+                             (list uop t-coll t-idx))))
+            (lir-compile-expr
+             (list 'let (list (list t-coll coll) (list t-idx idx))
+                   (list 'let (list (list t-len (list len-op t-coll))
+                                    (list t-neg (list '< t-idx 0)))
+                         (list 'if t-neg
+                               '(raise (quote bounds-error))
+                               (list 'let (list (list t-lt (list '< t-idx t-len)))
+                                     (list 'if t-lt
+                                           u-call
+                                           '(raise (quote bounds-error)))))))
+             si env tail?)))
          ((eq? op '%closure-ref)
           (let* ((idx (caddr expr))
                  (offset (- (* idx 8) 1)))

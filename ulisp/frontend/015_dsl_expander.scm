@@ -1,15 +1,16 @@
 ;;; =======================================================================
 ;;; ULisp Compiler Pass 015: Nanopass DSL Procedural Expander
-;;; Conforms to DSN-33 Architecture Specification & Issues #587, #758
+;;; Conforms to DSN-33 Architecture Specification & Issues #587, #758, #994
 ;;;
 ;;; Pre-emptively expands Nanopass DSL forms (define-language, define-pass,
 ;;; define-parser, define-unparser, define-picopass, define-femtopass,
-;;; define-attopass) into canonical Scheme definitions
-;;; before syntax-rules macro expansion (Pass 020). Also filters out
-;;; host-only define-macro declarations to keep downstream passes pure.
+;;; define-attopass, define/total, define-theorem) into canonical Scheme
+;;; definitions before syntax-rules macro expansion (Pass 020). Also filters
+;;; out host-only define-macro declarations to keep downstream passes pure.
 ;;; =======================================================================
 
 (define (expand-dsl-forms forms)
+  (proof-scan-for-forged-seal! forms)
   (let loop ((fs forms) (res '()))
     (if (null? fs)
         (reverse res)
@@ -19,7 +20,7 @@
              (let ((span (ast-source-span f))
                    (inner (ast-strip-span f)))
                (cond
-                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr)))
+                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr define/total define-theorem)))
                   (let ((exp-inner (expand-dsl-forms (list inner))))
                     (loop (append (map (lambda (x) (ast-with-span x span)) exp-inner)
                                   (cdr fs))
@@ -27,14 +28,15 @@
                  ((and (pair? inner) (eq? (car inner) 'define-macro))
                   (loop (cdr fs) res))
                  (else
-                  (loop (cdr fs) (cons f res))))))
+                  (let ((sealed (proof-record-and-seal-form inner)))
+                    (loop (cdr fs) (cons (ast-with-span sealed span) res)))))))
             ((and (pair? f) (eq? (car f) '%source-loc))
              (let ((file (cadr f))
                    (line (caddr f))
                    (col (cadddr f))
                    (inner (car (cddddr f))))
                (cond
-                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr)))
+                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr define/total define-theorem)))
                   (let ((exp-inner (expand-dsl-forms (list inner))))
                     (loop (append (map (lambda (x) (list '%source-loc file line col x)) exp-inner)
                                   (cdr fs))
@@ -42,11 +44,19 @@
                  ((and (pair? inner) (eq? (car inner) 'define-macro))
                   (loop (cdr fs) res))
                  (else
-                  (loop (cdr fs) (cons f res))))))
+                  (let ((sealed (proof-record-and-seal-form inner)))
+                    (loop (cdr fs) (cons (list '%source-loc file line col sealed) res)))))))
             ((and (pair? f) (eq? (car f) 'begin))
              (loop (append (cdr f) (cdr fs)) res))
             ((and (pair? f) (eq? (car f) 'define-macro))
              ;; Discard host-only macro definitions in compiler pipeline
+             (loop (cdr fs) res))
+            ((and (pair? f) (eq? (car f) 'define/total))
+             (let ((expanded (proof-expand-define-total f)))
+               (loop (cons expanded (cdr fs)) res)))
+            ((and (pair? f) (eq? (car f) 'define-theorem))
+             ;; Verified theorems vanish completely to 0 runtime bytes
+             (proof-expand-define-theorem f)
              (loop (cdr fs) res))
             ((and (pair? f) (eq? (car f) 'define-language))
              (let ((expanded (nanopass-expand-define-language f)))
@@ -118,4 +128,5 @@
                              (cdr fs))
                      res)))
             (else
-             (loop (cdr fs) (cons f res))))))))
+             (let ((sealed (proof-record-and-seal-form f)))
+               (loop (cdr fs) (cons sealed res)))))))))

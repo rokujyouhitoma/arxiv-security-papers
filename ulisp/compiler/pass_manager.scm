@@ -1316,6 +1316,7 @@
   (femto-cache-reset!)
   (nanopass-term-memo-reset!)
   (nanopass-hash-cons-reset!)
+  (reset-proof-state!)
   (if verify-mode
       (begin
         (enable-verifier!)

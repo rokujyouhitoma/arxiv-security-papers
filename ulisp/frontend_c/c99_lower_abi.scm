@@ -755,6 +755,8 @@
     (lower-ctx-insts-set! ctx '())
     (lower-ctx-cold-insts-set! ctx '())
     (set-car! *c99-zero-stack-calls* '())
+    (set-car! *c99-proof-dl-stack* '())
+    (set-car! *c99-proof-escaped-vars* escaped-vars)
     (lower-ctx-next-si-set! ctx -16)
     (lower-ctx-min-si-set! ctx -16)
     (lower-ctx-user-labels-set! ctx '())

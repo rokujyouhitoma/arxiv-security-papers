@@ -923,6 +923,27 @@
      (let ((op (car expr)))
        (cond
          ((eq? op 'quote) expr)
+         ((eq? op '%proof-seal)
+          (let ((inner (proof-seal-inner expr)))
+            (if (not (proof-valid-seal? expr))
+                ;; CWE-807: Never elide checks on forged or deserialized seals
+                (begin
+                  (proof-report-forged-seal! expr)
+                  (rtyper-expr-scoped inner raw-env unboxed-fns))
+                (let ((uop (if (and (proof-seal-has-attr? expr ':bounds-checked)
+                                    (pair? inner))
+                               (case (car inner)
+                                 ((vector-ref/checked) 'vector-ref)
+                                 ((vector-set!/checked) 'vector-set!)
+                                 ((string-ref/checked) 'string-ref)
+                                 ((bytevector-u8-ref/checked) 'bytevector-u8-ref)
+                                 (else #f))
+                               #f)))
+                  (if uop
+                      (begin
+                        (proof-record-scheme-bce!)
+                        (rtyper-expr-scoped (cons uop (cdr inner)) raw-env unboxed-fns))
+                      (rtyper-expr-scoped inner raw-env unboxed-fns))))))
          ((eq? op 'if)
           (let* ((test (cadr expr))
                  (then (caddr expr))
@@ -1060,6 +1081,37 @@
           (if (null? (cddr expr))
               (list '- (rtyper-box-if-raw (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) raw-env))
               (rtyper-binop op (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns) raw-env)))
+         ((memq op '(vector-ref/checked vector-set!/checked string-ref/checked bytevector-u8-ref/checked))
+          ;; Unsealed checked primitive: emit explicit ANF bounds check
+          (let* ((args (map (lambda (a) (rtyper-box-if-raw (rtyper-expr-scoped a raw-env unboxed-fns) raw-env)) (cdr expr)))
+                 (coll (car args))
+                 (idx (cadr args))
+                 (len-op (case op
+                           ((vector-ref/checked vector-set!/checked) 'vector-length)
+                           ((string-ref/checked) 'string-length)
+                           (else 'bytevector-length)))
+                 (uop (case op
+                        ((vector-ref/checked) 'vector-ref)
+                        ((vector-set!/checked) 'vector-set!)
+                        ((string-ref/checked) 'string-ref)
+                        (else 'bytevector-u8-ref)))
+                 (t-coll (unique-label-sym "chk_c"))
+                 (t-idx (unique-label-sym "chk_i"))
+                 (t-len (unique-label-sym "chk_n"))
+                 (t-neg (unique-label-sym "chk_neg"))
+                 (t-lt (unique-label-sym "chk_lt"))
+                 (u-call (if (eq? op 'vector-set!/checked)
+                             (list uop t-coll t-idx (caddr args))
+                             (list uop t-coll t-idx))))
+            (list 'let (list (list t-coll coll) (list t-idx idx))
+                  (list 'let (list (list t-len (list len-op t-coll))
+                                   (list t-neg (list '< t-idx 0)))
+                        (list 'if t-neg
+                              '(raise (quote bounds-error))
+                              (list 'let (list (list t-lt (list '< t-idx t-len)))
+                                    (list 'if t-lt
+                                          u-call
+                                          '(raise (quote bounds-error)))))))))
          ((binop-prim? op)
           (rtyper-binop op (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns) raw-env))
          ((unboxed-box-ret-call? op unboxed-fns)

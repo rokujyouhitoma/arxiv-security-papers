@@ -138,6 +138,10 @@
          (list 'string->number-core (number->string e) 10 #f)))
     ((not (pair? e)) e)
     ((memq (car e) '(quote quasiquote)) e)
+    ((eq? (car e) '%proof-seal)
+     (if (and (pair? (cdr e)) (pair? (cddr e)) (pair? (cdddr e)))
+         (list '%proof-seal (cadr e) (caddr e) (%normalize-non-fixnum-expr (cadddr e)))
+         e))
     ((eq? (car e) 'case)
      (if (null? (cdr e))
          e

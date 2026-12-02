@@ -3265,6 +3265,7 @@
   (case op
     ((+ - * = < <= > >= modulo quotient / string-ref cons set-car! set-cdr! eq? eqv? char=? boolean=? symbol=?
       bytevector-u8-ref vector-ref
+      vector-ref/checked string-ref/checked bytevector-u8-ref/checked
       %raw-load %raw-load-u8 %ptr-add %ptr-tag-add bitwise-and bitwise-ior bitwise-arithmetic-shift
       %raw-add %raw-sub %raw-mul %raw-cmp
       %fadd %fsub %fmul %fdiv %fcmp %fmov
@@ -3274,7 +3275,7 @@
 
 (define (triop-prim? op)
   (case op
-    ((string-set! bytevector-u8-set! vector-set! %raw-store! %atomic-cas!
+    ((string-set! bytevector-u8-set! vector-set! vector-set!/checked %raw-store! %atomic-cas!
       %udiv %urem %shr %setb %setbe %seta %setae)
      #t)
     (else #f)))
@@ -11780,6 +11781,15 @@
              (args (cdr e)))
          (cond
            ((memq head *sast-skip-forms*) ok?)
+           ((eq? head '%proof-seal)
+            (if (proof-valid-seal? e)
+                (walk (proof-seal-inner e) 0 ok?)
+                (begin
+                  (sast-report-violation!
+                   'PROOF-CWE-807 'error e
+                   "Untrusted or forged %proof-seal attribute detected by Self-SAST (CWE-807)."
+                   "Remove manual %proof-seal forms and use define/total or define-theorem.")
+                  #f)))
            ((eq? head 'quasiquote)
             (if (pair? args) (walk (car args) (+ qq-depth 1) ok?) ok?))
            ((eq? head 'cond-expand)
@@ -12009,6 +12019,1770 @@
                         (loop (cons x acc)))))))
     (close-input-port p)
     (sast-audit-scheme-forms forms path)))
+;;; =======================================================================
+;;; ULisp Proof Library: Integer Difference Logic & Affine Normalizer
+;;; Conforms to DSN-33-11, DSN-33-21 & Issue #994
+;;; =======================================================================
+;;; Implements:
+;;;   1. Safe 62-bit fixnum affine expression normalizer (THREAT-994-2 fail-closed)
+;;;   2. Difference Logic (x - y <= c) constraint graph + Bellman-Ford
+;;;      negative-cycle solver with hard CWE-400 budgets (*proof-max-vars*,
+;;;      *proof-max-edges*)
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local `set!` (uses cons cells and vectors)
+;;;   - Strictly 2-arg arithmetic (+, -, *)
+;;;   - No dotted variadic definitions, no Gauche branches
+;;; =======================================================================
+
+(define *proof-max-vars* 128)
+(define *proof-max-edges* 512)
+(define *proof-max-tactic-steps* 2048)
+(define *proof-safe-int-bound* 576460752303423487) ; 2^59 - 1 (exact 62-bit fixnum)
+
+(define (proof-safe-int? x)
+  (and (integer? x)
+       (exact? x)
+       (>= x (- 0 *proof-safe-int-bound*))
+       (<= x *proof-safe-int-bound*)))
+
+(define (proof-safe-add a b)
+  (if (and (proof-safe-int? a) (proof-safe-int? b))
+      (let ((s (+ a b)))
+        (if (proof-safe-int? s) s #f))
+      #f))
+
+(define (proof-safe-sub a b)
+  (if (and (proof-safe-int? a) (proof-safe-int? b))
+      (let ((d (- a b)))
+        (if (proof-safe-int? d) d #f))
+      #f))
+
+(define (proof-safe-mul a b)
+  (if (and (proof-safe-int? a) (proof-safe-int? b))
+      (cond
+        ((= a 0) 0)
+        ((= b 0) 0)
+        ((= a 1) b)
+        ((= b 1) a)
+        ((and (<= a 1073741824) (>= a -1073741824)
+              (<= b 536870911) (>= b -536870911))
+         (let ((p (* a b)))
+           (if (proof-safe-int? p) p #f)))
+        ((and (<= b 1073741824) (>= b -1073741824)
+              (<= a 536870911) (>= a -536870911))
+         (let ((p (* a b)))
+           (if (proof-safe-int? p) p #f)))
+        (else #f))
+      #f))
+
+;;; -----------------------------------------------------------------------
+;;; 1. Synthetic Length Variables & Affine Representation
+;;; -----------------------------------------------------------------------
+
+(define (proof-len-sym kind var-sym)
+  (string->symbol
+    (string-append "$len_" kind "_" (symbol->string var-sym))))
+
+(define (proof-len-sym? sym)
+  (and (symbol? sym)
+       (let ((s (symbol->string sym)))
+         (and (>= (string-length s) 5)
+              (string=? (substring s 0 5) "$len_")))))
+
+(define (proof-make-affine const terms)
+  (list 'affine const terms))
+
+(define (proof-affine? x)
+  (and (pair? x) (eq? (car x) 'affine)))
+
+(define (proof-affine-const a) (cadr a))
+(define (proof-affine-terms a) (caddr a))
+
+(define (proof-affine-insert-term terms var coeff)
+  (if (= coeff 0)
+      terms
+      (let ((vstr (symbol->string var)))
+        (let loop ((rest terms) (acc '()) (inserted? #f))
+          (cond
+            ((null? rest)
+             (if inserted?
+                 (reverse acc)
+                 (reverse (cons (cons var coeff) acc))))
+            ((eq? (caar rest) var)
+             (let ((sum (proof-safe-add (cdar rest) coeff)))
+               (if (not sum)
+                   #f
+                   (if (= sum 0)
+                       (let tail ((r (cdr rest)) (a acc))
+                         (if (null? r) (reverse a) (tail (cdr r) (cons (car r) a))))
+                       (let tail ((r (cdr rest)) (a (cons (cons var sum) acc)))
+                         (if (null? r) (reverse a) (tail (cdr r) (cons (car r) a))))))))
+            ((and (not inserted?) (string<? vstr (symbol->string (caar rest))))
+             (loop (cdr rest)
+                   (cons (car rest) (cons (cons var coeff) acc))
+                   #t))
+            (else
+             (loop (cdr rest) (cons (car rest) acc) inserted?)))))))
+
+(define (proof-affine-add a b)
+  (if (or (not (proof-affine? a)) (not (proof-affine? b)))
+      #f
+      (let ((nc (proof-safe-add (proof-affine-const a) (proof-affine-const b))))
+        (if (not nc)
+            #f
+            (let loop ((ts (proof-affine-terms b)) (cur (proof-affine-terms a)))
+              (if (null? ts)
+                  (proof-make-affine nc cur)
+                  (let ((next (proof-affine-insert-term cur (caar ts) (cdar ts))))
+                    (if (not next) #f (loop (cdr ts) next)))))))))
+
+(define (proof-affine-scale a k)
+  (if (or (not (proof-affine? a)) (not (proof-safe-int? k)))
+      #f
+      (if (= k 0)
+          (proof-make-affine 0 '())
+          (let ((nc (proof-safe-mul (proof-affine-const a) k)))
+            (if (not nc)
+                #f
+                (let loop ((ts (proof-affine-terms a)) (acc '()))
+                  (if (null? ts)
+                      (proof-make-affine nc (reverse acc))
+                      (let ((p (proof-safe-mul (cdar ts) k)))
+                        (if (not p)
+                            #f
+                            (loop (cdr ts) (cons (cons (caar ts) p) acc)))))))))))
+
+(define (proof-affine-sub a b)
+  (let ((neg-b (proof-affine-scale b -1)))
+    (if neg-b (proof-affine-add a neg-b) #f)))
+
+(define (proof-affine-zero? a)
+  (and (proof-affine? a)
+       (= (proof-affine-const a) 0)
+       (null? (proof-affine-terms a))))
+
+(define (proof-affine-equal? a b)
+  (let ((d (proof-affine-sub a b)))
+    (and d (proof-affine-zero? d))))
+
+(define (proof-normalize-affine expr)
+  (cond
+    ((proof-safe-int? expr)
+     (proof-make-affine expr '()))
+    ((symbol? expr)
+     (proof-make-affine 0 (list (cons expr 1))))
+    ((not (pair? expr)) #f)
+    (else
+     (let ((op (car expr))
+           (args (cdr expr)))
+       (cond
+         ((or (eq? op '+) (eq? op 'fx+) (eq? op '%raw-add))
+          (cond
+            ((null? args) (proof-make-affine 0 '()))
+            ((null? (cdr args)) (proof-normalize-affine (car args)))
+            (else
+             (let loop ((cur (proof-normalize-affine (car args))) (rest (cdr args)))
+               (cond
+                 ((not cur) #f)
+                 ((null? rest) cur)
+                 (else
+                  (let ((rhs (proof-normalize-affine (car rest))))
+                    (loop (if rhs (proof-affine-add cur rhs) #f) (cdr rest)))))))))
+         ((or (eq? op '-) (eq? op 'fx-) (eq? op '%raw-sub))
+          (cond
+            ((null? args) #f)
+            ((null? (cdr args))
+             (let ((a (proof-normalize-affine (car args))))
+               (if a (proof-affine-scale a -1) #f)))
+            ((null? (cddr args))
+             (let ((a (proof-normalize-affine (car args)))
+                   (b (proof-normalize-affine (cadr args))))
+               (if (and a b) (proof-affine-sub a b) #f)))
+            (else #f)))
+         ((or (eq? op 'fxadd1))
+          (if (and (pair? args) (null? (cdr args)))
+              (let ((a (proof-normalize-affine (car args))))
+                (if a (proof-affine-add a (proof-make-affine 1 '())) #f))
+              #f))
+         ((or (eq? op 'fxsub1))
+          (if (and (pair? args) (null? (cdr args)))
+              (let ((a (proof-normalize-affine (car args))))
+                (if a (proof-affine-sub a (proof-make-affine 1 '())) #f))
+              #f))
+         ((or (eq? op '*) (eq? op 'fx*) (eq? op '%raw-mul))
+          (if (and (pair? args) (pair? (cdr args)) (null? (cddr args)))
+              (let ((a (proof-normalize-affine (car args)))
+                    (b (proof-normalize-affine (cadr args))))
+                (cond
+                  ((or (not a) (not b)) #f)
+                  ((null? (proof-affine-terms a))
+                   (proof-affine-scale b (proof-affine-const a)))
+                  ((null? (proof-affine-terms b))
+                   (proof-affine-scale a (proof-affine-const b)))
+                  (else #f)))
+              #f))
+         ((and (memq op '(vector-length string-length bytevector-length length))
+               (pair? args)
+               (null? (cdr args))
+               (symbol? (car args)))
+          (let ((kind (cond
+                        ((eq? op 'vector-length) "vector")
+                        ((eq? op 'string-length) "string")
+                        ((eq? op 'bytevector-length) "bytevector")
+                        (else "list"))))
+            (proof-make-affine 0 (list (cons (proof-len-sym kind (car args)) 1)))))
+         (else #f))))))
+
+;;; -----------------------------------------------------------------------
+;;; 2. Difference Logic Graph (u - v <= c) & Bellman-Ford Solver
+;;; -----------------------------------------------------------------------
+
+(define (proof-dl-empty)
+  (list 'diff-ctx (list '$zero) '()))
+
+(define (proof-dl-ctx? x)
+  (and (pair? x) (eq? (car x) 'diff-ctx)))
+
+(define (proof-dl-vars ctx) (cadr ctx))
+(define (proof-dl-edges ctx) (caddr ctx))
+
+(define (proof-dl-ensure-var ctx v)
+  (cond
+    ((eq? ctx 'unsat) 'unsat)
+    ((eq? ctx 'budget-exceeded) 'budget-exceeded)
+    ((memq v (proof-dl-vars ctx)) ctx)
+    ((>= (length (proof-dl-vars ctx)) *proof-max-vars*) 'budget-exceeded)
+    (else
+     (let ((c1 (list 'diff-ctx (cons v (proof-dl-vars ctx)) (proof-dl-edges ctx))))
+       (if (proof-len-sym? v)
+           ;; Container length is always non-negative: $zero - v <= 0
+           (proof-dl-add-edge c1 '$zero v 0)
+           c1)))))
+
+(define (proof-dl-add-edge ctx u v c)
+  (cond
+    ((eq? ctx 'unsat) 'unsat)
+    ((eq? ctx 'budget-exceeded) 'budget-exceeded)
+    ((not (proof-safe-int? c)) 'budget-exceeded)
+    ((eq? u v)
+     (if (< c 0) 'unsat ctx))
+    (else
+     (let* ((c1 (proof-dl-ensure-var ctx u))
+            (c2 (proof-dl-ensure-var c1 v)))
+       (cond
+         ((or (eq? c2 'unsat) (eq? c2 'budget-exceeded)) c2)
+         ((>= (length (proof-dl-edges c2)) *proof-max-edges*) 'budget-exceeded)
+         (else
+          (list 'diff-ctx
+                (proof-dl-vars c2)
+                (cons (list u v c) (proof-dl-edges c2)))))))))
+
+;; Converts (<= diff-affine 0) into edge u - v <= c where diff-affine = lhs - rhs.
+;; Returns updated ctx, 'unsat, 'budget-exceeded, or 'non-diff.
+(define (proof-dl-add-affine-le ctx diff-affine)
+  (if (not (proof-affine? diff-affine))
+      'non-diff
+      (let* ((const (proof-affine-const diff-affine))
+             (terms (proof-affine-terms diff-affine))
+             (rhs (proof-safe-sub 0 const)))
+        (if (not rhs)
+            'budget-exceeded
+            (cond
+              ((null? terms)
+               (if (<= const 0) ctx 'unsat))
+              ((null? (cdr terms))
+               (let ((v (caar terms))
+                     (k (cdar terms)))
+                 (cond
+                   ((= k 1) (proof-dl-add-edge ctx v '$zero rhs))
+                   ((= k -1) (proof-dl-add-edge ctx '$zero v rhs))
+                   (else 'non-diff))))
+              ((null? (cddr terms))
+               (let ((v1 (caar terms)) (k1 (cdar terms))
+                     (v2 (caadr terms)) (k2 (cdadr terms)))
+                 (cond
+                   ((and (= k1 1) (= k2 -1)) (proof-dl-add-edge ctx v1 v2 rhs))
+                   ((and (= k1 -1) (= k2 1)) (proof-dl-add-edge ctx v2 v1 rhs))
+                   (else 'non-diff))))
+              (else 'non-diff))))))
+
+(define (proof-dl-add-cmp ctx op a-expr b-expr negated?)
+  (let ((aa (proof-normalize-affine a-expr))
+        (ab (proof-normalize-affine b-expr)))
+    (if (or (not aa) (not ab))
+        'non-diff
+        (let ((eff-op (if negated?
+                          (case op
+                            ((<) '>=)
+                            ((<=) '>)
+                            ((>) '<=)
+                            ((>=) '<)
+                            ((=) '!=)
+                            (else #f))
+                          op)))
+          (case eff-op
+            ((<=)
+             (let ((d (proof-affine-sub aa ab)))
+               (if d (proof-dl-add-affine-le ctx d) 'non-diff)))
+            ((<)
+             (let* ((d1 (proof-affine-sub aa ab))
+                    (d (if d1 (proof-affine-add d1 (proof-make-affine 1 '())) #f)))
+               (if d (proof-dl-add-affine-le ctx d) 'non-diff)))
+            ((>=)
+             (let ((d (proof-affine-sub ab aa)))
+               (if d (proof-dl-add-affine-le ctx d) 'non-diff)))
+            ((>)
+             (let* ((d1 (proof-affine-sub ab aa))
+                    (d (if d1 (proof-affine-add d1 (proof-make-affine 1 '())) #f)))
+               (if d (proof-dl-add-affine-le ctx d) 'non-diff)))
+            ((=)
+             (let* ((d1 (proof-affine-sub aa ab))
+                    (d2 (proof-affine-sub ab aa))
+                    (c1 (if d1 (proof-dl-add-affine-le ctx d1) 'non-diff)))
+               (if (or (eq? c1 'unsat) (eq? c1 'budget-exceeded) (eq? c1 'non-diff))
+                   c1
+                   (if d2 (proof-dl-add-affine-le c1 d2) 'non-diff))))
+            (else 'non-diff))))))
+
+;; Adds formula (or (not formula) if negated?) into ctx.
+;; Returns (cons ok-for-goal? new-ctx), where ok-for-goal? is #f if any part is non-diff.
+(define (proof-dl-add-formula-impl ctx formula negated?)
+  (cond
+    ((or (eq? ctx 'unsat) (eq? ctx 'budget-exceeded))
+     (cons #t ctx))
+    ((eq? formula #t)
+     (cons #t (if negated? 'unsat ctx)))
+    ((eq? formula #f)
+     (cons #t (if negated? ctx 'unsat)))
+    ((not (pair? formula))
+     (cons #f ctx))
+    (else
+     (let ((op (car formula))
+           (args (cdr formula)))
+       (cond
+         ((and (eq? op 'not) (pair? args) (null? (cdr args)))
+          (proof-dl-add-formula-impl ctx (car args) (not negated?)))
+         ((eq? op 'and)
+          (if negated?
+              ;; !(A && B) is disjunctive; check De Morgan only on single arg
+              (if (and (pair? args) (null? (cdr args)))
+                  (proof-dl-add-formula-impl ctx (car args) #t)
+                  (cons #f ctx))
+              (let loop ((xs args) (c ctx) (all-ok? #t))
+                (cond
+                  ((null? xs) (cons all-ok? c))
+                  ((or (eq? c 'unsat) (eq? c 'budget-exceeded)) (cons #t c))
+                  (else
+                   (let ((r (proof-dl-add-formula-impl c (car xs) #f)))
+                     (loop (cdr xs) (cdr r) (and all-ok? (car r)))))))))
+         ((eq? op 'or)
+          (if negated?
+              ;; !(A || B) == (!A && !B)
+              (let loop ((xs args) (c ctx) (all-ok? #t))
+                (cond
+                  ((null? xs) (cons all-ok? c))
+                  ((or (eq? c 'unsat) (eq? c 'budget-exceeded)) (cons #t c))
+                  (else
+                   (let ((r (proof-dl-add-formula-impl c (car xs) #t)))
+                     (loop (cdr xs) (cdr r) (and all-ok? (car r)))))))
+              (if (and (pair? args) (null? (cdr args)))
+                  (proof-dl-add-formula-impl ctx (car args) #f)
+                  (cons #f ctx))))
+         ((and (eq? op 'zero?) (pair? args) (null? (cdr args)))
+          (let ((r (proof-dl-add-cmp ctx '= (car args) 0 negated?)))
+            (if (eq? r 'non-diff) (cons #f ctx) (cons #t r))))
+         ((and (memq op '(< <= > >= =))
+               (pair? args) (pair? (cdr args)) (null? (cddr args)))
+          (let ((r (proof-dl-add-cmp ctx op (car args) (cadr args) negated?)))
+            (if (eq? r 'non-diff) (cons #f ctx) (cons #t r))))
+         (else (cons #f ctx)))))))
+
+(define (proof-dl-add-formula ctx formula negated?)
+  (cdr (proof-dl-add-formula-impl ctx formula negated?)))
+
+;; Bellman-Ford negative-cycle check on difference-logic context.
+;; Edge (u v c) represents u - v <= c, i.e., v -> u with weight c.
+(define (proof-dl-unsat? ctx)
+  (cond
+    ((eq? ctx 'unsat) #t)
+    ((eq? ctx 'budget-exceeded) #f)
+    ((not (proof-dl-ctx? ctx)) #f)
+    (else
+     (let* ((vars (proof-dl-vars ctx))
+            (edges (proof-dl-edges ctx))
+            (n (length vars)))
+       (if (null? edges)
+           #f
+           (let* ((var-vec (list->vector vars))
+                  (dist (make-vector n 0))
+                  (var-idx
+                   (lambda (sym)
+                     (let loop ((i 0))
+                       (if (>= i n)
+                           0
+                           (if (eq? (vector-ref var-vec i) sym)
+                               i
+                               (loop (+ i 1)))))))
+                  (idx-edges
+                   (map (lambda (e)
+                          (list (var-idx (car e)) (var-idx (cadr e)) (caddr e)))
+                        edges)))
+             (let pass ((k 0))
+               (if (< k (- n 1))
+                   (let ((changed-box (cons #f '())))
+                     (for-each
+                       (lambda (e)
+                         (let* ((ui (car e))
+                                (vi (cadr e))
+                                (w (caddr e))
+                                (cand (proof-safe-add (vector-ref dist vi) w)))
+                           (if (and cand (< cand (vector-ref dist ui)))
+                               (begin
+                                 (vector-set! dist ui cand)
+                                 (set-car! changed-box #t)))))
+                       idx-edges)
+                     (if (car changed-box)
+                         (pass (+ k 1))
+                         #f))
+                   ;; n-th pass: any further relaxation implies negative cycle (UNSAT)
+                   (let chk ((es idx-edges))
+                     (if (null? es)
+                         #f
+                         (let* ((e (car es))
+                                (ui (car e))
+                                (vi (cadr e))
+                                (w (caddr e))
+                                (cand (proof-safe-add (vector-ref dist vi) w)))
+                           (if (and cand (< cand (vector-ref dist ui)))
+                               #t
+                               (chk (cdr es))))))))))))))
+
+(define (proof-dl-build-ctx-from-hyps hyps)
+  (let loop ((hs hyps) (ctx (proof-dl-empty)))
+    (cond
+      ((or (eq? ctx 'unsat) (eq? ctx 'budget-exceeded)) ctx)
+      ((null? hs) ctx)
+      (else
+       (loop (cdr hs) (proof-dl-add-formula ctx (car hs) #f))))))
+
+;; Returns #t if hyps |= goal-formula, 'budget-exceeded on solver cap, or #f (fail-closed).
+(define (proof-dl-entails? hyps goal-formula)
+  (let ((base-ctx (if (proof-dl-ctx? hyps)
+                      hyps
+                      (if (or (eq? hyps 'unsat) (eq? hyps 'budget-exceeded))
+                          hyps
+                          (proof-dl-build-ctx-from-hyps hyps)))))
+    (cond
+      ((eq? base-ctx 'budget-exceeded) 'budget-exceeded)
+      ((or (eq? base-ctx 'unsat) (proof-dl-unsat? base-ctx)) #t)
+      ((and (pair? goal-formula) (eq? (car goal-formula) 'and))
+       (let loop ((gs (cdr goal-formula)))
+         (if (null? gs)
+             #t
+             (let ((r (proof-dl-entails? base-ctx (car gs))))
+               (cond
+                 ((eq? r 'budget-exceeded) 'budget-exceeded)
+                 ((eq? r #t) (loop (cdr gs)))
+                 (else #f))))))
+      ((and (pair? goal-formula) (eq? (car goal-formula) 'or))
+       ;; First check if negated conjunction !(A || B) => !A && !B is UNSAT,
+       ;; or fallback to checking if any disjunct holds individually.
+       (let* ((r (proof-dl-add-formula-impl base-ctx goal-formula #t))
+              (ok? (car r))
+              (next-ctx (cdr r)))
+         (cond
+           ((eq? next-ctx 'budget-exceeded) 'budget-exceeded)
+           ((and ok? (or (eq? next-ctx 'unsat) (proof-dl-unsat? next-ctx))) #t)
+           (else
+            (let loop ((ds (cdr goal-formula)))
+              (if (null? ds)
+                  #f
+                  (let ((dr (proof-dl-entails? base-ctx (car ds))))
+                    (cond
+                      ((eq? dr 'budget-exceeded) 'budget-exceeded)
+                      ((eq? dr #t) #t)
+                      (else (loop (cdr ds)))))))))))
+      (else
+       (let* ((r (proof-dl-add-formula-impl base-ctx goal-formula #t))
+              (ok? (car r))
+              (next-ctx (cdr r)))
+         (cond
+           ((eq? next-ctx 'budget-exceeded) 'budget-exceeded)
+           ((not ok?) #f)
+           ((eq? next-ctx 'unsat) #t)
+           (else (proof-dl-unsat? next-ctx))))))))
+;;; =======================================================================
+;;; ULisp Proof Library: Pure Functional Tactic Engine
+;;; Conforms to DSN-33-11, DSN-33-21 & Issue #994
+;;; =======================================================================
+;;; Supports:
+;;;   - unfold / (unfold fn)
+;;;   - simp-arithmetic / omega-diff / assumption / reflexivity
+;;;   - split-if
+;;;   - rewrite / (rewrite thm) / (rewrite <- thm)
+;;;   - (induct-list var)
+;;; Enforces *proof-max-tactic-steps* (CWE-400 Fail-Closed).
+;;; Zero local set!, strictly 2-arg arithmetic, no Gauche branches.
+;;; =======================================================================
+
+(define *proof-tactic-gensym-counter* (cons 0 '()))
+
+(define (proof-tactic-gensym prefix)
+  (let ((n (car *proof-tactic-gensym-counter*)))
+    (set-car! *proof-tactic-gensym-counter* (+ n 1))
+    (string->symbol (string-append prefix (number->string n)))))
+
+(define (proof-make-goal hyps target)
+  (list 'goal hyps target))
+
+(define (proof-goal-hyps g) (cadr g))
+(define (proof-goal-target g) (caddr g))
+
+(define (proof-make-state goals fn-defs thm-env)
+  (list 'proof-state goals fn-defs thm-env (cons 0 '())))
+
+(define (proof-state-goals s) (cadr s))
+(define (proof-state-fn-defs s) (caddr s))
+(define (proof-state-thm-env s) (cadddr s))
+(define (proof-state-step-box s) (car (cddddr s)))
+
+(define (proof-state-with-goals s new-goals)
+  (list 'proof-state
+        new-goals
+        (proof-state-fn-defs s)
+        (proof-state-thm-env s)
+        (proof-state-step-box s)))
+
+(define (proof-tactic-tick! state)
+  (let* ((box (proof-state-step-box state))
+         (next (+ (car box) 1)))
+    (set-car! box next)
+    (<= next *proof-max-tactic-steps*)))
+
+;;; -----------------------------------------------------------------------
+;;; 1. Capture-Avoiding Substitution & Structural Matching
+;;; -----------------------------------------------------------------------
+
+(define (proof-subst-expr expr env)
+  (cond
+    ((symbol? expr)
+     (let ((p (assq expr env)))
+       (if p (cdr p) expr)))
+    ((not (pair? expr)) expr)
+    ((eq? (car expr) 'quote) expr)
+    ((and (eq? (car expr) 'let) (pair? (cdr expr)) (list? (cadr expr)))
+     (let* ((bs (cadr expr))
+            (new-bs (map (lambda (b)
+                           (list (car b) (proof-subst-expr (cadr b) env)))
+                         bs))
+            (shadow-env (let loop ((xs bs) (e env))
+                          (if (null? xs)
+                              e
+                              (loop (cdr xs)
+                                    (let filter-v ((rest e) (acc '()))
+                                      (if (null? rest)
+                                          (reverse acc)
+                                          (if (eq? (caar rest) (caar xs))
+                                              (filter-v (cdr rest) acc)
+                                              (filter-v (cdr rest) (cons (car rest) acc))))))))))
+       (cons 'let
+             (cons new-bs
+                   (map (lambda (e) (proof-subst-expr e shadow-env)) (cddr expr))))))
+    ((and (eq? (car expr) 'lambda) (pair? (cdr expr)) (list? (cadr expr)))
+     (let* ((params (cadr expr))
+            (shadow-env (let filter-v ((rest env) (acc '()))
+                          (if (null? rest)
+                              (reverse acc)
+                              (if (memq (caar rest) params)
+                                  (filter-v (cdr rest) acc)
+                                  (filter-v (cdr rest) (cons (car rest) acc)))))))
+       (cons 'lambda
+             (cons params
+                   (map (lambda (e) (proof-subst-expr e shadow-env)) (cddr expr))))))
+    (else
+     (cons (proof-subst-expr (car expr) env)
+           (proof-subst-expr (cdr expr) env)))))
+
+(define (proof-match-pattern pat expr qvars env)
+  (cond
+    ((and (symbol? pat) (memq pat qvars))
+     (let ((bound (assq pat env)))
+       (if bound
+           (if (equal? (cdr bound) expr) (cons #t env) (cons #f '()))
+           (cons #t (cons (cons pat expr) env)))))
+    ((equal? pat expr) (cons #t env))
+    ((and (pair? pat) (pair? expr) (not (eq? (car pat) 'quote)))
+     (let ((h (proof-match-pattern (car pat) (car expr) qvars env)))
+       (if (car h)
+           (proof-match-pattern (cdr pat) (cdr expr) qvars (cdr h))
+           (cons #f '()))))
+    (else (cons #f '()))))
+
+(define (proof-rewrite-first-pure expr lhs rhs qvars)
+  (let ((m (proof-match-pattern lhs expr qvars '())))
+    (if (car m)
+        (cons #t (proof-subst-expr rhs (cdr m)))
+        (if (or (not (pair? expr)) (eq? (car expr) 'quote))
+            (cons #f expr)
+            (let ((ra (proof-rewrite-first-pure (car expr) lhs rhs qvars)))
+              (if (car ra)
+                  (cons #t (cons (cdr ra) (cdr expr)))
+                  (let ((rd (proof-rewrite-first-pure (cdr expr) lhs rhs qvars)))
+                    (if (car rd)
+                        (cons #t (cons (car expr) (cdr rd)))
+                        (cons #f expr)))))))))
+
+(define (proof-rewrite-first expr lhs rhs qvars changed-box)
+  (let ((res (proof-rewrite-first-pure expr lhs rhs qvars)))
+    (if (car res)
+        (set-car! changed-box #t))
+    (cdr res)))
+
+;;; -----------------------------------------------------------------------
+;;; 2. Simplifier & Unfold
+;;; -----------------------------------------------------------------------
+
+(define (proof-unfold-expr expr fn-name fn-defs once?)
+  (let ((done-box (cons #f '())))
+    (let walk ((e expr))
+      (cond
+        ((not (pair? e)) e)
+        ((eq? (car e) 'quote) e)
+        (else
+         (let* ((walked-args (map walk (cdr e)))
+                (head (car e))
+                (target? (if fn-name
+                             (eq? head fn-name)
+                             (and (symbol? head) (assq head fn-defs) #t)))
+                (def (if (and target? (or (not once?) (not (car done-box))))
+                         (assq head fn-defs)
+                         #f)))
+           (if (and def
+                    (pair? (cdr def))
+                    (list? (cadr def))
+                    (= (length (cadr def)) (length walked-args)))
+               (let* ((params (cadr def))
+                      (body (caddr def))
+                      (sub (let bind ((ps params) (as walked-args) (acc '()))
+                             (if (null? ps)
+                                 acc
+                                 (bind (cdr ps) (cdr as) (cons (cons (car ps) (car as)) acc))))))
+                 (set-car! done-box #t)
+                 (proof-subst-expr body sub))
+               (cons (if (pair? head) (walk head) head) walked-args))))))))
+
+(define (proof-simp-expr expr)
+  (cond
+    ((not (pair? expr)) expr)
+    ((eq? (car expr) 'quote) expr)
+    (else
+     (let ((op (car expr))
+           (args (map proof-simp-expr (cdr expr))))
+       (cond
+         ((and (eq? op 'if) (>= (length args) 2))
+          (let ((c (car args))
+                (t (cadr args))
+                (e (if (pair? (cddr args)) (caddr args) #f)))
+            (cond
+              ((eq? c #t) t)
+              ((eq? c #f) e)
+              ((and (eq? t #t) (eq? e #f)) c)
+              ((and (eq? t #f) (eq? e #t)) (proof-simp-expr (list 'not c)))
+              ((equal? t e) t)
+              (else (cons 'if args)))))
+         ((and (eq? op 'not) (= (length args) 1))
+          (let ((x (car args)))
+            (cond
+              ((eq? x #t) #f)
+              ((eq? x #f) #t)
+              ((and (pair? x) (eq? (car x) 'not) (pair? (cdr x))) (cadr x))
+              (else (list 'not x)))))
+         ((eq? op 'and)
+          (let loop ((xs args) (acc '()))
+            (cond
+              ((null? xs)
+               (let ((r (reverse acc)))
+                 (cond ((null? r) #t)
+                       ((null? (cdr r)) (car r))
+                       (else (cons 'and r)))))
+              ((eq? (car xs) #f) #f)
+              ((eq? (car xs) #t) (loop (cdr xs) acc))
+              (else (loop (cdr xs) (cons (car xs) acc))))))
+         ((eq? op 'or)
+          (let loop ((xs args) (acc '()))
+            (cond
+              ((null? xs)
+               (let ((r (reverse acc)))
+                 (cond ((null? r) #f)
+                       ((null? (cdr r)) (car r))
+                       (else (cons 'or r)))))
+              ((eq? (car xs) #t) #t)
+              ((eq? (car xs) #f) (loop (cdr xs) acc))
+              (else (loop (cdr xs) (cons (car xs) acc))))))
+         ((and (memq op '(+ fx+ %raw-add)) (= (length args) 2))
+          (let ((a (car args)) (b (cadr args)))
+            (cond
+              ((and (proof-safe-int? a) (proof-safe-int? b))
+               (let ((s (proof-safe-add a b))) (if s s (cons op args))))
+              ((eqv? a 0) b)
+              ((eqv? b 0) a)
+              (else (cons op args)))))
+         ((and (memq op '(- fx- %raw-sub)) (= (length args) 1))
+          (let ((a (car args)))
+            (if (proof-safe-int? a)
+                (let ((d (proof-safe-sub 0 a))) (if d d (cons op args)))
+                (cons op args))))
+         ((and (memq op '(- fx- %raw-sub)) (= (length args) 2))
+          (let ((a (car args)) (b (cadr args)))
+            (cond
+              ((and (proof-safe-int? a) (proof-safe-int? b))
+               (let ((d (proof-safe-sub a b))) (if d d (cons op args))))
+              ((eqv? b 0) a)
+              ((equal? a b) 0)
+              (else (cons op args)))))
+         ((and (memq op '(* fx* %raw-mul)) (= (length args) 2))
+          (let ((a (car args)) (b (cadr args)))
+            (cond
+              ((and (proof-safe-int? a) (proof-safe-int? b))
+               (let ((p (proof-safe-mul a b))) (if p p (cons op args))))
+              ((or (eqv? a 0) (eqv? b 0)) 0)
+              ((eqv? a 1) b)
+              ((eqv? b 1) a)
+              (else (cons op args)))))
+         ((and (eq? op 'fxadd1) (= (length args) 1))
+          (if (proof-safe-int? (car args))
+              (let ((s (proof-safe-add (car args) 1))) (if s s (list '+ (car args) 1)))
+              (list '+ (car args) 1)))
+         ((and (eq? op 'fxsub1) (= (length args) 1))
+          (if (proof-safe-int? (car args))
+              (let ((d (proof-safe-sub (car args) 1))) (if d d (list '- (car args) 1)))
+              (list '- (car args) 1)))
+         ((and (eq? op 'car) (= (length args) 1)
+               (pair? (car args)) (eq? (caar args) 'cons) (= (length (car args)) 3))
+          (cadr (car args)))
+         ((and (eq? op 'cdr) (= (length args) 1)
+               (pair? (car args)) (eq? (caar args) 'cons) (= (length (car args)) 3))
+          (caddr (car args)))
+         ((and (eq? op 'null?) (= (length args) 1))
+          (let ((x (car args)))
+            (cond
+              ((equal? x '(quote ())) #t)
+              ((null? x) #t)
+              ((and (pair? x) (eq? (car x) 'cons)) #f)
+              (else (cons op args)))))
+         ((and (eq? op 'pair?) (= (length args) 1))
+          (let ((x (car args)))
+            (cond
+              ((equal? x '(quote ())) #f)
+              ((null? x) #f)
+              ((and (pair? x) (eq? (car x) 'cons)) #t)
+              (else (cons op args)))))
+         ((and (eq? op 'length) (= (length args) 1))
+          (let ((x (car args)))
+            (cond
+              ((or (equal? x '(quote ())) (null? x)) 0)
+              ((and (pair? x) (eq? (car x) 'cons) (= (length x) 3))
+               (proof-simp-expr (list '+ 1 (list 'length (caddr x)))))
+              (else (cons op args)))))
+         ((and (eq? op 'append) (= (length args) 2))
+          (let ((xs (car args)) (ys (cadr args)))
+            (cond
+              ((or (equal? xs '(quote ())) (null? xs)) ys)
+              ((and (pair? xs) (eq? (car xs) 'cons) (= (length xs) 3))
+               (list 'cons (cadr xs) (proof-simp-expr (list 'append (caddr xs) ys))))
+              (else (cons op args)))))
+         ((and (eq? op 'zero?) (= (length args) 1))
+          (let ((x (car args)))
+            (if (proof-safe-int? x) (= x 0) (cons op args))))
+         ((and (memq op '(= < <= > >=)) (= (length args) 2))
+          (let ((a (car args)) (b (cadr args)))
+            (cond
+              ((and (proof-safe-int? a) (proof-safe-int? b))
+               (case op
+                 ((=) (= a b))
+                 ((<) (< a b))
+                 ((<=) (<= a b))
+                 ((>) (> a b))
+                 ((>=) (>= a b))
+                 (else #f)))
+              ((and (eq? op '=) (equal? a b)) #t)
+              ((eq? op '=)
+               (let ((aa (proof-normalize-affine a))
+                     (ab (proof-normalize-affine b)))
+                 (if (and aa ab (proof-affine-equal? aa ab))
+                     #t
+                     (list '= a b))))
+              (else (cons op args)))))
+         ((and (eq? op 'equal?) (= (length args) 2) (equal? (car args) (cadr args)))
+          #t)
+         ((and (eq? op 'eq?) (= (length args) 2) (equal? (car args) (cadr args)))
+          #t)
+         ((and (eq? op 'let) (>= (length args) 2) (list? (car args)) (null? (cddr args)))
+          ;; Single-pass inline of small pure let bindings in proof terms
+          (let* ((bs (car args))
+                 (body (cadr args))
+                 (env (map (lambda (b) (cons (car b) (cadr b))) bs)))
+            (proof-simp-expr (proof-subst-expr body env))))
+         (else (cons op args)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 3. split-if Context Lifting
+;;; -----------------------------------------------------------------------
+
+(define (proof-find-first-if expr)
+  (cond
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'quote) #f)
+    ((and (eq? (car expr) 'if) (>= (length expr) 3)) expr)
+    (else
+     (let ((left (proof-find-first-if (car expr))))
+       (if left left (proof-find-first-if (cdr expr)))))))
+
+(define (proof-replace-exact-node-pure expr old-node new-node)
+  (cond
+    ((eq? expr old-node) (cons #t new-node))
+    ((or (not (pair? expr)) (eq? (car expr) 'quote)) (cons #f expr))
+    (else
+     (let ((ra (proof-replace-exact-node-pure (car expr) old-node new-node)))
+       (if (car ra)
+           (cons #t (cons (cdr ra) (cdr expr)))
+           (let ((rd (proof-replace-exact-node-pure (cdr expr) old-node new-node)))
+             (if (car rd)
+                 (cons #t (cons (car expr) (cdr rd)))
+                 (cons #f expr))))))))
+
+(define (proof-replace-exact-node expr old-node new-node replaced-box)
+  (if (car replaced-box)
+      expr
+      (let ((res (proof-replace-exact-node-pure expr old-node new-node)))
+        (if (car res)
+            (set-car! replaced-box #t))
+        (cdr res))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Goal Discharging & Tactic Execution
+;;; -----------------------------------------------------------------------
+
+(define (proof-goal-discharged? goal)
+  (let* ((hyps (proof-goal-hyps goal))
+         (tgt (proof-simp-expr (proof-goal-target goal))))
+    (cond
+      ((eq? tgt #t) #t)
+      ((let hloop ((hs hyps))
+         (cond
+           ((null? hs) #f)
+           ((equal? (proof-simp-expr (car hs)) tgt) #t)
+           (else (hloop (cdr hs)))))
+       #t)
+      (else
+       (proof-dl-entails? hyps tgt)))))
+
+(define (proof-apply-tactic-to-goal state goal tactic)
+  (if (not (proof-tactic-tick! state))
+      (list 'budget-exceeded "Proof tactic step budget (*proof-max-tactic-steps*) exceeded.")
+      (let* ((hyps (proof-goal-hyps goal))
+             (tgt (proof-goal-target goal))
+             (fn-defs (proof-state-fn-defs state))
+             (thm-env (proof-state-thm-env state))
+             (tname (if (pair? tactic) (car tactic) tactic))
+             (targs (if (pair? tactic) (cdr tactic) '())))
+        (case tname
+          ((unfold)
+           (let* ((fn-sym (if (pair? targs) (car targs) #f))
+                  (new-tgt (proof-simp-expr (proof-unfold-expr tgt fn-sym fn-defs #f))))
+             (let ((new-goal (proof-make-goal hyps new-tgt)))
+               (let ((d (proof-goal-discharged? new-goal)))
+                 (cond
+                   ((eq? d 'budget-exceeded)
+                    (list 'budget-exceeded "Difference-logic budget exceeded during unfold."))
+                   ((eq? d #t) (list 'goals '()))
+                   (else (list 'goals (list new-goal))))))))
+          ((simp-arithmetic omega-diff assumption reflexivity)
+           (let* ((simped (proof-simp-expr tgt))
+                  (g1 (proof-make-goal hyps simped))
+                  (d (proof-goal-discharged? g1)))
+             (cond
+               ((eq? d 'budget-exceeded)
+                (list 'budget-exceeded "Difference-logic budget exceeded during simp-arithmetic."))
+               ((eq? d #t) (list 'goals '()))
+               (else (list 'goals (list g1))))))
+          ((split-if)
+           (let ((if-node (proof-find-first-if tgt)))
+             (if (not if-node)
+                 (list 'goals (list goal))
+                 (let* ((c (cadr if-node))
+                        (then-e (caddr if-node))
+                        (else-e (if (pair? (cdddr if-node)) (cadddr if-node) #f))
+                        (t-tgt (proof-simp-expr (cdr (proof-replace-exact-node-pure tgt if-node then-e))))
+                        (e-tgt (proof-simp-expr (cdr (proof-replace-exact-node-pure tgt if-node else-e))))
+                        (g-then (proof-make-goal (cons c hyps) t-tgt))
+                        (g-else (proof-make-goal (cons (list 'not c) hyps) e-tgt))
+                        (out-goals
+                         (let filter-gs ((xs (list g-then g-else)) (acc '()))
+                           (if (null? xs)
+                               (reverse acc)
+                               (let ((d (proof-goal-discharged? (car xs))))
+                                 (if (eq? d #t)
+                                     (filter-gs (cdr xs) acc)
+                                     (filter-gs (cdr xs) (cons (car xs) acc))))))))
+                   (list 'goals out-goals)))))
+          ((rewrite)
+           (let* ((rev? (and (pair? targs) (eq? (car targs) '<-)))
+                  (rule-name (cond
+                               ((and rev? (pair? (cdr targs))) (cadr targs))
+                               ((pair? targs) (car targs))
+                               (else #f)))
+                  (cands
+                   (cond
+                     (rule-name
+                      (let ((th (assq rule-name thm-env)))
+                        (if th (list (cdr th)) '())))
+                     (else
+                      (let ((h-eqs (let loop ((hs hyps) (acc '()))
+                                     (if (null? hs)
+                                         (reverse acc)
+                                         (if (and (pair? (car hs)) (eq? (caar hs) '=) (= (length (car hs)) 3))
+                                             (loop (cdr hs) (cons (list 'thm-eq '() (cadr (car hs)) (caddr (car hs))) acc))
+                                             (loop (cdr hs) acc))))))
+                        (append h-eqs (map (lambda (x) (cdr x)) thm-env))))))
+                  (new-tgt
+                   (let cloop ((cs cands) (cur tgt))
+                     (if (null? cs)
+                         cur
+                         (let* ((entry (car cs))
+                                (qvars (cadr entry))
+                                (eq-lhs (if rev? (cadddr entry) (caddr entry)))
+                                (eq-rhs (if rev? (caddr entry) (cadddr entry)))
+                                (rew (proof-rewrite-first-pure cur eq-lhs eq-rhs qvars)))
+                           (if (car rew)
+                               (cdr rew)
+                               (cloop (cdr cs) cur))))))
+                  (g1 (proof-make-goal hyps (proof-simp-expr new-tgt)))
+                  (d (proof-goal-discharged? g1)))
+             (cond
+               ((eq? d 'budget-exceeded)
+                (list 'budget-exceeded "Difference-logic budget exceeded during rewrite."))
+               ((eq? d #t) (list 'goals '()))
+               (else (list 'goals (list g1))))))
+          ((induct-list)
+           (if (or (null? targs) (not (symbol? (car targs))))
+               (list 'failed "induct-list requires a variable symbol")
+               (let* ((v (car targs))
+                      (hd (proof-tactic-gensym "__ind_hd_"))
+                      (tl (proof-tactic-gensym "__ind_tl_"))
+                      (base-tgt (proof-simp-expr (proof-subst-expr tgt (list (cons v '(quote ()))))))
+                      (ih-formula (proof-simp-expr (proof-subst-expr tgt (list (cons v tl)))))
+                      (step-tgt (proof-simp-expr (proof-subst-expr tgt (list (cons v (list 'cons hd tl))))))
+                      (g-base (proof-make-goal hyps base-tgt))
+                      (g-step (proof-make-goal (cons ih-formula hyps) step-tgt)))
+                 (list 'goals (list g-base g-step)))))
+          (else
+           (list 'failed (string-append "Unknown proof tactic: "
+                                        (if (symbol? tname) (symbol->string tname) "?"))))))))
+
+(define (proof-run-tactics hyps target tactics fn-defs thm-env)
+  (let* ((init-goal (proof-make-goal hyps target))
+         (init-state (proof-make-state (list init-goal) fn-defs thm-env)))
+    (let loop ((ts tactics) (st init-state))
+      (let ((gs (proof-state-goals st)))
+        (cond
+          ((null? gs) 'proved)
+          ((null? ts)
+           (let ((rem (let check-rem ((xs gs) (acc '()))
+                        (if (null? xs)
+                            (reverse acc)
+                            (let ((d (proof-goal-discharged? (car xs))))
+                              (cond
+                                ((eq? d 'budget-exceeded) 'budget-exceeded)
+                                ((eq? d #t) (check-rem (cdr xs) acc))
+                                (else (check-rem (cdr xs) (cons (car xs) acc)))))))))
+             (cond
+               ((eq? rem 'budget-exceeded)
+                (list 'budget-exceeded "Difference-logic budget exceeded."))
+               ((null? rem) 'proved)
+               (else (list 'failed rem)))))
+          (else
+           (let ((tac (car ts))
+                 (cur-goal (car gs))
+                 (rest-goals (cdr gs)))
+             (let ((res (proof-apply-tactic-to-goal st cur-goal tac)))
+               (cond
+                 ((eq? (car res) 'budget-exceeded) res)
+                 ((eq? (car res) 'failed) res)
+                 (else
+                  (let ((new-goals (append (cadr res) rest-goals)))
+                    (loop (cdr ts) (proof-state-with-goals st new-goals)))))))))))))
+;;; =======================================================================
+;;; ULisp Compiler: Lean-Style Proof Contract Verifier & Seal Registry
+;;; Conforms to DSN-33-11, DSN-33-21 & Issue #994
+;;; =======================================================================
+;;; Provides:
+;;;   - Unforgeable %proof-seal capability token (*proof-seal-cap*)
+;;;   - CWE-807 raw seal / attribute forgery rejection (PROOF-CWE-807)
+;;;   - define/total termination verifier (structural + :measure DL)
+;;;   - define-theorem tactic verifier + 0-byte runtime erasure
+;;;   - Checked indexing BCE proof sealing (:bounds-checked)
+;;;   - CTFE :terminating attestation for safe Fuel elision
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(register-sast-rule! 'PROOF-CWE-807        "CWE-807" "Untrusted or Forged %proof-seal Attribute" "")
+(register-sast-rule! 'PROOF-TOTALITY-FAIL  "CWE-835" "Failed to Prove Function Totality / Termination" "")
+(register-sast-rule! 'PROOF-THEOREM-FAIL   "CWE-754" "Failed to Verify Compile-Time Theorem" "")
+(register-sast-rule! 'PROOF-BUDGET-EXCEEDED "CWE-400" "Proof Solver or Tactic Budget Exceeded (Fail-Closed)" "")
+
+;;; Unforgeable capability object: identity verified strictly via eq? pointer equality.
+(define *proof-seal-cap* (make-vector 1 '%proof-seal-cap))
+
+(define *proof-verify-enabled* (cons #f '()))
+(define *proof-stats-enabled* (cons #f '()))
+(define *proof-error-count* (cons 0 '()))
+(define *proof-verified-table* (make-vector 256 '()))
+(define *proof-fn-defs* (cons '() '()))
+(define *proof-theorem-env* (cons '() '()))
+
+;; Stats: #(total-proved theorem-proved theorem-erased scheme-bce c99-bce fuel-elided)
+(define *proof-stats* (vector 0 0 0 0 0 0))
+
+(define (enable-proof-verification!)
+  (set-car! *proof-verify-enabled* #t))
+
+(define (disable-proof-verification!)
+  (set-car! *proof-verify-enabled* #f))
+
+(define (proof-verification-enabled?)
+  (car *proof-verify-enabled*))
+
+(define (enable-proof-stats!)
+  (set-car! *proof-stats-enabled* #t))
+
+(define (proof-stats-enabled?)
+  (car *proof-stats-enabled*))
+
+(define (proof-error-count)
+  (car *proof-error-count*))
+
+(define (proof-stat-inc! idx)
+  (vector-set! *proof-stats* idx (+ (vector-ref *proof-stats* idx) 1)))
+
+(define (proof-stats-summary)
+  (list (cons 'total-proved (vector-ref *proof-stats* 0))
+        (cons 'theorem-proved (vector-ref *proof-stats* 1))
+        (cons 'theorem-erased (vector-ref *proof-stats* 2))
+        (cons 'scheme-bce (vector-ref *proof-stats* 3))
+        (cons 'c99-bce (vector-ref *proof-stats* 4))
+        (cons 'fuel-elided (vector-ref *proof-stats* 5))))
+
+(define (reset-proof-state!)
+  (set-car! *proof-error-count* 0)
+  (set-car! *proof-fn-defs* '())
+  (set-car! *proof-theorem-env* '())
+  (let loop ((i 0))
+    (if (< i 256)
+        (begin
+          (vector-set! *proof-verified-table* i '())
+          (loop (+ i 1)))))
+  (let sloop ((i 0))
+    (if (< i 6)
+        (begin
+          (vector-set! *proof-stats* i 0)
+          (sloop (+ i 1))))))
+
+(define (print-proof-stats-report)
+  (let ((s (proof-stats-summary)))
+    (display-stderr
+     (string-append "[proof-stats] total-proved=" (number->string (cdr (assq 'total-proved s)))
+                    " theorem-proved=" (number->string (cdr (assq 'theorem-proved s)))
+                    " theorem-erased=" (number->string (cdr (assq 'theorem-erased s)))
+                    " scheme-bce=" (number->string (cdr (assq 'scheme-bce s)))
+                    " c99-bce=" (number->string (cdr (assq 'c99-bce s)))
+                    " fuel-elided=" (number->string (cdr (assq 'fuel-elided s)))
+                    "\n"))))
+
+;;; -----------------------------------------------------------------------
+;;; 1. Diagnostics & Unforgeable Capability Helpers
+;;; -----------------------------------------------------------------------
+
+(define (%proof-make-span form)
+  (let ((sp (ast-source-span form)))
+    (cond
+      ((source-span? sp) sp)
+      ((dual-source-span? sp) (dual-source-span->source-span sp))
+      (else
+       (make-source-span (current-source-file) 1 1 1 1 #f 0)))))
+
+(define (proof-report-error! code form message help-str)
+  (set-car! *proof-error-count* (+ (car *proof-error-count*) 1))
+  (set-car! *compiler-in-error* #t)
+  (let* ((sp (%proof-make-span form))
+         (diag (make-diagnostic 'error code sp message)))
+    (if (and (string? help-str) (> (string-length help-str) 0))
+        (diagnostic-add-help! diag help-str))
+    (report-diagnostic diag)
+    #f))
+
+(define (proof-make-seal attrs expr)
+  (list '%proof-seal *proof-seal-cap* attrs expr))
+
+(define (proof-valid-seal? form)
+  (and (pair? form)
+       (eq? (car form) '%proof-seal)
+       (pair? (cdr form))
+       (eq? (cadr form) *proof-seal-cap*)
+       (pair? (cddr form))
+       (pair? (cdddr form))
+       (null? (cdr (cdddr form)))))
+
+(define (proof-seal-has-attr? form attr)
+  (and (proof-valid-seal? form)
+       (list? (caddr form))
+       (memq attr (caddr form))
+       #t))
+
+(define (proof-seal-inner form)
+  (if (and (pair? form) (pair? (cdr form)) (pair? (cddr form)) (pair? (cdddr form)))
+      (cadddr form)
+      form))
+
+(define (proof-report-forged-seal! form)
+  (proof-report-error!
+   'PROOF-CWE-807 form
+   "Untrusted or forged %proof-seal / proof attribute detected in input AST (CWE-807)."
+   "Remove raw %proof-seal or manual :terminating/:bounds-checked attributes; use define/total or define-theorem."))
+
+(define (proof-record-verified-fn! fn-name attrs measure)
+  (if (symbol? fn-name)
+      (let* ((idx (modulo (symbol->hash-idx fn-name) 256))
+             (entry (list fn-name *proof-seal-cap* attrs measure)))
+        (vector-set! *proof-verified-table* idx
+                     (cons entry (vector-ref *proof-verified-table* idx)))
+        entry)
+      #f))
+
+(define (proof-fn-terminating-sealed? fn-name)
+  (if (symbol? fn-name)
+      (let* ((idx (modulo (symbol->hash-idx fn-name) 256))
+             (hit (assq fn-name (vector-ref *proof-verified-table* idx))))
+        (and hit
+             (pair? (cdr hit))
+             (eq? (cadr hit) *proof-seal-cap*)
+             (pair? (cddr hit))
+             (list? (caddr hit))
+             (memq ':terminating (caddr hit))
+             #t))
+      #f))
+
+(define (proof-mint-c99-bce-seal!)
+  (proof-stat-inc! 4)
+  *proof-seal-cap*)
+
+(define (proof-record-scheme-bce!)
+  (proof-stat-inc! 3))
+
+(define (proof-record-fuel-elided!)
+  (proof-stat-inc! 5))
+
+;;; -----------------------------------------------------------------------
+;;; 2. CWE-807 Input Boundary Scanner (Reject Forged Seals & Attributes)
+;;; -----------------------------------------------------------------------
+
+(define (proof-forged-declare-item? item)
+  (let ((stripped (ast-strip-span item)))
+    (cond
+      ((symbol? stripped)
+       (memq stripped '(%proof-seal :terminating :bounds-checked terminating bounds-checked)))
+      ((pair? stripped)
+       (or (proof-forged-declare-item? (car stripped))
+           (proof-forged-declare-item? (cdr stripped))))
+      (else #f))))
+
+(define *proof-scan-skip-forms*
+  '(quote define-syntax syntax-rules define-syntax-rule syntax-case
+    define-language define-pass trace-define-pass define-picopass define-femtopass
+    define-attopass define-attopass-suite define-parser define-unparser
+    define-pipeline define-value-repr define-mem-check define-record-type
+    define-lir-op %declare-extern-identifiers import export))
+
+(define (proof-scan-for-forged-seal! forms)
+  (let ((ok-box (cons #t '())))
+    (let walk ((raw-node forms))
+      (let ((node (if (or (ast-has-span? raw-node) (source-loc? raw-node))
+                      (ast-strip-span raw-node)
+                      raw-node)))
+        (if (pair? node)
+            (let ((head (ast-strip-span (car node))))
+              (cond
+                ((memq head *proof-scan-skip-forms*) #t)
+                ((eq? head 'case)
+                 (if (pair? (cdr node))
+                     (begin
+                       (walk (cadr node))
+                       (let walk-clauses ((clauses (cddr node)))
+                         (if (pair? clauses)
+                             (let ((cl (ast-strip-span (car clauses))))
+                               (if (pair? cl)
+                                   (walk (cdr cl)))
+                               (walk-clauses (cdr clauses))))))))
+                ((eq? head '%proof-seal)
+                 (let ((plain (ast-strip-span-all node)))
+                   (if (not (proof-valid-seal? plain))
+                       (begin
+                         (set-car! ok-box #f)
+                         (proof-report-forged-seal! plain))
+                       (walk (proof-seal-inner plain)))))
+                ((eq? head 'declare)
+                 (if (proof-forged-declare-item? (cdr node))
+                     (begin
+                       (set-car! ok-box #f)
+                       (proof-report-forged-seal! node))))
+                (else
+                 (walk (car node))
+                 (walk (cdr node))))))))
+    (car ok-box)))
+
+;;; -----------------------------------------------------------------------
+;;; 3. Control-Flow Hypotheses, Mutation Check & Structural Analysis
+;;; -----------------------------------------------------------------------
+
+(define (proof-collect-set-vars expr)
+  (let ((vars-box (cons '() '())))
+    (let walk ((e expr))
+      (cond
+        ((not (pair? e)) #t)
+        ((eq? (car e) 'quote) #t)
+        ((and (eq? (car e) 'set!) (pair? (cdr e)) (symbol? (cadr e)))
+         (let ((v (cadr e)))
+           (if (not (memq v (car vars-box)))
+               (set-car! vars-box (cons v (car vars-box)))))
+         (if (pair? (cddr e)) (walk (caddr e))))
+        (else
+         (walk (car e))
+         (walk (cdr e)))))
+    (car vars-box)))
+
+(define (proof-checked-prim-spec op)
+  (case op
+    ((vector-ref/checked) (list 'vector 'vector-length 2))
+    ((vector-set!/checked) (list 'vector 'vector-length 3))
+    ((string-ref/checked) (list 'string 'string-length 2))
+    ((bytevector-u8-ref/checked) (list 'bytevector 'bytevector-length 2))
+    (else #f)))
+
+(define (proof-negate-formula f)
+  (cond
+    ((and (pair? f) (eq? (car f) 'not) (pair? (cdr f)) (null? (cddr f)))
+     (cadr f))
+    (else (list 'not f))))
+
+(define (proof-branch-hyps-true cond-expr)
+  (cond
+    ((not (pair? cond-expr)) (list cond-expr))
+    ((eq? (car cond-expr) 'and)
+     (let loop ((xs (cdr cond-expr)) (acc '()))
+       (if (null? xs)
+           acc
+           (loop (cdr xs) (append (proof-branch-hyps-true (car xs)) acc)))))
+    ((and (eq? (car cond-expr) 'not) (pair? (cdr cond-expr)) (null? (cddr cond-expr)))
+     (proof-branch-hyps-false (cadr cond-expr)))
+    (else (list cond-expr))))
+
+(define (proof-branch-hyps-false cond-expr)
+  (cond
+    ((not (pair? cond-expr)) (list (proof-negate-formula cond-expr)))
+    ((eq? (car cond-expr) 'or)
+     (let loop ((xs (cdr cond-expr)) (acc '()))
+       (if (null? xs)
+           acc
+           (loop (cdr xs) (append (proof-branch-hyps-false (car xs)) acc)))))
+    ((and (eq? (car cond-expr) 'not) (pair? (cdr cond-expr)) (null? (cddr cond-expr)))
+     (proof-branch-hyps-true (cadr cond-expr)))
+    (else (list (proof-negate-formula cond-expr)))))
+
+(define (proof-hyps-have-pair? hyps var)
+  (let loop ((hs hyps))
+    (if (null? hs)
+        #f
+        (let ((h (car hs)))
+          (cond
+            ((and (pair? h) (eq? (car h) 'pair?) (pair? (cdr h)) (eq? (cadr h) var))
+             #t)
+            ((and (pair? h) (eq? (car h) 'not) (pair? (cdr h))
+                  (pair? (cadr h)) (eq? (caadr h) 'null?)
+                  (pair? (cdr (cadr h))) (eq? (cadr (cadr h)) var))
+             #t)
+            (else (loop (cdr hs))))))))
+
+(define (proof-structural-cdr-of? arg-expr param list-hyps)
+  (and (symbol? param)
+       (proof-hyps-have-pair? list-hyps param)
+       (and (pair? arg-expr) (eq? (car arg-expr) 'cdr)
+            (pair? (cdr arg-expr)) (eq? (cadr arg-expr) param))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Checked Indexing Verification & AST Seal Wrapping
+;;; -----------------------------------------------------------------------
+
+(define (proof-form-has-checked-prim? node)
+  (let walk ((x node))
+    (cond
+      ((ast-has-span? x) (walk (ast-strip-span x)))
+      ((source-loc? x) (walk (source-loc-form x)))
+      ((symbol? x) (if (proof-checked-prim-spec x) #t #f))
+      ((not (pair? x)) #f)
+      ((memq (ast-strip-span (car x)) *proof-scan-skip-forms*) #f)
+      (else (or (walk (car x)) (walk (cdr x)))))))
+
+(define (proof-try-seal-checked-access form hyps mutated-vars)
+  (let* ((plain (ast-strip-span-all form))
+         (spec (and (pair? plain) (proof-checked-prim-spec (car plain)))))
+    (if (not spec)
+        form
+        (let ((len-op (cadr spec))
+              (arity (caddr spec))
+              (args (cdr plain)))
+          (if (not (= (length args) arity))
+              form
+              (let ((coll (car args))
+                    (idx (cadr args)))
+                (if (not (symbol? coll))
+                    form
+                    (if (and (symbol? idx) (memq idx mutated-vars))
+                        form
+                        (let* ((len-expr (list len-op coll))
+                               (goal (list 'and (list '<= 0 idx) (list '< idx len-expr)))
+                               (ent (proof-dl-entails? hyps goal)))
+                          (if (eq? ent #t)
+                              (proof-make-seal '(:bounds-checked) plain)
+                              form))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 5. define/total Parser, Recursor Walk & Measure Checker
+;;; -----------------------------------------------------------------------
+
+(define (proof-parse-define-total raw-form)
+  ;; (define/total (fn p1 ...) [:requires r] [:measure m] body ...)
+  (let ((form (ast-strip-span-all raw-form)))
+    (if (or (not (pair? (cdr form)))
+            (not (pair? (cadr form)))
+            (not (symbol? (caadr form))))
+        #f
+        (let* ((sig (cadr form))
+               (fn-name (car sig))
+               (params (cdr sig))
+               (rest (cddr form)))
+          (let loop ((xs rest) (reqs '()) (measure #f))
+            (cond
+              ((null? xs) #f)
+              ((and (eq? (car xs) ':requires) (pair? (cdr xs)))
+               (loop (cddr xs) (append reqs (proof-branch-hyps-true (cadr xs))) measure))
+              ((and (eq? (car xs) ':measure) (pair? (cdr xs)))
+               (loop (cddr xs) reqs (cadr xs)))
+              (else
+               (let ((body (if (null? (cdr xs)) (car xs) (cons 'begin xs))))
+                 (list fn-name params reqs measure body)))))))))
+
+(define (proof-verify-call-measure fn-name params args-exprs measure hyps mutated-vars call-form)
+  ;; Case A: Explicit measure (single expr or lexicographic tuple (m1 m2 ...))
+  (cond
+    (measure
+     (let* ((sub-env (let bind ((ps params) (as args-exprs) (acc '()))
+                       (cond
+                         ((or (null? ps) (null? as)) acc)
+                         (else (bind (cdr ps) (cdr as) (cons (cons (car ps) (car as)) acc))))))
+            (m-list (if (and (pair? measure)
+                             (not (memq (car measure) '(+ - * fx+ fx- fx* fxadd1 fxsub1 vector-length string-length bytevector-length length))))
+                        measure
+                        (list measure))))
+       (if (not (= (length params) (length args-exprs)))
+           (begin
+             (proof-report-error! 'PROOF-TOTALITY-FAIL call-form
+                                  "Arity mismatch in recursive call inside define/total." "")
+             #f)
+           (let lex-loop ((ms m-list) (prefix-eq '()))
+             (if (null? ms)
+                 (begin
+                   (proof-report-error! 'PROOF-TOTALITY-FAIL call-form
+                                        (string-append "Could not prove :measure decrease in recursive call to "
+                                                       (symbol->string fn-name) ".")
+                                        "Add a branch guard ensuring 0 <= measure and measure(next) <= measure(curr) - 1.")
+                   #f)
+                 (let* ((m-cur (car ms))
+                        (m-next (proof-subst-expr m-cur sub-env))
+                        (cur-hyps (append prefix-eq hyps))
+                        (ge0-res (proof-dl-entails? cur-hyps (list '>= m-cur 0)))
+                        (next-ge0 (proof-dl-entails? cur-hyps (list '>= m-next 0)))
+                        (dec-res (proof-dl-entails? cur-hyps (list '<= m-next (list '- m-cur 1)))))
+                   (cond
+                     ((or (eq? ge0-res 'budget-exceeded)
+                          (eq? next-ge0 'budget-exceeded)
+                          (eq? dec-res 'budget-exceeded))
+                      (proof-report-error! 'PROOF-BUDGET-EXCEEDED call-form
+                                           "Difference-logic solver budget exceeded during totality check." "")
+                      #f)
+                     ((and (eq? ge0-res #t) (eq? dec-res #t))
+                      #t)
+                     ((null? (cdr ms))
+                      (proof-report-error! 'PROOF-TOTALITY-FAIL call-form
+                                           (string-append "Failed to prove measure non-negativity/strict decrease for "
+                                                          (symbol->string fn-name) ".")
+                                           "Ensure dominating guards imply measure >= 0 and measure(next) < measure(current).")
+                      #f)
+                     (else
+                      ;; Lexicographic fallback: either m-cur == m-next and remaining components decrease
+                      (let ((eq-res (proof-dl-entails? cur-hyps (list '= m-cur m-next))))
+                        (if (eq? eq-res #t)
+                            (lex-loop (cdr ms) (cons (list '= m-cur m-next) prefix-eq))
+                            (begin
+                              (proof-report-error! 'PROOF-TOTALITY-FAIL call-form
+                                                   (string-append "Lexicographic measure neither strictly decreased nor stayed equal in call to "
+                                                                  (symbol->string fn-name) ".")
+                                                   "")
+                              #f)))))))))))
+    ;; Case B: Structural list or implicit natural integer descent
+    (else
+     (if (not (= (length params) (length args-exprs)))
+         (begin
+           (proof-report-error! 'PROOF-TOTALITY-FAIL call-form
+                                "Arity mismatch in recursive call inside define/total." "")
+           #f)
+         (let loop ((ps params) (as args-exprs))
+           (if (null? ps)
+               (begin
+                 (proof-report-error! 'PROOF-TOTALITY-FAIL call-form
+                                      (string-append "Failed structural/natural termination check for recursive call to "
+                                                     (symbol->string fn-name) ".")
+                                      "Pass (cdr param), prove param decreases cleanly above 0, or supply explicit :measure.")
+                 #f)
+               (let ((p (car ps)) (a (car as)))
+                 (cond
+                   ((and (not (memq p mutated-vars))
+                         (proof-structural-cdr-of? a p hyps))
+                    #t)
+                   ((and (not (memq p mutated-vars))
+                         (eq? (proof-dl-entails? hyps (list '>= p 1)) #t)
+                         (eq? (proof-dl-entails? hyps (list '>= a 0)) #t)
+                         (eq? (proof-dl-entails? hyps (list '<= a (list '- p 1))) #t))
+                    #t)
+                   (else (loop (cdr ps) (cdr as)))))))))))
+
+(define (proof-seal-binding-pairs bs fn-name params measure hyps mutated-vars ok-box)
+  (map (lambda (b0)
+         (let ((b (ast-strip-span b0)))
+           (if (and (pair? b) (pair? (cdr b)))
+               (list (ast-strip-span (car b))
+                     (proof-verify-and-seal-expr (cadr b) fn-name params measure hyps mutated-vars ok-box))
+               b0)))
+       bs))
+
+(define (proof-verify-and-seal-expr expr fn-name params measure hyps mutated-vars ok-box)
+  (cond
+    ((ast-has-span? expr)
+     (let* ((inner (ast-strip-span expr))
+            (res (proof-verify-and-seal-expr inner fn-name params measure hyps mutated-vars ok-box)))
+       (if (equal? res inner)
+           expr
+           (ast-with-span res (ast-source-span expr)))))
+    ((source-loc? expr)
+     (let* ((inner (source-loc-form expr))
+            (res (proof-verify-and-seal-expr inner fn-name params measure hyps mutated-vars ok-box)))
+       (if (equal? res inner)
+           expr
+           (list '%source-loc (cadr expr) (caddr expr) (cadddr expr) res))))
+    ((not (pair? expr)) expr)
+    (else
+     (let ((head (ast-strip-span (car expr))))
+       (cond
+         ((or (memq head *proof-scan-skip-forms*) (eq? head 'quasiquote)) expr)
+         ((eq? head '%proof-seal)
+          (let ((plain (ast-strip-span-all expr)))
+            (if (proof-valid-seal? plain)
+                expr
+                (begin
+                  (set-car! ok-box #f)
+                  (proof-report-forged-seal! plain)
+                  expr))))
+         ((and (eq? head 'case) (pair? (cdr expr)))
+          (let* ((key-new (proof-verify-and-seal-expr (cadr expr) fn-name params measure hyps mutated-vars ok-box))
+                 (cls-new (map (lambda (cl0)
+                                 (let ((cl (ast-strip-span cl0)))
+                                   (if (and (pair? cl) (list? (cdr cl)))
+                                       (cons (car cl)
+                                             (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure hyps mutated-vars ok-box))
+                                                  (cdr cl)))
+                                       cl0)))
+                               (cddr expr))))
+            (cons 'case (cons key-new cls-new))))
+         ((and (eq? head 'if) (pair? (cdr expr)) (pair? (cddr expr)))
+          (let* ((c-expr (cadr expr))
+                 (c-plain (ast-strip-span-all c-expr))
+                 (c-new (proof-verify-and-seal-expr c-expr fn-name params measure hyps mutated-vars ok-box))
+                 (t-hyps (append (proof-branch-hyps-true c-plain) hyps))
+                 (e-hyps (append (proof-branch-hyps-false c-plain) hyps))
+                 (t-new (proof-verify-and-seal-expr (caddr expr) fn-name params measure t-hyps mutated-vars ok-box)))
+            (if (pair? (cdddr expr))
+                (let ((e-new (proof-verify-and-seal-expr (cadddr expr) fn-name params measure e-hyps mutated-vars ok-box)))
+                  (list 'if c-new t-new e-new))
+                (list 'if c-new t-new))))
+         ((and (eq? head 'cond) (pair? (cdr expr)))
+          (let loop ((clauses (cdr expr)) (cur-hyps hyps) (acc '()))
+            (if (null? clauses)
+                (cons 'cond (reverse acc))
+                (let ((cl (ast-strip-span (car clauses))))
+                  (cond
+                    ((or (not (pair? cl)) (not (list? (cdr cl))))
+                     (loop (cdr clauses) cur-hyps (cons (car clauses) acc)))
+                    ((eq? (ast-strip-span (car cl)) 'else)
+                     (let ((ebody (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure cur-hyps mutated-vars ok-box))
+                                       (cdr cl))))
+                       (loop (cdr clauses) cur-hyps (cons (cons 'else ebody) acc))))
+                    (else
+                     (let* ((test-e (car cl))
+                            (test-plain (ast-strip-span-all test-e))
+                            (test-new (proof-verify-and-seal-expr test-e fn-name params measure cur-hyps mutated-vars ok-box))
+                            (then-hyps (append (proof-branch-hyps-true test-plain) cur-hyps))
+                            (next-hyps (append (proof-branch-hyps-false test-plain) cur-hyps))
+                            (cbody (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure then-hyps mutated-vars ok-box))
+                                        (cdr cl))))
+                       (loop (cdr clauses) next-hyps (cons (cons test-new cbody) acc)))))))))
+         ((and (memq head '(when unless)) (pair? (cdr expr)) (list? (cddr expr)))
+          (let* ((c-expr (cadr expr))
+                 (c-plain (ast-strip-span-all c-expr))
+                 (c-new (proof-verify-and-seal-expr c-expr fn-name params measure hyps mutated-vars ok-box))
+                 (b-hyps (if (eq? head 'when)
+                             (append (proof-branch-hyps-true c-plain) hyps)
+                             (append (proof-branch-hyps-false c-plain) hyps)))
+                 (bs-new (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure b-hyps mutated-vars ok-box))
+                              (cddr expr))))
+            (cons head (cons c-new bs-new))))
+         ((and (eq? head 'let) (pair? (cdr expr)) (symbol? (ast-strip-span (cadr expr)))
+               (pair? (cddr expr)) (list? (caddr expr)) (list? (cdddr expr)))
+          (let* ((loop-name (ast-strip-span (cadr expr)))
+                 (new-bs (proof-seal-binding-pairs (caddr expr) fn-name params measure hyps mutated-vars ok-box))
+                 (body-new (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure hyps mutated-vars ok-box))
+                                (cdddr expr))))
+            (cons 'let (cons loop-name (cons new-bs body-new)))))
+         ((and (eq? head 'let) (pair? (cdr expr)) (list? (cadr expr)) (list? (cddr expr)))
+          (let* ((bs (cadr expr))
+                 (new-bs (proof-seal-binding-pairs bs fn-name params measure hyps mutated-vars ok-box))
+                 (bind-hyps
+                  (let loop ((xs bs) (acc hyps))
+                    (if (null? xs)
+                        acc
+                        (let ((b (ast-strip-span (car xs))))
+                          (if (and (pair? b) (pair? (cdr b)))
+                              (let ((v (ast-strip-span (car b)))
+                                    (rhs (ast-strip-span-all (cadr b))))
+                                (if (or (not (symbol? v)) (memq v mutated-vars))
+                                    (loop (cdr xs) acc)
+                                    (loop (cdr xs) (cons (list '= v rhs) acc))))
+                              (loop (cdr xs) acc))))))
+                 (body-new (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure bind-hyps mutated-vars ok-box))
+                                (cddr expr))))
+            (cons 'let (cons new-bs body-new))))
+         ((and (eq? head 'let*) (pair? (cdr expr)) (list? (cadr expr)) (list? (cddr expr)))
+          (let loop ((xs (cadr expr)) (cur-hyps hyps) (bacc '()))
+            (if (null? xs)
+                (cons 'let*
+                      (cons (reverse bacc)
+                            (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure cur-hyps mutated-vars ok-box))
+                                 (cddr expr))))
+                (let ((b (ast-strip-span (car xs))))
+                  (if (and (pair? b) (pair? (cdr b)))
+                      (let* ((v (ast-strip-span (car b)))
+                             (rhs-plain (ast-strip-span-all (cadr b)))
+                             (rhs (proof-verify-and-seal-expr (cadr b) fn-name params measure cur-hyps mutated-vars ok-box))
+                             (next-hyps (if (or (not (symbol? v)) (memq v mutated-vars))
+                                            cur-hyps
+                                            (cons (list '= v rhs-plain) cur-hyps))))
+                        (loop (cdr xs) next-hyps (cons (list v rhs) bacc)))
+                      (loop (cdr xs) cur-hyps (cons (car xs) bacc)))))))
+         ((and (memq head '(letrec letrec*)) (pair? (cdr expr)) (list? (cadr expr)) (list? (cddr expr)))
+          (let* ((new-bs (proof-seal-binding-pairs (cadr expr) fn-name params measure hyps mutated-vars ok-box))
+                 (body-new (map (lambda (e) (proof-verify-and-seal-expr e fn-name params measure hyps mutated-vars ok-box))
+                                (cddr expr))))
+            (cons head (cons new-bs body-new))))
+         ((eq? head 'lambda)
+          ;; Nested lambda body: do not assume outer fn totality hyps blindly, still inspect checked indexing
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (list? (cddr expr)))
+              (cons 'lambda
+                    (cons (cadr expr)
+                          (map (lambda (e) (proof-verify-and-seal-expr e #f '() #f '() mutated-vars ok-box))
+                               (cddr expr))))
+              expr))
+         ((and (eq? head 'and) (pair? (cdr expr)) (list? (cdr expr)))
+          (let loop ((xs (cdr expr)) (cur-hyps hyps) (acc '()))
+            (if (null? xs)
+                (cons 'and (reverse acc))
+                (let* ((e1 (proof-verify-and-seal-expr (car xs) fn-name params measure cur-hyps mutated-vars ok-box))
+                       (next-hyps (append (proof-branch-hyps-true (ast-strip-span-all (car xs))) cur-hyps)))
+                  (loop (cdr xs) next-hyps (cons e1 acc))))))
+         ((and (eq? head 'or) (pair? (cdr expr)) (list? (cdr expr)))
+          (let loop ((xs (cdr expr)) (cur-hyps hyps) (acc '()))
+            (if (null? xs)
+                (cons 'or (reverse acc))
+                (let* ((e1 (proof-verify-and-seal-expr (car xs) fn-name params measure cur-hyps mutated-vars ok-box))
+                       (next-hyps (append (proof-branch-hyps-false (ast-strip-span-all (car xs))) cur-hyps)))
+                  (loop (cdr xs) next-hyps (cons e1 acc))))))
+         (else
+          (if (not (list? (cdr expr)))
+              expr
+              (let* ((sealed-args (map (lambda (a) (proof-verify-and-seal-expr a fn-name params measure hyps mutated-vars ok-box))
+                                       (cdr expr)))
+                     (head-sealed (if (pair? (car expr))
+                                      (proof-verify-and-seal-expr (car expr) fn-name params measure hyps mutated-vars ok-box)
+                                      (car expr)))
+                     (rebuilt (cons head-sealed sealed-args)))
+                (if (and fn-name (eq? head fn-name))
+                    (let ((plain-args (map (lambda (a) (ast-strip-span-all a)) (cdr expr))))
+                      (if (not (proof-verify-call-measure fn-name params plain-args measure hyps mutated-vars (ast-strip-span-all expr)))
+                          (set-car! ok-box #f))))
+                (if (proof-checked-prim-spec head)
+                    (proof-try-seal-checked-access rebuilt hyps mutated-vars)
+                    rebuilt)))))))))
+
+(define (proof-expand-define-total form)
+  (let ((parsed (proof-parse-define-total form)))
+    (if (not parsed)
+        (begin
+          (proof-report-error! 'PROOF-TOTALITY-FAIL form
+                               "Malformed define/total syntax."
+                               "Expected (define/total (fn arg ...) [:requires r] [:measure m] body ...)")
+          form)
+        (let* ((fn-name (list-ref parsed 0))
+               (params (list-ref parsed 1))
+               (reqs (list-ref parsed 2))
+               (measure (list-ref parsed 3))
+               (body (list-ref parsed 4))
+               (mutated-vars (proof-collect-set-vars body))
+               (ok-box (cons #t '()))
+               (sealed-body (proof-verify-and-seal-expr body fn-name params measure reqs mutated-vars ok-box)))
+          (set-car! *proof-fn-defs*
+                    (cons (list fn-name params body) (car *proof-fn-defs*)))
+          (if (car ok-box)
+              (begin
+                (proof-record-verified-fn! fn-name '(:terminating) measure)
+                (proof-stat-inc! 0)))
+          (list 'define (cons fn-name params) sealed-body)))))
+
+;;; -----------------------------------------------------------------------
+;;; 6. define-theorem Parser, Solver Dispatch & 0-Byte Erasure
+;;; -----------------------------------------------------------------------
+
+(define (proof-parse-forall-preds binders)
+  (let loop ((bs binders) (qvars '()) (hyps '()))
+    (if (null? bs)
+        (cons (reverse qvars) (reverse hyps))
+        (let ((b (car bs)))
+          (cond
+            ((symbol? b)
+             (loop (cdr bs) (cons b qvars) hyps))
+            ((and (pair? b) (symbol? (car b)) (pair? (cdr b)))
+             (let ((v (car b)) (pred (cadr b)))
+               (cond
+                 ((memq pred '(nat? natural? nonneg?))
+                  (loop (cdr bs) (cons v qvars) (cons (list '>= v 0) hyps)))
+                 ((and (pair? pred) (eq? (car pred) '>=) (= (length pred) 2))
+                  (loop (cdr bs) (cons v qvars) (cons (list '>= v (cadr pred)) hyps)))
+                 (else
+                  (loop (cdr bs) (cons v qvars) hyps)))))
+            (else (loop (cdr bs) qvars hyps)))))))
+
+(define (proof-parse-define-theorem raw-form)
+  ;; (define-theorem name [(forall ((x pred) ...) goal) | goal] :proof (tac ...))
+  (let ((form (ast-strip-span-all raw-form)))
+    (if (< (length form) 5)
+        #f
+        (let* ((thm-name (cadr form))
+               (stmt (caddr form))
+               (kw (cadddr form))
+               (tacs (car (cddddr form))))
+          (if (or (not (symbol? thm-name)) (not (eq? kw ':proof)) (not (list? tacs)))
+              #f
+              (if (and (pair? stmt) (eq? (car stmt) 'forall) (= (length stmt) 3) (list? (cadr stmt)))
+                  (let ((qh (proof-parse-forall-preds (cadr stmt))))
+                    (list thm-name (car qh) (cdr qh) (caddr stmt) tacs))
+                  (list thm-name '() '() stmt tacs)))))))
+
+(define (proof-expand-define-theorem form)
+  (let ((parsed (proof-parse-define-theorem form)))
+    (if (not parsed)
+        (begin
+          (proof-report-error! 'PROOF-THEOREM-FAIL form
+                               "Malformed define-theorem syntax."
+                               "Expected (define-theorem name (forall (...) goal) :proof (tactic ...))")
+          '())
+        (let* ((thm-name (list-ref parsed 0))
+               (qvars (list-ref parsed 1))
+               (hyps (list-ref parsed 2))
+               (goal (list-ref parsed 3))
+               (tacs (list-ref parsed 4))
+               (res (proof-run-tactics hyps goal tacs (car *proof-fn-defs*) (car *proof-theorem-env*))))
+          (cond
+            ((eq? res 'proved)
+             (if (and (pair? goal) (eq? (car goal) '=) (= (length goal) 3))
+                 (set-car! *proof-theorem-env*
+                           (cons (cons thm-name (list 'thm-eq qvars (cadr goal) (caddr goal)))
+                                 (car *proof-theorem-env*))))
+             (proof-stat-inc! 1)
+             (proof-stat-inc! 2)
+             ;; Theorem vanishes completely at compile time: 0 bytes emitted!
+             '())
+            ((and (pair? res) (eq? (car res) 'budget-exceeded))
+             (proof-report-error! 'PROOF-BUDGET-EXCEEDED form (cadr res)
+                                  "Simplify proof obligations or reduce tactic branching.")
+             '())
+            (else
+             (proof-report-error! 'PROOF-THEOREM-FAIL form
+                                  (string-append "Theorem " (symbol->string thm-name) " failed to verify.")
+                                  "Check arithmetic invariants or add intermediate unfold/split-if/rewrite/induct-list tactics.")
+             '()))))))
+
+(define (proof-record-and-seal-form form)
+  (cond
+    ((and (pair? form) (eq? (car form) 'define) (pair? (cdr form)) (pair? (cddr form)))
+     (let ((head (cadr form)))
+       (cond
+         ((and (pair? head) (symbol? (car head)))
+          (let* ((fn-name (car head))
+                 (params (cdr head))
+                 (raw-body (if (null? (cdddr form)) (caddr form) (cons 'begin (cddr form)))))
+            (set-car! *proof-fn-defs*
+                      (cons (list (ast-strip-span fn-name) (ast-strip-span-all params) (ast-strip-span-all raw-body))
+                            (car *proof-fn-defs*)))
+            (if (not (proof-form-has-checked-prim? raw-body))
+                form
+                (let* ((mutated (proof-collect-set-vars raw-body))
+                       (ok-box (cons #t '()))
+                       (sealed-body (proof-verify-and-seal-expr raw-body #f '() #f '() mutated ok-box)))
+                  (if (equal? sealed-body raw-body)
+                      form
+                      (list 'define head sealed-body))))))
+         ((and (symbol? head) (pair? (caddr form)) (eq? (car (caddr form)) 'lambda)
+               (pair? (cdr (caddr form))) (pair? (cddr (caddr form))))
+          (let* ((lam (caddr form))
+                 (params (cadr lam))
+                 (raw-body (if (null? (cdddr lam)) (caddr lam) (cons 'begin (cddr lam)))))
+            (set-car! *proof-fn-defs*
+                      (cons (list (ast-strip-span head) (ast-strip-span-all params) (ast-strip-span-all raw-body))
+                            (car *proof-fn-defs*)))
+            (if (not (proof-form-has-checked-prim? raw-body))
+                form
+                (let* ((mutated (proof-collect-set-vars raw-body))
+                       (ok-box (cons #t '()))
+                       (sealed-body (proof-verify-and-seal-expr raw-body #f '() #f '() mutated ok-box)))
+                  (if (equal? sealed-body raw-body)
+                      form
+                      (list 'define head (list 'lambda params sealed-body)))))))
+         (else form))))
+    ((and (pair? form) (proof-form-has-checked-prim? form))
+     (let* ((mutated (proof-collect-set-vars form))
+            (ok-box (cons #t '()))
+            (sealed (proof-verify-and-seal-expr form #f '() #f '() mutated ok-box)))
+       sealed))
+    (else form)))
 ;;; =======================================================================
 ;;; ULisp Compiler: Unified Pass Manager & Optimization Pipeline Scheduler
 ;;; Conforms to DSN-33 Architecture Specification & Issue #598
@@ -13327,6 +15101,7 @@
   (femto-cache-reset!)
   (nanopass-term-memo-reset!)
   (nanopass-hash-cons-reset!)
+  (reset-proof-state!)
   (if verify-mode
       (begin
         (enable-verifier!)
@@ -15783,6 +17558,11 @@
     ((and (pair? expr) (eq? (car expr) 'quote))
      expr)
 
+    ((and (pair? expr) (eq? (car expr) '%proof-seal)
+          (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+     (list '%proof-seal (cadr expr) (caddr expr)
+           (alpha-convert-expr (cadddr expr) scope globals)))
+
     ;; 2. Atomic Symbol: Variable reference
     ((symbol? expr)
      (let ((alpha-sym (scope-lookup scope expr)))
@@ -16114,6 +17894,18 @@
 
 (define *ctfe-default-step-limit* 10000)
 (define *ctfe-default-depth-limit* 256)
+(define *ctfe-elided-hard-limit* 1000000)
+(define *ctfe-fuel-elided-active* (cons #f '()))
+(define *ctfe-elided-steps* (cons 0 '()))
+
+(define (ctfe-step-fuel fuel)
+  (if (car *ctfe-fuel-elided-active*)
+      (let ((next (+ (car *ctfe-elided-steps*) 1)))
+        (set-car! *ctfe-elided-steps* next)
+        (if (> next *ctfe-elided-hard-limit*)
+            0
+            fuel))
+      (- fuel 1)))
 
 ;;; Sentinel token representing evaluation failure, timeout, or free variable
 (define *ctfe-failure* (cons '%ctfe-failure 'unreduced))
@@ -16466,16 +18258,20 @@
 ;;; -----------------------------------------------------------------------
 
 (define (ctfe-eval expr env fuel depth)
-  (let* ((now-d (make-now-dict))
-         (res (eval-in-stage now-d env expr fuel depth)))
-    (cond
-      ((stage-csp-error? res) *ctfe-failure*)
-      ((stage-val? res)
-       (let ((payload (stage-val-payload res)))
-         (if (and (number? payload) (not (ctfe-valid-fixnum? payload)))
-             *ctfe-failure*
-             payload)))
-      (else *ctfe-failure*))))
+  (let ((prev-elided (car *ctfe-fuel-elided-active*)))
+    (set-car! *ctfe-fuel-elided-active* #f)
+    (set-car! *ctfe-elided-steps* 0)
+    (let* ((now-d (make-now-dict))
+           (res (eval-in-stage now-d env expr fuel depth)))
+      (set-car! *ctfe-fuel-elided-active* prev-elided)
+      (cond
+        ((stage-csp-error? res) *ctfe-failure*)
+        ((stage-val? res)
+         (let ((payload (stage-val-payload res)))
+           (if (and (number? payload) (not (ctfe-valid-fixnum? payload)))
+               *ctfe-failure*
+               payload)))
+        (else *ctfe-failure*)))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Public API: eval-in-language & ctfe-try-reduce
@@ -17918,7 +19714,17 @@
                                             (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
                                (call-env (let bind ((ps params) (vs evaled-args) (ce rec-env))
                                            (if (null? ps) ce (bind (cdr ps) (cdr vs) (stage-env-extend ce (car ps) (car vs)))))))
-                          (eval-in-stage dict call-env fbody curr-fuel depth))
+                           (let ((elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
+                                 (prev-elide (car *ctfe-fuel-elided-active*)))
+                             (if elide-this?
+                                 (proof-record-fuel-elided!))
+                             (if (eq? prev-elide elide-this?)
+                                 (eval-in-stage dict call-env fbody curr-fuel depth)
+                                 (begin
+                                   (set-car! *ctfe-fuel-elided-active* elide-this?)
+                                   (let ((res (eval-in-stage dict call-env fbody curr-fuel depth)))
+                                     (set-car! *ctfe-fuel-elided-active* prev-elide)
+                                     res)))))
                         (let ((res (stage-emit-call dict callee arg-vals)))
                           (if (ctfe-failure? res)
                               (stage-signal-csp-error dict 'now-call-failed (cons head arg-vals))
@@ -18024,10 +19830,10 @@
       ((<= curr-fuel 0)
        (stage-signal-csp-error dict 'ctfe-fuel-exhausted head))
       (else
-       (let ((sv (eval-in-stage dict env (car exprs) (- curr-fuel 1) depth)))
+       (let ((sv (eval-in-stage dict env (car exprs) (ctfe-step-fuel curr-fuel) depth)))
          (if (stage-csp-error? sv)
              sv
-             (loop (cdr exprs) (- curr-fuel 1) (cons sv acc))))))))
+             (loop (cdr exprs) (ctfe-step-fuel curr-fuel) (cons sv acc))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 11. Let Bindings Handler
@@ -18061,14 +19867,14 @@
        (let* ((b (car bs))
               (var (car b))
               (val-expr (cadr b))
-              (val-sv (eval-in-stage dict curr-env val-expr (- curr-fuel 1) depth)))
+              (val-sv (eval-in-stage dict curr-env val-expr (ctfe-step-fuel curr-fuel) depth)))
          (cond
            ((stage-csp-error? val-sv) val-sv)
            ((stage-dict-now? dict)
             ;; Now dict: always bind value into environment
             (loop (cdr bs)
                   (stage-env-extend curr-env var val-sv)
-                  (- curr-fuel 1)
+                  (ctfe-step-fuel curr-fuel)
                   acc-dyn))
            (else
             ;; Later dict:
@@ -18078,14 +19884,14 @@
                     (stage-val-partially-static? val-sv))
                 (loop (cdr bs)
                       (stage-env-extend curr-env var val-sv)
-                      (- curr-fuel 1)
+                      (ctfe-step-fuel curr-fuel)
                       acc-dyn)
                 (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
                                    (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
                                    var)))
                   (loop (cdr bs)
                         (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
-                        (- curr-fuel 1)
+                        (ctfe-step-fuel curr-fuel)
                         (cons (list res-var (stage-val-payload val-sv)) acc-dyn)))))))))))
 
 (define (eval-in-stage-let* dict env bindings body fuel depth)
@@ -18117,14 +19923,14 @@
               (var (car b))
               (val-expr (cadr b))
               ;; Sequential let*: each binding sees prior bindings in curr-env
-              (val-sv (eval-in-stage dict curr-env val-expr (- curr-fuel 1) depth)))
+              (val-sv (eval-in-stage dict curr-env val-expr (ctfe-step-fuel curr-fuel) depth)))
          (cond
            ((stage-csp-error? val-sv) val-sv)
            ((stage-dict-now? dict)
             ;; Now dict: always bind value into environment sequentially
             (loop (cdr bs)
                   (stage-env-extend curr-env var val-sv)
-                  (- curr-fuel 1)
+                  (ctfe-step-fuel curr-fuel)
                   acc-dyn))
            (else
             ;; Later dict (let*): keep pure-static and partially-static values in env
@@ -18132,14 +19938,14 @@
                     (stage-val-partially-static? val-sv))
                 (loop (cdr bs)
                       (stage-env-extend curr-env var val-sv)
-                      (- curr-fuel 1)
+                      (ctfe-step-fuel curr-fuel)
                       acc-dyn)
                 (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
                                    (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
                                    var)))
                   (loop (cdr bs)
                         (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
-                        (- curr-fuel 1)
+                        (ctfe-step-fuel curr-fuel)
                         (cons (list res-var (stage-val-payload val-sv)) acc-dyn)))))))))))
 
 ;;; -----------------------------------------------------------------------
@@ -18245,7 +20051,7 @@
                        (rhs (stage-unwrap-bta (cadr b))))
                   (if (and (pair? rhs) (eq? (car rhs) 'lambda))
                       (bind-non-fn (cdr bs) ce acc-dyn)
-                      (let ((val-sv (eval-in-stage dict rec-env (cadr b) (- fuel 1) depth)))
+                      (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-step-fuel fuel) depth)))
                         (cond
                           ((stage-csp-error? val-sv) (cons val-sv '()))
                           ((or (stage-dict-now? dict)
@@ -18260,7 +20066,7 @@
          (dyn-non-fn (cdr init-env)))
     (if (stage-csp-error? final-env)
         final-env
-        (let ((body-sv (eval-in-stage dict final-env body (- fuel 1) depth)))
+        (let ((body-sv (eval-in-stage dict final-env body (ctfe-step-fuel fuel) depth)))
           (cond
             ((stage-csp-error? body-sv) body-sv)
             ((stage-dict-now? dict) body-sv)
@@ -18287,7 +20093,7 @@
                                                  ce
                                                  (bind-p (cdr ps)
                                                          (stage-env-extend ce (car ps) (make-dynamic-val 'any (car ps) #f #f))))))
-                                   (lbody-sv (eval-in-stage dict fn-env fbody (- fuel 1) depth)))
+                                   (lbody-sv (eval-in-stage dict fn-env fbody (ctfe-step-fuel fuel) depth)))
                               (if (stage-csp-error? lbody-sv)
                                   lbody-sv
                                   (let ((def (list fname (list 'lambda params (stage-sv->residual-expr dict lbody-sv)))))
@@ -18342,8 +20148,8 @@
     ;; 6. Compound expressions
     (else
      (let ((head (car expr))
-           (f1 (- fuel 1))
-           (d1 (- depth 1)))
+           (f1 (ctfe-step-fuel fuel))
+           (d1 (if (car *ctfe-fuel-elided-active*) depth (- depth 1))))
        (case head
          ;; Conditional: (if test then [else])
          ((if)
@@ -18386,21 +20192,54 @@
               ((null? es) last-sv)
               ((<= curr-fuel 0) (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
               (else
-               (let ((form (car es)))
-                 (if (and (pair? form) (eq? (car form) 'define) (pair? (cdr form)))
-                     (let* ((target (cadr form))
-                            (def-name (if (pair? target) (car target) target))
-                            (def-sv (eval-in-stage dict curr-env form (- curr-fuel 1) d1)))
-                       (if (stage-csp-error? def-sv)
-                           def-sv
-                           (loop (cdr es)
-                                 (stage-env-extend curr-env def-name def-sv)
-                                 (- curr-fuel 1)
-                                 def-sv)))
-                     (let ((sv (eval-in-stage dict curr-env form (- curr-fuel 1) d1)))
-                       (if (stage-csp-error? sv)
-                           sv
-                           (loop (cdr es) curr-env (- curr-fuel 1) sv)))))))))
+               (let ((raw-form (car es)))
+                 (cond
+                   ((and (pair? raw-form) (eq? (car raw-form) 'define-theorem))
+                    (let ((prev-err (proof-error-count)))
+                      (proof-expand-define-theorem raw-form)
+                      (if (> (proof-error-count) prev-err)
+                          (stage-signal-csp-error dict 'proof-theorem-failed raw-form)
+                          (loop (cdr es) curr-env (ctfe-step-fuel curr-fuel)
+                                (make-static-val 'boolean #t #f #f)))))
+                   ((and (pair? raw-form) (memq (car raw-form) '(define define/total)) (pair? (cdr raw-form)))
+                    (let* ((prev-err (proof-error-count))
+                           (form (if (eq? (car raw-form) 'define/total)
+                                     (proof-expand-define-total raw-form)
+                                     raw-form)))
+                      (if (> (proof-error-count) prev-err)
+                          (stage-signal-csp-error dict 'proof-totality-failed raw-form)
+                          (let* ((target (cadr form))
+                                 (def-name (if (pair? target) (car target) target))
+                                 (def-sv (eval-in-stage dict curr-env form (ctfe-step-fuel curr-fuel) d1)))
+                            (if (stage-csp-error? def-sv)
+                                def-sv
+                                (loop (cdr es)
+                                      (stage-env-extend curr-env def-name def-sv)
+                                      (ctfe-step-fuel curr-fuel)
+                                      def-sv))))))
+                   (else
+                    (let ((sv (eval-in-stage dict curr-env raw-form (ctfe-step-fuel curr-fuel) d1)))
+                      (if (stage-csp-error? sv)
+                          sv
+                          (loop (cdr es) curr-env (ctfe-step-fuel curr-fuel) sv))))))))))
+
+         ;; Proof forms when evaluated directly
+         ((define/total)
+          (let* ((prev-err (proof-error-count))
+                 (def-form (proof-expand-define-total expr)))
+            (if (> (proof-error-count) prev-err)
+                (stage-signal-csp-error dict 'proof-totality-failed expr)
+                (eval-in-stage dict env def-form f1 depth))))
+         ((define-theorem)
+          (let ((prev-err (proof-error-count)))
+            (proof-expand-define-theorem expr)
+            (if (> (proof-error-count) prev-err)
+                (stage-signal-csp-error dict 'proof-theorem-failed expr)
+                (make-static-val 'boolean #t #f #f))))
+         ((%proof-seal)
+          (if (proof-valid-seal? expr)
+              (eval-in-stage dict env (proof-seal-inner expr) f1 depth)
+              (stage-signal-csp-error dict 'proof-forged-seal expr)))
 
          ;; Function / variable definition: (define (fn params ...) body ...)
          ((define)
@@ -23895,6 +25734,8 @@
     (define-femtopass x d ...)
     (define-attopass x d ...)
     (define-attopass-suite x d ...)
+    (define/total d ...)
+    (define-theorem x d ...)
     (define x e)
     (define (x x1 ...) e ...)
     e)
@@ -23962,7 +25803,9 @@
        (define-picopass x d ...)
        (define-femtopass x d ...)
        (define-attopass x d ...)
-       (define-attopass-suite x d ...)))
+       (define-attopass-suite x d ...)
+       (define/total d ...)
+       (define-theorem x d ...)))
   (Expr (e)
     (- (let-syntax ((x e1) ...) e ...)
        (letrec-syntax ((x e1) ...) e ...)
@@ -24137,7 +25980,7 @@
        (or (and (eq? (car name) 'scheme)
                 (memq (cadr name) '(base write read time file process-context cxr inexact complex char lazy case-lambda eval repl r5rs load)))
            (and (eq? (car name) 'ulisp)
-                (memq (cadr name) '(base core native))))))
+                (memq (cadr name) '(base core native proof))))))
 
 ;;; Convert library name list e.g. (math matrix) to prefix string "math_matrix__"
 (define (library-name->prefix-str lib-name)
@@ -24766,16 +26609,17 @@
                                    (cons f out-forms)))))))))))
 ;;; =======================================================================
 ;;; ULisp Compiler Pass 015: Nanopass DSL Procedural Expander
-;;; Conforms to DSN-33 Architecture Specification & Issues #587, #758
+;;; Conforms to DSN-33 Architecture Specification & Issues #587, #758, #994
 ;;;
 ;;; Pre-emptively expands Nanopass DSL forms (define-language, define-pass,
 ;;; define-parser, define-unparser, define-picopass, define-femtopass,
-;;; define-attopass) into canonical Scheme definitions
-;;; before syntax-rules macro expansion (Pass 020). Also filters out
-;;; host-only define-macro declarations to keep downstream passes pure.
+;;; define-attopass, define/total, define-theorem) into canonical Scheme
+;;; definitions before syntax-rules macro expansion (Pass 020). Also filters
+;;; out host-only define-macro declarations to keep downstream passes pure.
 ;;; =======================================================================
 
 (define (expand-dsl-forms forms)
+  (proof-scan-for-forged-seal! forms)
   (let loop ((fs forms) (res '()))
     (if (null? fs)
         (reverse res)
@@ -24785,7 +26629,7 @@
              (let ((span (ast-source-span f))
                    (inner (ast-strip-span f)))
                (cond
-                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr)))
+                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr define/total define-theorem)))
                   (let ((exp-inner (expand-dsl-forms (list inner))))
                     (loop (append (map (lambda (x) (ast-with-span x span)) exp-inner)
                                   (cdr fs))
@@ -24793,14 +26637,15 @@
                  ((and (pair? inner) (eq? (car inner) 'define-macro))
                   (loop (cdr fs) res))
                  (else
-                  (loop (cdr fs) (cons f res))))))
+                  (let ((sealed (proof-record-and-seal-form inner)))
+                    (loop (cdr fs) (cons (ast-with-span sealed span) res)))))))
             ((and (pair? f) (eq? (car f) '%source-loc))
              (let ((file (cadr f))
                    (line (caddr f))
                    (col (cadddr f))
                    (inner (car (cddddr f))))
                (cond
-                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr)))
+                 ((and (pair? inner) (memq (car inner) '(define-language define-pass trace-define-pass define-parser define-unparser define-picopass define-femtopass define-attopass define-attopass-suite define-pipeline define-value-repr define/total define-theorem)))
                   (let ((exp-inner (expand-dsl-forms (list inner))))
                     (loop (append (map (lambda (x) (list '%source-loc file line col x)) exp-inner)
                                   (cdr fs))
@@ -24808,11 +26653,19 @@
                  ((and (pair? inner) (eq? (car inner) 'define-macro))
                   (loop (cdr fs) res))
                  (else
-                  (loop (cdr fs) (cons f res))))))
+                  (let ((sealed (proof-record-and-seal-form inner)))
+                    (loop (cdr fs) (cons (list '%source-loc file line col sealed) res)))))))
             ((and (pair? f) (eq? (car f) 'begin))
              (loop (append (cdr f) (cdr fs)) res))
             ((and (pair? f) (eq? (car f) 'define-macro))
              ;; Discard host-only macro definitions in compiler pipeline
+             (loop (cdr fs) res))
+            ((and (pair? f) (eq? (car f) 'define/total))
+             (let ((expanded (proof-expand-define-total f)))
+               (loop (cons expanded (cdr fs)) res)))
+            ((and (pair? f) (eq? (car f) 'define-theorem))
+             ;; Verified theorems vanish completely to 0 runtime bytes
+             (proof-expand-define-theorem f)
              (loop (cdr fs) res))
             ((and (pair? f) (eq? (car f) 'define-language))
              (let ((expanded (nanopass-expand-define-language f)))
@@ -24884,8 +26737,8 @@
                              (cdr fs))
                      res)))
             (else
-             (loop (cdr fs) (cons f res))))))))
-;;; =======================================================================
+             (let ((sealed (proof-record-and-seal-form f)))
+               (loop (cdr fs) (cons sealed res)))))))));;; =======================================================================
 ;;; ULisp Compiler Pass 0b: Hygienic syntax-rules Macro Expander
 ;;; Conforms to DSN-33 Architecture Specification & Issue #533 (R7RS 4.3)
 ;;;
@@ -24926,7 +26779,9 @@
       write-char %write-char write-string %write-string read-char %read-char peek-char %peek-char eof-object?
       values call-with-values dynamic-wind call/cc call-with-current-continuation
       guard raise %raw-call/cc %with-handler
-      %memory-fence %atomic-cas!)
+      %memory-fence %atomic-cas!
+      define/total define-theorem %proof-seal
+      vector-ref/checked vector-set!/checked string-ref/checked bytevector-u8-ref/checked)
      #t)
     (else #f)))
 
@@ -25404,6 +27259,11 @@
            expanded))
       ((eq? (car expanded) (quote quote))
        expanded)
+      ((eq? (car expanded) (quote %proof-seal))
+       (if (and (pair? (cdr expanded)) (pair? (cddr expanded)) (pair? (cdddr expanded)))
+           (list (quote %proof-seal) (cadr expanded) (caddr expanded)
+                 (macro-expand-all (cadddr expanded) macro-table))
+           expanded))
       ((eq? (car expanded) (quote syntax-error))
        (let ((msg (if (and (pair? (cdr expanded)) (string? (cadr expanded)))
                       (cadr expanded)
@@ -25642,6 +27502,10 @@
          (list 'string->number-core (number->string e) 10 #f)))
     ((not (pair? e)) e)
     ((memq (car e) '(quote quasiquote)) e)
+    ((eq? (car e) '%proof-seal)
+     (if (and (pair? (cdr e)) (pair? (cddr e)) (pair? (cdddr e)))
+         (list '%proof-seal (cadr e) (caddr e) (%normalize-non-fixnum-expr (cadddr e)))
+         e))
     ((eq? (car e) 'case)
      (if (null? (cdr e))
          e
@@ -27350,6 +29214,8 @@
   (Expr : Expr (ir bound acc) -> * (acc)
     ((quote ,datum)
      acc)
+    ((%proof-seal ,cap ,attrs ,inner)
+     (free-vars-acc inner bound acc))
     (,x (guard (symbol? x))
      (if (or (memq x bound) (memq x acc))
          acc
@@ -27419,6 +29285,7 @@
 (define-pass analyze-escapes : L_core (ir var) -> * (escapes?)
   (Expr : Expr (ir var) -> * (escapes?)
     ((quote ,datum) #f)
+    ((%proof-seal ,cap ,attrs ,inner) (Expr inner var))
     (,x (guard (symbol? x))
      (eq? x var))
     (,c (guard (not (pair? c)))
@@ -27501,6 +29368,7 @@
                (all-non-tail (cdr es) v)))))
   (Expr : Expr (ir var tail?) -> * (ok?)
     ((quote ,datum) #t)
+    ((%proof-seal ,cap ,attrs ,inner) (tail-calls-only-impl inner var tail?))
     (,x (guard (symbol? x)) #t)
     (,c (guard (not (pair? c))) #t)
     ((if ,test ,then ,else-expr)
@@ -27602,6 +29470,10 @@
      (let ((op (car expr)))
        (case op
          ((quote) #t)
+         ((%proof-seal)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (check-arity-expr (cadddr expr) top-env local-env)
+              #t))
          ((if)
           (check-arity-expr (cadr expr) top-env local-env)
           (check-arity-expr (caddr expr) top-env local-env)
@@ -28753,6 +30625,14 @@
      (let ((head (car expr)))
        (case head
          ((quote declare) expr)
+         ((%proof-seal)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (let* ((inner (cadddr expr))
+                     (ninner (cp0-opt-walk inner)))
+                (if (eq? ninner inner)
+                    expr
+                    (list '%proof-seal (cadr expr) (caddr expr) ninner)))
+              expr))
          ((%program)
           (if (and (pair? (cdr expr)) (pair? (cddr expr)) (null? (cdddr expr)))
               (let* ((defs (cadr expr))
@@ -29394,6 +31274,10 @@
          (cp0-asm-or-runtime-stub-name? expr)))
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cp0-has-unsafe-inline-op? (cadddr expr))
+         #f))
     ((memq (car expr)
            '(set! %num-args %get-rsp %get-rbp gc-collect! gc-minor-collect!
              call/cc %raw-call/cc dynamic-wind %with-handler
@@ -29413,6 +31297,10 @@
     ((symbol? expr) acc)
     ((not (pair? expr)) acc)
     ((eq? (car expr) 'declare) acc)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cp0-expr-cost-acc (cadddr expr) acc max-budget)
+         acc))
     ((eq? (car expr) 'quote)
      (if (and (pair? (cdr expr))
               (or (null? (cadr expr))
@@ -29509,6 +31397,10 @@
      (cp0-ht-inc-stat! ht expr call-pos?))
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cp0-collect-use-stats-walk (cadddr expr) ht call-pos?)
+         #f))
     ((and (eq? (car expr) '%program) (pair? (cdr expr)) (pair? (cddr expr)))
      (for-each
        (lambda (d)
@@ -29566,6 +31458,10 @@
     ((symbol? expr) (if (eq? expr var) 1 0))
     ((not (pair? expr)) 0)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) 0)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cp0-count-var-occurrences var (cadddr expr))
+         0))
     (else
      (+ (cp0-count-var-occurrences var (car expr))
         (cp0-count-var-occurrences var (cdr expr))))))
@@ -29578,6 +31474,10 @@
          (cons expr acc)))
     ((not (pair? expr)) acc)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) acc)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cp0-collect-free-syms (cadddr expr) bound acc)
+         acc))
     ((and (eq? (car expr) 'lambda) (pair? (cdr expr)))
      (let ((nb (append (cp0-lambda-formal-syms (cadr expr)) bound)))
        (let loop ((es (cddr expr)) (cur acc))
@@ -29625,6 +31525,10 @@
        (if e (cdr e) expr)))
     ((not (pair? expr)) expr)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) expr)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (list '%proof-seal (cadr expr) (caddr expr) (cp0-alpha-rename-expr (cadddr expr) env))
+         expr))
     ((and (eq? (car expr) 'lambda) (pair? (cdr expr)))
      (let* ((formals (cadr expr))
             (bodies (cddr expr))
@@ -29690,6 +31594,10 @@
            (if e (cdr e) expr)))
         ((not (pair? expr)) expr)
         ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) expr)
+        ((eq? (car expr) '%proof-seal)
+         (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+             (list '%proof-seal (cadr expr) (caddr expr) (cp0-subst-expr (cadddr expr) subst))
+             expr))
         (else
          (cons (cp0-subst-expr (car expr) subst)
                (cp0-subst-expr (cdr expr) subst))))))
@@ -29724,6 +31632,14 @@
   (cond
     ((not (pair? expr)) expr)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) expr)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (let* ((inner (cadddr expr))
+                (ninner (cp0-beta-reduce-walk inner)))
+           (if (eq? ninner inner)
+               expr
+               (list '%proof-seal (cadr expr) (caddr expr) ninner)))
+         expr))
     ((and (eq? (car expr) 'lambda) (pair? (cdr expr)))
      (let* ((formals (cadr expr))
             (bodies (cddr expr))
@@ -29939,6 +31855,14 @@
      (let ((head (car expr)))
        (cond
          ((or (eq? head 'quote) (eq? head 'declare)) expr)
+         ((eq? head '%proof-seal)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (let* ((inner (cadddr expr))
+                     (ninner (cp0-general-inline-walk inner local-env prog-ht shadowed use-table expanding)))
+                (if (eq? ninner inner)
+                    expr
+                    (list '%proof-seal (cadr expr) (caddr expr) ninner)))
+              expr))
          ((and (eq? head '%program) (pair? (cdr expr)) (pair? (cddr expr)))
           (let* ((defs (cadr expr))
                  (main-body (caddr expr))
@@ -30519,6 +32443,17 @@
           (lvn-eval-const expr env))
          ((declare)
           (list expr 0 env))
+         ((%proof-seal)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (let* ((inner-res (lvn-eval (cadddr expr) env))
+                     (opt-inner (car inner-res))
+                     (vn (cadr inner-res))
+                     (nenv (caddr inner-res)))
+                (list (if (eq? opt-inner (cadddr expr))
+                          expr
+                          (list '%proof-seal (cadr expr) (caddr expr) opt-inner))
+                      vn nenv))
+              (list expr 0 env)))
          ((set!)
           (let* ((var (cadr expr))
                  (val-expr (caddr expr))
@@ -30841,6 +32776,19 @@
      (let ((op (car expr)))
        (case op
          ((quote) expr)
+         ((%proof-seal)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (let ((cap (cadr expr))
+                    (attrs (caddr expr))
+                    (inner (cadddr expr)))
+                (if (pair? inner)
+                    (let* ((args-res (anf-flatten-args (cdr inner) depth))
+                           (args-bindings (car args-res))
+                           (atom-args (cdr args-res))
+                           (sealed-call (list '%proof-seal cap attrs (cons (car inner) atom-args))))
+                      (anf-wrap-bindings args-bindings sealed-call))
+                    (list '%proof-seal cap attrs (anf-expr-depth inner depth))))
+              expr))
          ((if)
           (let ((test (cadr expr))
                 (then (caddr expr))
@@ -31458,6 +33406,10 @@
             (type-closure (unique-label-sym "lam") params (type-top))))
          ((%with-handler %call-with-values %values %raw-call/cc)
           (type-top))
+         ((%proof-seal)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (abstract-eval-expr (cadddr expr) env)
+              (type-top)))
          ;; Procedure call or primitive
          (else
           (let ((arg-types (map (lambda (a) (abstract-eval-expr a env)) (cdr expr))))
@@ -31748,6 +33700,10 @@
   (cond
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cfa-collect-mutated-and-dups (cadddr expr) seen-defs dup-defs seen-all dup-all)
+         #f))
     ((and (eq? (car expr) 'define) (pair? (cdr expr)))
      (let ((name (if (pair? (cadr expr)) (caadr expr) (cadr expr))))
        (cfa-record-bound-var! name seen-defs dup-defs)
@@ -31817,6 +33773,10 @@
        (else (cp0-has-unsafe-inline-op? expr))))
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cfa-expr-has-unsafe-op? (cadddr expr))
+         #f))
     ((case (car expr)
        ((%synapse-safepoint-poll! %safepoint-poll!) #t)
        (else #f))
@@ -31865,6 +33825,10 @@
   (cond
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cfa-harvest-lambdas! (cadddr expr))
+         #f))
     ((and (eq? (car expr) 'define) (pair? (cdr expr)) (pair? (cddr expr)))
      (let ((head (cadr expr))
            (rhs (caddr expr)))
@@ -32380,6 +34344,10 @@
   (cond
     ((not (pair? expr)) #f)
     ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #f)
+    ((eq? (car expr) '%proof-seal)
+     (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+         (cfa-collect-entry-arg-lambdas (cadddr expr) fn-name p-idx local-lam-env acc-box)
+         #f))
     ((and (eq? (car expr) 'lambda) (pair? (cdr expr)))
      (let ((fs (cp0-lambda-formal-syms (cadr expr))))
        (if (not (memq fn-name fs))
@@ -33700,6 +35668,27 @@
      (let ((op (car expr)))
        (cond
          ((eq? op 'quote) expr)
+         ((eq? op '%proof-seal)
+          (let ((inner (proof-seal-inner expr)))
+            (if (not (proof-valid-seal? expr))
+                ;; CWE-807: Never elide checks on forged or deserialized seals
+                (begin
+                  (proof-report-forged-seal! expr)
+                  (rtyper-expr-scoped inner raw-env unboxed-fns))
+                (let ((uop (if (and (proof-seal-has-attr? expr ':bounds-checked)
+                                    (pair? inner))
+                               (case (car inner)
+                                 ((vector-ref/checked) 'vector-ref)
+                                 ((vector-set!/checked) 'vector-set!)
+                                 ((string-ref/checked) 'string-ref)
+                                 ((bytevector-u8-ref/checked) 'bytevector-u8-ref)
+                                 (else #f))
+                               #f)))
+                  (if uop
+                      (begin
+                        (proof-record-scheme-bce!)
+                        (rtyper-expr-scoped (cons uop (cdr inner)) raw-env unboxed-fns))
+                      (rtyper-expr-scoped inner raw-env unboxed-fns))))))
          ((eq? op 'if)
           (let* ((test (cadr expr))
                  (then (caddr expr))
@@ -33837,6 +35826,37 @@
           (if (null? (cddr expr))
               (list '- (rtyper-box-if-raw (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) raw-env))
               (rtyper-binop op (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns) raw-env)))
+         ((memq op '(vector-ref/checked vector-set!/checked string-ref/checked bytevector-u8-ref/checked))
+          ;; Unsealed checked primitive: emit explicit ANF bounds check
+          (let* ((args (map (lambda (a) (rtyper-box-if-raw (rtyper-expr-scoped a raw-env unboxed-fns) raw-env)) (cdr expr)))
+                 (coll (car args))
+                 (idx (cadr args))
+                 (len-op (case op
+                           ((vector-ref/checked vector-set!/checked) 'vector-length)
+                           ((string-ref/checked) 'string-length)
+                           (else 'bytevector-length)))
+                 (uop (case op
+                        ((vector-ref/checked) 'vector-ref)
+                        ((vector-set!/checked) 'vector-set!)
+                        ((string-ref/checked) 'string-ref)
+                        (else 'bytevector-u8-ref)))
+                 (t-coll (unique-label-sym "chk_c"))
+                 (t-idx (unique-label-sym "chk_i"))
+                 (t-len (unique-label-sym "chk_n"))
+                 (t-neg (unique-label-sym "chk_neg"))
+                 (t-lt (unique-label-sym "chk_lt"))
+                 (u-call (if (eq? op 'vector-set!/checked)
+                             (list uop t-coll t-idx (caddr args))
+                             (list uop t-coll t-idx))))
+            (list 'let (list (list t-coll coll) (list t-idx idx))
+                  (list 'let (list (list t-len (list len-op t-coll))
+                                   (list t-neg (list '< t-idx 0)))
+                        (list 'if t-neg
+                              '(raise (quote bounds-error))
+                              (list 'let (list (list t-lt (list '< t-idx t-len)))
+                                    (list 'if t-lt
+                                          u-call
+                                          '(raise (quote bounds-error)))))))))
          ((binop-prim? op)
           (rtyper-binop op (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns) raw-env))
          ((unboxed-box-ret-call? op unboxed-fns)
@@ -42074,6 +44094,57 @@
                   (lir-compile-expr inner si env tail?))))
               (else
                (lir-compile-expr inner si env tail?)))))
+         ((eq? op '%proof-seal)
+          (let ((inner (proof-seal-inner expr)))
+            (if (not (proof-valid-seal? expr))
+                (begin
+                  (proof-report-forged-seal! expr)
+                  (lir-compile-expr inner si env tail?))
+                (let ((uop (if (and (proof-seal-has-attr? expr ':bounds-checked)
+                                    (pair? inner))
+                               (case (car inner)
+                                 ((vector-ref/checked) 'vector-ref)
+                                 ((vector-set!/checked) 'vector-set!)
+                                 ((string-ref/checked) 'string-ref)
+                                 ((bytevector-u8-ref/checked) 'bytevector-u8-ref)
+                                 (else #f))
+                               #f)))
+                  (if uop
+                      (begin
+                        (proof-record-scheme-bce!)
+                        (lir-compile-expr (cons uop (cdr inner)) si env tail?))
+                      (lir-compile-expr inner si env tail?))))))
+         ((memq op '(vector-ref/checked vector-set!/checked string-ref/checked bytevector-u8-ref/checked))
+          (let* ((coll (cadr expr))
+                 (idx (caddr expr))
+                 (len-op (case op
+                           ((vector-ref/checked vector-set!/checked) 'vector-length)
+                           ((string-ref/checked) 'string-length)
+                           (else 'bytevector-length)))
+                 (uop (case op
+                        ((vector-ref/checked) 'vector-ref)
+                        ((vector-set!/checked) 'vector-set!)
+                        ((string-ref/checked) 'string-ref)
+                        (else 'bytevector-u8-ref)))
+                 (t-coll (unique-label-sym "chk_c"))
+                 (t-idx (unique-label-sym "chk_i"))
+                 (t-len (unique-label-sym "chk_n"))
+                 (t-neg (unique-label-sym "chk_neg"))
+                 (t-lt (unique-label-sym "chk_lt"))
+                 (u-call (if (eq? op 'vector-set!/checked)
+                             (list uop t-coll t-idx (cadddr expr))
+                             (list uop t-coll t-idx))))
+            (lir-compile-expr
+             (list 'let (list (list t-coll coll) (list t-idx idx))
+                   (list 'let (list (list t-len (list len-op t-coll))
+                                    (list t-neg (list '< t-idx 0)))
+                         (list 'if t-neg
+                               '(raise (quote bounds-error))
+                               (list 'let (list (list t-lt (list '< t-idx t-len)))
+                                     (list 'if t-lt
+                                           u-call
+                                           '(raise (quote bounds-error)))))))
+             si env tail?)))
          ((eq? op '%closure-ref)
           (let* ((idx (caddr expr))
                  (offset (- (* idx 8) 1)))
@@ -72463,6 +74534,17 @@
                    (and (pair? first) (or (eq? (car first) '!self-sast) (eq? (car first) '--self-sast))))
                (enable-self-sast!)
                (loop (cdr forms) target gc-mode verify trace debug))
+              ;; Proof verification directives (Issue #994)
+              ((or (eq? first '--verify-proofs)
+                   (eq? first '!verify-proofs)
+                   (and (pair? first) (or (eq? (car first) '!verify-proofs) (eq? (car first) '--verify-proofs))))
+               (enable-proof-verification!)
+               (loop (cdr forms) target gc-mode verify trace debug))
+              ((or (eq? first '--proof-stats)
+                   (eq? first '!proof-stats)
+                   (and (pair? first) (or (eq? (car first) '!proof-stats) (eq? (car first) '--proof-stats))))
+               (enable-proof-stats!)
+               (loop (cdr forms) target gc-mode verify trace debug))
               ;; DWARF debug symbol directives (Issue #619)
               ((or (eq? first '-g)
                    (eq? first '--debug-symbols)
@@ -72682,6 +74764,8 @@
   (display "  -q, --quiet           Suppress warning and non-essential messages\n")
   (display "  --time-passes         Print execution time and memory report for passes to stderr\n")
   (display "  --self-sast           Enable fused single-walk Self-SAST CWE & self-host gate\n")
+  (display "  --verify-proofs       Enable Lean-style proof contract verification gate\n")
+  (display "  --proof-stats         Print proof totality/erasure/BCE/fuel statistics to stderr\n")
   (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sarif)\n")
   (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
   (display "  --verify-each-pass-vm[=N] Verify per-pass LIR semantics preservation via VM (default N=8)\n")
@@ -72908,6 +74992,12 @@
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
             ((string=? arg "--self-sast")
              (enable-self-sast!)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--verify-proofs")
+             (enable-proof-verification!)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--proof-stats")
+             (enable-proof-stats!)
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
             ((string-starts-with? arg "--diag-format=")
              (set-diagnostic-format-mode! (substring arg 14 (string-length arg)))
@@ -73270,7 +75360,10 @@
                       (print-pass-timing-report)))))))))
     ;; Flush and finalize output file permissions upon 100% success (Issue #785)
     (finalize-diagnostics!)
+    (if (proof-stats-enabled?)
+        (print-proof-stats-report))
     (if (or (car *compiler-in-error*)
+            (> (proof-error-count) 0)
             (and (self-sast-enabled?) (> (sast-violation-count) 0)))
         (compiler-abort-and-cleanup! 1)
         (begin

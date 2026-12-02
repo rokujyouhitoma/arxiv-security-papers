@@ -606,6 +606,11 @@
     ((and (pair? expr) (eq? (car expr) 'quote))
      expr)
 
+    ((and (pair? expr) (eq? (car expr) '%proof-seal)
+          (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+     (list '%proof-seal (cadr expr) (caddr expr)
+           (alpha-convert-expr (cadddr expr) scope globals)))
+
     ;; 2. Atomic Symbol: Variable reference
     ((symbol? expr)
      (let ((alpha-sym (scope-lookup scope expr)))

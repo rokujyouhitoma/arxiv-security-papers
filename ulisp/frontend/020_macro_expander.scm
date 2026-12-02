@@ -39,7 +39,9 @@
       write-char %write-char write-string %write-string read-char %read-char peek-char %peek-char eof-object?
       values call-with-values dynamic-wind call/cc call-with-current-continuation
       guard raise %raw-call/cc %with-handler
-      %memory-fence %atomic-cas!)
+      %memory-fence %atomic-cas!
+      define/total define-theorem %proof-seal
+      vector-ref/checked vector-set!/checked string-ref/checked bytevector-u8-ref/checked)
      #t)
     (else #f)))
 
@@ -517,6 +519,11 @@
            expanded))
       ((eq? (car expanded) (quote quote))
        expanded)
+      ((eq? (car expanded) (quote %proof-seal))
+       (if (and (pair? (cdr expanded)) (pair? (cddr expanded)) (pair? (cdddr expanded)))
+           (list (quote %proof-seal) (cadr expanded) (caddr expanded)
+                 (macro-expand-all (cadddr expanded) macro-table))
+           expanded))
       ((eq? (car expanded) (quote syntax-error))
        (let ((msg (if (and (pair? (cdr expanded)) (string? (cadr expanded)))
                       (cadr expanded)

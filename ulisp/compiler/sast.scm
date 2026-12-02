@@ -517,6 +517,15 @@
              (args (cdr e)))
          (cond
            ((memq head *sast-skip-forms*) ok?)
+           ((eq? head '%proof-seal)
+            (if (proof-valid-seal? e)
+                (walk (proof-seal-inner e) 0 ok?)
+                (begin
+                  (sast-report-violation!
+                   'PROOF-CWE-807 'error e
+                   "Untrusted or forged %proof-seal attribute detected by Self-SAST (CWE-807)."
+                   "Remove manual %proof-seal forms and use define/total or define-theorem.")
+                  #f)))
            ((eq? head 'quasiquote)
             (if (pair? args) (walk (car args) (+ qq-depth 1) ok?) ok?))
            ((eq? head 'cond-expand)
