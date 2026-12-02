@@ -2876,6 +2876,8 @@
   *x86-switch-jump-tables*
   *x86-switch-jt-counter*
   *x86-c-tu-hoist-frame*
+  *x86-c-tu-push-bytes*
+  *x86-c-tu-push-regs*
   *x86-c-tu-delta-calls*
   *x86-c-tu-call-ordinal*
   x86-align-frame-16k+8

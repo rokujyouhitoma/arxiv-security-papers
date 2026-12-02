@@ -1393,7 +1393,7 @@
                                                                (%c99-m2r-norm-int c-k (cdr (cdr r-hit)))
                                                                (cdr (cdr r-hit)))))
                                             (if r-hit (cdr r-hit) (cons 'reg src)))))
-                                     ((and (memq skind '(f64)) (lir-float-register? src))
+                                     ((and (memq skind '(f32 f64)) (lir-float-register? src))
                                       (cons 'freg src))
                                      (else #f)))
                             (s-env1 (if s-val
@@ -1436,7 +1436,7 @@
                                           ((memq l-c-kind '(u8 u16 u32))
                                            (list '%zext l-c-kind dst sreg))
                                           (else #f))))
-                                     ((and (eq? lkind 'f64) (eq? skind 'f64) (eq? (car vdesc) 'freg))
+                                     ((and (memq lkind '(f32 f64)) (eq? lkind skind) (eq? (car vdesc) 'freg))
                                       (list '%fmov dst (cdr vdesc)))
                                      (else #f)))
                                  #f))
@@ -1461,10 +1461,14 @@
                                              (cons (cons (cadr emit-i) (cdr rh)) r-env1)
                                              r-env1)))
                                       (else r-env1)))
-                            (s-env2 (if (and (not forwarded-inst) l-c-kind (%c99-m2r-reg? dst))
-                                        (cons (list off w lkind (cons 'loaded-reg dst))
-                                              (%c99-m2r-slot-env-kill-overlap s-env1 off w))
-                                        s-env1)))
+                            (s-env2 (cond
+                                      ((and (not forwarded-inst) l-c-kind (%c99-m2r-reg? dst))
+                                       (cons (list off w lkind (cons 'loaded-reg dst))
+                                             (%c99-m2r-slot-env-kill-overlap s-env1 off w)))
+                                      ((and (not forwarded-inst) (memq lkind '(f32 f64)) (lir-float-register? dst))
+                                       (cons (list off w lkind (cons 'freg dst))
+                                             (%c99-m2r-slot-env-kill-overlap s-env1 off w)))
+                                      (else s-env1))))
                        (loop (cdr xs)
                              s-env2
                              r-env2
