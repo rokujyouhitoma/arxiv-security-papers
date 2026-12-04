@@ -143,7 +143,7 @@
     (for-each
      (lambda (p) (symbol-map-set! m (car p) (cdr p)))
      '(("nop" . nop) ("ret" . ret) ("syscall" . syscall) ("cld" . cld) ("cqo" . cqo)
-       ("hlt" . hlt)
+       ("hlt" . hlt) ("ud2" . ud2) ("leave" . leave)
        ("rep-movsb" . rep-movsb) ("rep" . rep)
        ("movsb" . movsb) ("movsq" . movsq) ("stosb" . stosb) ("stosq" . stosq)
        ("push" . push) ("pop" . pop) ("call" . call) ("jmp" . jmp)
@@ -171,9 +171,10 @@
        ("pxor" . pxor) ("xorpd" . xorpd) ("xorps" . xorps)
        ("andpd" . andpd) ("andps" . andps) ("orpd" . orpd) ("orps" . orps)
        ("add" . add) ("sub" . sub) ("and" . and) ("or" . or) ("xor" . xor) ("cmp" . cmp)
-       ("bt" . bt) ("bsf" . bsf) ("bsr" . bsr) ("test" . test) ("imul" . imul) ("idiv" . idiv) ("div" . div)
+       ("bt" . bt) ("bsf" . bsf) ("bsr" . bsr) ("popcnt" . popcnt)
+       ("test" . test) ("imul" . imul) ("idiv" . idiv) ("div" . div)
        ("pcmpeqd" . pcmpeqd) ("psrlq" . psrlq) ("psllq" . psllq)
-       ("shl" . shl) ("shr" . shr) ("sar" . sar) ("neg" . neg) ("not" . not)
+       ("shl" . shl) ("sal" . shl) ("shr" . shr) ("sar" . sar) ("neg" . neg) ("not" . not)
        ("inc" . inc) ("dec" . dec) ("mfence" . mfence) ("lfence" . lfence) ("sfence" . sfence)
        ("pause" . pause) ("cpuid" . cpuid) ("rdtsc" . rdtsc) ("rdtscp" . rdtscp)
        ("bswap" . bswap) ("xchg" . xchg) ("xadd" . xadd)
@@ -183,7 +184,7 @@
 (define (canonical-mnem sym-or-str)
   (if (symbol? sym-or-str)
       (case sym-or-str
-        ((nop) 'nop) ((ret) 'ret) ((syscall) 'syscall) ((cld) 'cld) ((cqo) 'cqo) ((hlt) 'hlt)
+        ((nop) 'nop) ((ret) 'ret) ((syscall) 'syscall) ((cld) 'cld) ((cqo) 'cqo) ((hlt) 'hlt) ((ud2) 'ud2) ((leave) 'leave)
         ((rep-movsb) 'rep-movsb) ((rep) 'rep) ((movsb) 'movsb) ((movsq) 'movsq) ((stosb) 'stosb) ((stosq) 'stosq)
         ((push) 'push) ((pop) 'pop) ((call) 'call) ((jmp) 'jmp)
         ((je jz) 'je) ((jne jnz) 'jne) ((jb) 'jb) ((jae jnc) 'jae) ((jbe) 'jbe) ((ja) 'ja)
@@ -207,9 +208,9 @@
         ((pxor) 'pxor) ((xorpd) 'xorpd) ((xorps) 'xorps)
         ((andpd) 'andpd) ((andps) 'andps) ((orpd) 'orpd) ((orps) 'orps)
         ((add) 'add) ((sub) 'sub) ((and) 'and) ((or) 'or) ((xor) 'xor) ((cmp) 'cmp)
-        ((bt) 'bt) ((bsf) 'bsf) ((bsr) 'bsr) ((test) 'test) ((imul) 'imul) ((idiv) 'idiv) ((div) 'div)
+        ((bt) 'bt) ((bsf) 'bsf) ((bsr) 'bsr) ((popcnt) 'popcnt) ((test) 'test) ((imul) 'imul) ((idiv) 'idiv) ((div) 'div)
         ((pcmpeqd) 'pcmpeqd) ((psrlq) 'psrlq) ((psllq) 'psllq)
-        ((shl) 'shl) ((shr) 'shr) ((sar) 'sar) ((neg) 'neg) ((not) 'not)
+        ((shl sal) 'shl) ((shr) 'shr) ((sar) 'sar) ((neg) 'neg) ((not) 'not)
         ((inc) 'inc) ((dec) 'dec) ((mfence) 'mfence) ((cmpxchg) 'cmpxchg)
         ((lfence) 'lfence) ((sfence) 'sfence) ((pause) 'pause)
         ((cpuid) 'cpuid) ((rdtsc) 'rdtsc) ((rdtscp) 'rdtscp)
@@ -402,15 +403,21 @@
 
 (define (asm-strip-comment line)
   (let ((len (string-length line)))
-    (let loop ((i 0) (in-quote #f))
+    (let loop ((i 0) (in-quote #f) (escaped #f))
       (if (>= i len)
           line
           (let ((c (string-ref line i)))
             (cond
-              ((char=? c #\") (loop (+ i 1) (not in-quote)))
-              ((and (not in-quote) (or (char=? c #\#) (char=? c #\;)))
+              (in-quote
+               (cond
+                 (escaped (loop (+ i 1) #t #f))
+                 ((char=? c #\\) (loop (+ i 1) #t #t))
+                 ((char=? c #\") (loop (+ i 1) #f #f))
+                 (else (loop (+ i 1) #t #f))))
+              ((char=? c #\") (loop (+ i 1) #t #f))
+              ((or (char=? c #\#) (char=? c #\;))
                (substring line 0 i))
-              (else (loop (+ i 1) in-quote))))))))
+              (else (loop (+ i 1) #f #f))))))))
 
 (define (asm-tokenize-line line)
   (let* ((clean (asm-trim-string (asm-strip-comment line)))
@@ -431,7 +438,7 @@
                   ((char=? c #\")
                    (let str-loop ((j (+ i 1)) (escaped #f) (chars '()))
                      (if (>= j len)
-                         (reverse (cons (list->string (reverse chars)) tokens))
+                         (reverse (cons (string-append "\"" (list->string (reverse chars)) "\"") tokens))
                          (let ((sc (string-ref clean j)))
                            (cond
                              (escaped
@@ -439,7 +446,7 @@
                              ((char=? sc #\\)
                               (str-loop (+ j 1) #t chars))
                              ((char=? sc #\")
-                              (loop (+ j 1) (cons (list->string (reverse chars)) tokens)))
+                              (loop (+ j 1) (cons (string-append "\"" (list->string (reverse chars)) "\"") tokens)))
                              (else
                               (str-loop (+ j 1) #f (cons sc chars))))))))
                   (else
@@ -565,8 +572,200 @@
       ((or (string=? clean-s ".bss") (string-starts-with? clean-s ".bss")) 'bss)
       ((or (string=? clean-s ".init_array") (string-starts-with? clean-s ".init_array")) 'init_array)
       ((or (string=? clean-s "ulisp_globals_sec") (string-starts-with? clean-s "ulisp_globals_sec")) 'ulisp_globals_sec)
+      ((or (string=? clean-s "ulisp_symtab_sec") (string-starts-with? clean-s "ulisp_symtab_sec")) 'ulisp_symtab_sec)
       ((string-starts-with? clean-s ".note") 'note)
       (else 'text))))
+
+(define (asm-digit-char? c)
+  (let ((n (char->integer c)))
+    (and (>= n 48) (<= n 57))))
+
+(define (asm-numref-delim? c)
+  (or (asm-char-whitespace? c)
+      (char=? c #\,) (char=? c #\+) (char=? c #\-)
+      (char=? c #\[) (char=? c #\])
+      (char=? c #\() (char=? c #\))
+      (char=? c #\*) (char=? c #\:)))
+
+(define (asm-alist-set alist k v)
+  (cons (cons k v)
+        (let loop ((xs alist) (acc '()))
+          (cond
+            ((null? xs) (reverse acc))
+            ((string=? (caar xs) k) (loop (cdr xs) acc))
+            (else (loop (cdr xs) (cons (car xs) acc)))))))
+
+(define (asm-alist-get alist k)
+  (cond
+    ((null? alist) #f)
+    ((string=? (caar alist) k) (cdar alist))
+    (else (asm-alist-get (cdr alist) k))))
+
+(define (asm-find-leading-num-label line)
+  (let ((len (string-length line)))
+    (let skip ((i 0))
+      (cond
+        ((>= i len) #f)
+        ((asm-char-whitespace? (string-ref line i)) (skip (+ i 1)))
+        ((not (asm-digit-char? (string-ref line i))) #f)
+        (else
+         (let dloop ((j i))
+           (cond
+             ((>= j len) #f)
+             ((asm-digit-char? (string-ref line j)) (dloop (+ j 1)))
+             ((char=? (string-ref line j) #\:)
+              (list i j (substring line i j)))
+             (else #f))))))))
+
+(define (asm-has-numeric-label? lines)
+  (cond
+    ((null? lines) #f)
+    ((asm-find-leading-num-label (car lines)) #t)
+    (else (asm-has-numeric-label? (cdr lines)))))
+
+(define (asm-rewrite-line-numrefs str bwd-alist fwd-alist)
+  (let ((len (string-length str)))
+    (let loop ((i 0) (in-str #f) (escaped #f) (chunks '()))
+      (if (>= i len)
+          (if (null? chunks)
+              str
+              (let join ((cs (reverse chunks)) (acc ""))
+                (if (null? cs) acc (join (cdr cs) (string-append acc (car cs))))))
+          (let ((c (string-ref str i)))
+            (cond
+              (in-str
+               (cond
+                 (escaped
+                  (loop (+ i 1) #t #f (cons (string c) chunks)))
+                 ((char=? c #\\)
+                  (loop (+ i 1) #t #t (cons (string c) chunks)))
+                 ((char=? c #\")
+                  (loop (+ i 1) #f #f (cons (string c) chunks)))
+                 (else
+                  (loop (+ i 1) #t #f (cons (string c) chunks)))))
+              ((char=? c #\")
+               (loop (+ i 1) #t #f (cons (string c) chunks)))
+              ((or (char=? c #\#) (char=? c #\;))
+               (let ((tail (substring str i len)))
+                 (let join ((cs (reverse (cons tail chunks))) (acc ""))
+                   (if (null? cs) acc (join (cdr cs) (string-append acc (car cs)))))))
+              ((and (asm-digit-char? c)
+                    (or (= i 0) (asm-numref-delim? (string-ref str (- i 1)))))
+               (let dloop ((j i))
+                 (if (and (< j len) (asm-digit-char? (string-ref str j)))
+                     (dloop (+ j 1))
+                     (let* ((dir-ch (if (< j len) (string-ref str j) #\space))
+                            (is-b? (or (char=? dir-ch #\b) (char=? dir-ch #\B)))
+                            (is-f? (or (char=? dir-ch #\f) (char=? dir-ch #\F)))
+                            (after-ok? (or (= (+ j 1) len)
+                                           (and (< (+ j 1) len)
+                                                (let ((nc (string-ref str (+ j 1))))
+                                                  (or (asm-numref-delim? nc)
+                                                      (char=? nc #\#)
+                                                      (char=? nc #\;)))))))
+                       (if (and (or is-b? is-f?) after-ok?)
+                           (let* ((key (substring str i j))
+                                  (target (if is-b?
+                                              (asm-alist-get bwd-alist key)
+                                              (asm-alist-get fwd-alist key))))
+                             (if target
+                                 (loop (+ j 1) #f #f (cons target chunks))
+                                 (loop (+ j 1) #f #f (cons (substring str i (+ j 1)) chunks))))
+                           (loop j #f #f (cons (substring str i j) chunks)))))))
+              (else
+               (loop (+ i 1) #f #f (cons (string c) chunks)))))))))
+
+(define (asm-expand-numeric-local-labels lines)
+  (if (not (asm-has-numeric-label? lines))
+      lines
+      (let* ((lvec (list->vector lines))
+             (n (vector-length lvec))
+             (defs-vec (make-vector n #f))
+             (next-vec (make-vector n '()))
+             (cnt-box (vector '())))
+        ;; Pass A: assign deterministic unique .L__num_<digit>_<seq> names
+        (let a-loop ((i 0))
+          (if (< i n)
+              (let ((hdr (asm-find-leading-num-label (vector-ref lvec i))))
+                (if hdr
+                    (let* ((start-idx (car hdr))
+                           (colon-idx (cadr hdr))
+                           (num-str (caddr hdr))
+                           (prev (asm-alist-get (vector-ref cnt-box 0) num-str))
+                           (seq (if prev (+ prev 1) 0))
+                           (uname (string-append ".L__num_" num-str "_" (number->string seq))))
+                      (vector-set! cnt-box 0 (asm-alist-set (vector-ref cnt-box 0) num-str seq))
+                      (vector-set! defs-vec i (list start-idx colon-idx num-str uname))))
+                (a-loop (+ i 1)))))
+        ;; Pass B: backward sweep for forward-ref (Nf) alists
+        (let b-loop ((i (- n 1)) (fwd '()))
+          (if (>= i 0)
+              (begin
+                (vector-set! next-vec i fwd)
+                (let ((d (vector-ref defs-vec i)))
+                  (b-loop (- i 1)
+                          (if d (asm-alist-set fwd (caddr d) (cadddr d)) fwd))))))
+        ;; Pass C: forward sweep rewriting lines in-place into list
+        (let c-loop ((i 0) (bwd '()) (acc '()))
+          (if (>= i n)
+              (reverse acc)
+              (let* ((line (vector-ref lvec i))
+                     (d (vector-ref defs-vec i))
+                     (cur-bwd (if d (asm-alist-set bwd (caddr d) (cadddr d)) bwd))
+                     (fwd (vector-ref next-vec i))
+                     (new-line
+                      (if d
+                          (let* ((start-idx (car d))
+                                 (colon-idx (cadr d))
+                                 (uname (cadddr d))
+                                 (prefix (substring line 0 start-idx))
+                                 (rest (substring line (+ colon-idx 1) (string-length line)))
+                                 (rest-rw (if (= (string-length rest) 0)
+                                              ""
+                                              (asm-rewrite-line-numrefs rest cur-bwd fwd))))
+                            (string-append prefix uname ":" rest-rw))
+                          (asm-rewrite-line-numrefs line cur-bwd fwd))))
+                (c-loop (+ i 1) cur-bwd (cons new-line acc))))))))
+
+(define (asm-record-equ! equ-map add-alias! groups)
+  (if (and (pair? groups) (pair? (cdr groups)))
+      (let ((alias (asm-tokens->string (car groups)))
+            (tgt (asm-tokens->string (cadr groups))))
+        (if (and (> (string-length alias) 0) (> (string-length tgt) 0))
+            (let ((num (safe-string->number tgt)))
+              (if num
+                  (symbol-map-set! equ-map alias num)
+                  (let ((hit (symbol-map-get equ-map tgt)))
+                    (if hit
+                        (symbol-map-set! equ-map alias (cdr hit))
+                        (add-alias! alias tgt)))))))))
+
+(define (asm-resolve-equ-opnds opnds equ-map)
+  (map (lambda (op)
+         (if (and (pair? op) (eq? (car op) 'rel-sym) (= (reloc-addend op) 0))
+             (let ((hit (symbol-map-get equ-map (reloc-sym op))))
+               (if hit (list 'imm (cdr hit)) op))
+             op))
+       opnds))
+
+(define (asm-parse-data-expr-equ str equ-map)
+  (let ((expr (asm-parse-data-expr str)))
+    (if (and (pair? expr) (eq? (car expr) 'sym) (pair? (cdr expr)) (= (cddr expr) 0))
+        (let ((hit (symbol-map-get equ-map (cadr expr))))
+          (if hit (cons 'num (cdr hit)) expr))
+        expr)))
+
+(define *asm-active-equ-map* (cons #f '()))
+
+(define (asm-parse-num-or-equ tok)
+  (let ((n (safe-string->number tok)))
+    (if n
+        n
+        (let ((m (car *asm-active-equ-map*)))
+          (if m
+              (let ((hit (symbol-map-get m tok)))
+                (if hit (cdr hit) #f))
+              #f)))))
 
 ;; -----------------------------------------------------------------------
 ;; 4. Direct x86-64 Instruction Encoding Engine
@@ -668,17 +867,40 @@
          (is-oword? (or (string-starts-with? low "xmmword ptr")
                         (string-starts-with? low "oword ptr")))
          (size (cond (is-byte? 1) (is-word? 2) (is-dword? 4) (is-oword? 16) (else 8)))
-         ;; extract bracket contents
+         ;; extract bracket contents or segment-only fs:disp
          (lb (let loop ((i 0)) (if (or (>= i (string-length clean)) (char=? (string-ref clean i) #\[)) i (loop (+ i 1)))))
          (rb (let loop ((i (- (string-length clean) 1))) (if (or (< i 0) (char=? (string-ref clean i) #\])) i (loop (- i 1)))))
-         (pre-br (if (< lb (string-length clean))
+         (has-br? (and (< lb rb) (< lb (string-length clean))))
+         (pre-br (if has-br?
                      (safe-string-downcase (asm-trim-string (substring clean 0 lb)))
                      ""))
-         (raw-inner (if (and (< lb rb) (< lb (string-length clean)))
-                        (asm-trim-string (substring clean (+ lb 1) rb))
-                        "rsp"))
+         (no-br-body (if has-br?
+                         ""
+                         (let ((s-trim (asm-trim-string
+                                         (cond (is-byte? (substring clean 8 (string-length clean)))
+                                               (is-word? (substring clean 8 (string-length clean)))
+                                               (is-dword? (substring clean 9 (string-length clean)))
+                                               (is-qword? (substring clean 9 (string-length clean)))
+                                               (is-oword? (substring clean 11 (string-length clean)))
+                                               (else clean)))))
+                           s-trim)))
+         (no-br-low (safe-string-downcase no-br-body))
+         (no-br-fs? (and (not has-br?)
+                         (or (string-starts-with? no-br-low "fs:")
+                             (string-starts-with? no-br-low "fs :"))))
+         (raw-inner (cond
+                      (has-br? (asm-trim-string (substring clean (+ lb 1) rb)))
+                      (no-br-fs?
+                       (let ((cpos (let fl ((i 0))
+                                     (if (or (>= i (string-length no-br-body))
+                                             (char=? (string-ref no-br-body i) #\:))
+                                         i
+                                         (fl (+ i 1))))))
+                         (asm-trim-string (substring no-br-body (+ cpos 1) (string-length no-br-body)))))
+                      (else "rsp")))
          (raw-in-low (safe-string-downcase raw-inner))
-         (seg-fs? (or (let ((pn (string-length pre-br)))
+         (seg-fs? (or no-br-fs?
+                      (let ((pn (string-length pre-br)))
                         (or (and (>= pn 3) (string=? (substring pre-br (- pn 3) pn) "fs:"))
                             (and (>= pn 4) (string=? (substring pre-br (- pn 4) pn) "fs :"))
                             (string-starts-with? pre-br "fs:")
@@ -717,13 +939,13 @@
                        (list 'mem #f #f 0 disp size sym-or-disp seg-fs?))
                       ((or (string=? (car rem) "+") (string=? (car rem) "-"))
                        (let* ((s (if (string=? (car rem) "-") -1 1))
-                              (n (if (pair? (cdr rem)) (safe-string->number (cadr rem)) 0)))
+                              (n (if (pair? (cdr rem)) (asm-parse-num-or-equ (cadr rem)) 0)))
                          (loop (cddr rem) (+ disp (* (if n n 0) s)))))
                       (else
                        (loop (cdr rem) disp))))))
             ;; Absolute disp32 [0] / [disp] OR Register base + disp or index
             (let* ((b-info (lookup-x86-reg first-tok))
-                   (abs-first (if (not b-info) (safe-string->number first-tok) #f))
+                   (abs-first (if (not b-info) (asm-parse-num-or-equ first-tok) #f))
                    (b-reg (cond (b-info b-info) (abs-first #f) (else (lookup-x86-reg "rsp"))))
                    (init-disp (if abs-first abs-first 0))
                    (rest (cdr tokens)))
@@ -734,7 +956,7 @@
                   ((or (string=? (car ts) "+") (string=? (car ts) "-"))
                    (let* ((sign (if (string=? (car ts) "-") -1 1))
                           (next-tok (if (pair? (cdr ts)) (cadr ts) "0"))
-                          (num (safe-string->number next-tok)))
+                          (num (asm-parse-num-or-equ next-tok)))
                      (if num
                          (parse-rest (cddr ts) idx-info scale (+ disp (* num sign)))
                          ;; check if next-tok is reg or reg*scale
@@ -842,6 +1064,12 @@
     ((hlt)
      (list '(244) #f)) ;; 0xF4
 
+    ((ud2)
+     (list '(15 11) #f)) ;; 0x0F 0x0B
+
+    ((leave)
+     (list '(201) #f)) ;; 0xC9
+
     ((movsb)
      (list '(164) #f))
 
@@ -880,10 +1108,7 @@
                 (list (cons 104 (split-u32-le val)) #f))))
          ((mem rel-sym)
           ;; push mem: FF /6
-          (let ((enc (encode-modrm-sib-disp #f (list 0 8 #f) op)))
-            (let* ((modrm (car (enc-modrm enc)))
-                   (modrm-ext (+ (+ (modulo modrm 8) 48) (modulo (quotient modrm 64) 4)))) ;; /6 = opcode ext 6 (6<<3 = 48)
-              (list (asm-flatten (list (enc-rex enc) (list 255 modrm-ext) (enc-sib enc) (enc-disp enc))) #f))))
+          (asm-emit-sse2-modrm-mem '() #f '(255) (list 6 8 #f) op curr-off))
          (else
           (list '(144) #f)))))
 
@@ -895,8 +1120,7 @@
             (list (append (if ext? '(65) '()) (list (+ 88 (modulo id 8)))) #f)))
          ((mem rel-sym)
           ;; pop mem: 8F /0
-          (let ((enc (encode-modrm-sib-disp #f (list 0 8 #f) op)))
-            (list (asm-flatten (list (enc-rex enc) (list 143) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f)))
+          (asm-emit-sse2-modrm-mem '() #f '(143) (list 0 8 #f) op curr-off))
          (else
           (list '(144) #f)))))
 
@@ -1330,20 +1554,36 @@
          ((and (eq? (car dst) 'mem) (eq? (car src) 'imm))
           (let* ((val (cadr src))
                  (sz (mem-size dst))
-                 (w (= sz 8)))
+                 (w (= sz 8))
+                 (rip-sym (mem-rip-sym dst)))
             (cond
               ((= sz 1)
                ;; byte ptr: C6 /0 imm8
-               (let ((enc (encode-modrm-sib-disp #f (list 0 1 #f) dst)))
-                 (list (asm-flatten (list (enc-rex enc) (list 198) (enc-modrm enc) (enc-sib enc) (enc-disp enc) (list (modulo (if (< val 0) (+ val 256) val) 256)))) #f)))
+               (let ((enc (encode-modrm-sib-disp #f (list 0 1 #f) dst))
+                     (imm-b (list (modulo (if (< val 0) (+ val 256) val) 256))))
+                 (if (and rip-sym (not (string=? rip-sym "rip_disp")))
+                     (let ((head-len (length (asm-flatten (list (enc-rex enc) (list 198) (enc-modrm enc) (enc-sib enc))))))
+                       (list (asm-flatten (list (enc-rex enc) (list 198) (enc-modrm enc) (enc-sib enc) '(0 0 0 0) imm-b))
+                             (list 'rip_disp32 (+ curr-off head-len) rip-sym (mem-disp dst) 1)))
+                     (list (asm-flatten (list (enc-rex enc) (list 198) (enc-modrm enc) (enc-sib enc) (enc-disp enc) imm-b)) #f))))
               ((= sz 2)
                ;; word ptr: 66 C7 /0 imm16
-               (let ((enc (encode-modrm-sib-disp #f (list 0 2 #f) dst)))
-                 (list (asm-flatten (list (list 102) (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc) (enc-disp enc) (split-u16-le val))) #f)))
+               (let ((enc (encode-modrm-sib-disp #f (list 0 2 #f) dst))
+                     (imm-b (split-u16-le val)))
+                 (if (and rip-sym (not (string=? rip-sym "rip_disp")))
+                     (let ((head-len (+ 1 (length (asm-flatten (list (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc)))))))
+                       (list (asm-flatten (list (list 102) (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc) '(0 0 0 0) imm-b))
+                             (list 'rip_disp32 (+ curr-off head-len) rip-sym (mem-disp dst) 2)))
+                     (list (asm-flatten (list (list 102) (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc) (enc-disp enc) imm-b)) #f))))
               (else
                ;; qword/dword ptr: [REX.W] C7 /0 imm32
-               (let ((enc (encode-modrm-sib-disp w (list 0 8 #f) dst)))
-                 (list (asm-flatten (list (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc) (enc-disp enc) (split-u32-le val))) #f))))))
+               (let ((enc (encode-modrm-sib-disp w (list 0 8 #f) dst))
+                     (imm-b (split-u32-le val)))
+                 (if (and rip-sym (not (string=? rip-sym "rip_disp")))
+                     (let ((head-len (length (asm-flatten (list (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc))))))
+                       (list (asm-flatten (list (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc) '(0 0 0 0) imm-b))
+                             (list 'rip_disp32 (+ curr-off head-len) rip-sym (mem-disp dst) 4)))
+                     (list (asm-flatten (list (enc-rex enc) (list 199) (enc-modrm enc) (enc-sib enc) (enc-disp enc) imm-b)) #f)))))))
          (else
           (list '(144) #f)))))
 
@@ -1574,8 +1814,30 @@
                  (w (= sz 8))
                  (opc (if (= sz 1) 254 255))
                  (pfx16 (if (= sz 2) '(102) '()))
-                 (enc (encode-modrm-sib-disp w (list ext 8 #f) op)))
-            (list (asm-flatten (list pfx16 (enc-rex enc) (list opc) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f)))
+                 (enc (encode-modrm-sib-disp w (list ext 8 #f) op))
+                 (rip-sym (mem-rip-sym op)))
+            (if (and rip-sym (not (string=? rip-sym "rip_disp")))
+                (let ((head-len (+ (length pfx16) (length (asm-flatten (list (enc-rex enc) (list opc) (enc-modrm enc) (enc-sib enc)))))))
+                  (list (asm-flatten (list pfx16 (enc-rex enc) (list opc) (enc-modrm enc) (enc-sib enc) '(0 0 0 0)))
+                        (list 'rip_disp32 (+ curr-off head-len) rip-sym (mem-disp op) 0)))
+                (list (asm-flatten (list pfx16 (enc-rex enc) (list opc) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f))))
+         (else (list '(144) #f)))))
+
+    ;; POPCNT r64/32, r/m64/32: F3 [REX] 0F B8 /r
+    ((popcnt)
+     (let* ((dst (car opnds))
+            (src (cadr opnds))
+            (d-info (lookup-x86-reg (cadr dst)))
+            (w (= (reg-size d-info) 8)))
+       (cond
+         ((op-is-reg? src)
+          (let* ((s-info (lookup-x86-reg (cadr src)))
+                 (need-rex? (or w (reg-ext? d-info) (reg-ext? s-info)))
+                 (rex (make-rex w (reg-ext? d-info) #f (reg-ext? s-info)))
+                 (modrm (make-modrm 3 (reg-id d-info) (reg-id s-info))))
+            (list (append '(243) (append (if need-rex? (list rex) '()) (list 15 184 modrm))) #f)))
+         ((op-is-mem? src)
+          (asm-emit-sse2-modrm-mem '(243) w '(15 184) d-info src curr-off))
          (else (list '(144) #f)))))
 
     ;; BSF / BSR r64/32, r/m64/32: [REX] 0F BC/BD /r
@@ -1670,15 +1932,13 @@
          ((and (op-is-mem? op1) (op-is-reg? op2))
           (let* ((r-info (lookup-x86-reg (cadr op2)))
                  (sz (reg-size r-info))
-                 (opc (if (= sz 1) 134 135))
-                 (enc (encode-modrm-sib-disp (= sz 8) r-info op1)))
-            (list (asm-flatten (list (if (= sz 2) '(102) '()) (enc-rex enc) (list opc) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f)))
+                 (opc (if (= sz 1) 134 135)))
+            (asm-emit-sse2-modrm-mem (if (= sz 2) '(102) '()) (= sz 8) (list opc) r-info op1 curr-off)))
          ((and (op-is-reg? op1) (op-is-mem? op2))
           (let* ((r-info (lookup-x86-reg (cadr op1)))
                  (sz (reg-size r-info))
-                 (opc (if (= sz 1) 134 135))
-                 (enc (encode-modrm-sib-disp (= sz 8) r-info op2)))
-            (list (asm-flatten (list (if (= sz 2) '(102) '()) (enc-rex enc) (list opc) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f)))
+                 (opc (if (= sz 1) 134 135)))
+            (asm-emit-sse2-modrm-mem (if (= sz 2) '(102) '()) (= sz 8) (list opc) r-info op2 curr-off)))
          (else
           (list '(144) #f)))))
 
@@ -1703,9 +1963,8 @@
          ((and (op-is-mem? dst) (op-is-reg? src))
           (let* ((s-info (lookup-x86-reg (cadr src)))
                  (sz (reg-size s-info))
-                 (opc2 (if (= sz 1) 192 193))
-                 (enc (encode-modrm-sib-disp (= sz 8) s-info dst)))
-            (list (asm-flatten (list (if (= sz 2) '(102) '()) (enc-rex enc) (list 15 opc2) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f)))
+                 (opc2 (if (= sz 1) 192 193)))
+            (asm-emit-sse2-modrm-mem (if (= sz 2) '(102) '()) (= sz 8) (list 15 opc2) s-info dst curr-off)))
          (else
           (list '(144) #f)))))
 
@@ -1720,8 +1979,7 @@
             (pfx16 (if (= sz 2) '(102) '())))
        (case (car dst)
          ((mem)
-          (let ((enc (encode-modrm-sib-disp w s-info dst)))
-            (list (asm-flatten (list pfx16 (enc-rex enc) (list 15 opc2) (enc-modrm enc) (enc-sib enc) (enc-disp enc))) #f)))
+          (asm-emit-sse2-modrm-mem pfx16 w (list 15 opc2) s-info dst curr-off))
          ((reg)
           (let* ((d-info (lookup-x86-reg (cadr dst)))
                  (need-rex? (or w (reg-ext? s-info) (reg-ext? d-info) (reg-rex? s-info) (reg-rex? d-info)))
@@ -1766,14 +2024,17 @@
 ;; Main interface:
 ;; (assemble-x86-lines lines)
 ;; Returns: (list text-bv rodata-bv data-bv bss-size entry-offset [file-table line-table sym-table])
-(define (assemble-x86-lines lines)
-  (let ((file-table-box (cons '() '()))
+(define (assemble-x86-lines raw-lines)
+  (let ((lines (asm-expand-numeric-local-labels raw-lines))
+        (file-table-box (cons '() '()))
         (line-table-box (cons '() '()))
         (globl-box (cons '() '()))
         (weak-box (cons '() '()))
         (types-box (cons '() '()))
         (aliases-box (cons '() '()))
+        (equ-map (make-symbol-map 256))
         (sym-map (make-symbol-map 8192)))
+    (set-car! *asm-active-equ-map* equ-map)
     (let pass1-loop ((lines-rest lines)
                    (sym-table '())
                    (relocs '())
@@ -1846,6 +2107,9 @@
                         ((string-starts-with? clean ".section ulisp_globals_sec")
                          (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops
                                      'rodata text-len rodata-len data-len bss-len entry-off))
+                        ((string-starts-with? clean ".section ulisp_symtab_sec")
+                         (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops
+                                     'rodata text-len rodata-len data-len bss-len entry-off))
                         ((string-starts-with? clean ".section .init_array")
                          (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops
                                      'data text-len rodata-len data-len bss-len entry-off))
@@ -1858,6 +2122,7 @@
                              ((bss) (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops 'bss text-len rodata-len data-len bss-len entry-off))
                              ((init_array) (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops 'data text-len rodata-len data-len bss-len entry-off))
                              ((ulisp_globals_sec) (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops 'rodata text-len rodata-len data-len bss-len entry-off))
+                             ((ulisp_symtab_sec) (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops 'rodata text-len rodata-len data-len bss-len entry-off))
                              (else (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops cur-sec text-len rodata-len data-len bss-len entry-off)))))
 
                         ;; Symbol binding and type directives (Issue #830 / #928)
@@ -1881,13 +2146,11 @@
                                    (wloop (cdr gs)))))
                            (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops
                                        cur-sec text-len rodata-len data-len bss-len entry-off)))
-                        ((or (string=? first ".set") (string=? first ".equiv"))
+                        ((or (string=? first ".set") (string=? first ".equiv") (string=? first ".equ"))
                          (let ((groups (asm-split-by-comma (cdr tokens))))
-                           (if (and (pair? groups) (pair? (cdr groups)))
-                               (let ((alias (asm-tokens->string (car groups)))
-                                     (tgt (asm-tokens->string (cadr groups))))
-                                 (if (and (> (string-length alias) 0) (> (string-length tgt) 0))
-                                     (set-car! aliases-box (cons (cons alias tgt) (car aliases-box)))))))
+                           (asm-record-equ! equ-map
+                                            (lambda (a t) (set-car! aliases-box (cons (cons a t) (car aliases-box))))
+                                            groups))
                          (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops
                                      cur-sec text-len rodata-len data-len bss-len entry-off))
                         ((or (string=? first ".hidden")
@@ -1980,7 +2243,7 @@
                                    ((data) (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops cur-ops cur-sec text-len rodata-len cur-len bss-len entry-off))
                                    (else   (pass1-loop (cdr lines-rest) sym-table relocs text-ops cur-ops data-ops cur-sec text-len cur-len data-len bss-len entry-off)))
                                  (let* ((g (car gs))
-                                        (expr (asm-parse-data-expr (asm-tokens->string g)))
+                                        (expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map))
                                         (val (if (eq? (car expr) 'num) (cdr expr) 0))
                                         (b (modulo (if (< val 0) (+ val 256) val) 256)))
                                    (byte-loop (cdr gs) (cons (list b) cur-ops) (+ cur-len 1)))))))
@@ -1997,7 +2260,7 @@
                                    ((data) (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops cur-ops cur-sec text-len rodata-len cur-len bss-len entry-off))
                                    (else   (pass1-loop (cdr lines-rest) sym-table relocs text-ops cur-ops data-ops cur-sec text-len cur-len data-len bss-len entry-off)))
                                  (let* ((g (car gs))
-                                        (expr (asm-parse-data-expr (asm-tokens->string g)))
+                                        (expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map))
                                         (val (if (eq? (car expr) 'num) (cdr expr) 0))
                                         (bs (split-u16-le val)))
                                    (short-loop (cdr gs) (cons bs cur-ops) (+ cur-len 2)))))))
@@ -2015,7 +2278,7 @@
                                    ((data) (pass1-loop (cdr lines-rest) sym-table cur-rels text-ops rodata-ops cur-ops cur-sec text-len rodata-len cur-len bss-len entry-off))
                                    (else   (pass1-loop (cdr lines-rest) sym-table cur-rels text-ops cur-ops data-ops cur-sec text-len cur-len data-len bss-len entry-off)))
                                  (let* ((g (car gs))
-                                        (expr (asm-parse-data-expr (asm-tokens->string g))))
+                                        (expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map)))
                                    (cond
                                      ((eq? (car expr) 'num)
                                       (let ((bs (split-u32-le (cdr expr))))
@@ -2044,7 +2307,7 @@
                                    ((data) (pass1-loop (cdr lines-rest) sym-table cur-rels text-ops rodata-ops cur-ops cur-sec text-len rodata-len cur-len bss-len entry-off))
                                    (else   (pass1-loop (cdr lines-rest) sym-table cur-rels text-ops cur-ops data-ops cur-sec text-len cur-len data-len bss-len entry-off)))
                                  (let* ((g (car gs))
-                                        (expr (asm-parse-data-expr (asm-tokens->string g))))
+                                        (expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map)))
                                    (if (eq? (car expr) 'num)
                                        (let ((bs (split-u64-le (cdr expr))))
                                          (quad-loop (cdr gs) (cons bs cur-ops) (+ cur-len 8) cur-rels))
@@ -2079,9 +2342,9 @@
                         ;; Data directives: .space / .zero
                         ((or (string=? first ".space") (string=? first ".zero"))
                          (let* ((groups (asm-split-by-comma (cdr tokens)))
-                                (cnt-expr (if (pair? groups) (asm-parse-data-expr (asm-tokens->string (car groups))) '(num . 0)))
+                                (cnt-expr (if (pair? groups) (asm-parse-data-expr-equ (asm-tokens->string (car groups)) equ-map) '(num . 0)))
                                 (cnt (if (eq? (car cnt-expr) 'num) (cdr cnt-expr) 0))
-                                (val-expr (if (and (pair? groups) (pair? (cdr groups))) (asm-parse-data-expr (asm-tokens->string (cadr groups))) '(num . 0)))
+                                (val-expr (if (and (pair? groups) (pair? (cdr groups))) (asm-parse-data-expr-equ (asm-tokens->string (cadr groups)) equ-map) '(num . 0)))
                                 (val (if (eq? (car val-expr) 'num) (cdr val-expr) 0)))
                            (if (<= cnt 0)
                                (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops cur-sec text-len rodata-len data-len bss-len entry-off)
@@ -2130,7 +2393,7 @@
                                                               (if (null? cs) s (l (cdr cs) (string-append s (car cs) " ")))) acc)))
                                                (else
                                                 (loop (cdr ts) (cons (car ts) cur) acc)))))
-                                (opnds (map parse-operand-str opnd-strs))
+                                (opnds (asm-resolve-equ-opnds (map parse-operand-str opnd-strs) equ-map))
                                 (res (assemble-inst-with-syms mnem opnds (if has-lock? (+ text-len 1) text-len) sym-map)))
                            (if (pair? res)
                                (let* ((bytes (if has-lock? (cons 240 (car res)) (car res)))
@@ -2147,7 +2410,8 @@
         ;; Pass 2: Allocate bytevectors, copy bytes, patch relocations
         ;; ---------------------------------------------------------------
         ;; Resolve .set/.equiv aliases before Pass 2 relocations
-        (let* ((sym-table-box (cons sym-table '()))
+        (let* ((_clr (set-car! *asm-active-equ-map* #f))
+               (sym-table-box (cons sym-table '()))
                (_res (asm-resolve-aliases! (reverse (car aliases-box)) sym-map
                                            (lambda (a v) (set-car! sym-table-box (cons (cons a v) (car sym-table-box))))))
                (sym-table (car sym-table-box))
@@ -2312,6 +2576,7 @@
     ((bss) 4)
     ((init_array) 5)
     ((ulisp_globals_sec) 6)
+    ((ulisp_symtab_sec) 7)
     (else 1)))
 
 (define (asm-str-list-member? s lst)
@@ -2362,13 +2627,15 @@
     ((jg) 143)
     (else #f)))
 
-(define (%assemble-x86-relocatable-impl lines profile?)
+(define (%assemble-x86-relocatable-impl raw-lines profile?)
   (let ((t0 (if profile? (current-time-monotonic-us) 0))
+        (lines (asm-expand-numeric-local-labels raw-lines))
         (sym-table-box (vector '()))
         (sym-map (make-symbol-map 8192))
         (globl-map (make-symbol-map 2048))
         (weak-map (make-symbol-map 512))
         (sym-types-map (make-symbol-map 2048))
+        (equ-map (make-symbol-map 256))
         (globl-box (vector '()))
         (weak-box (vector '()))
         (types-box (vector '()))
@@ -2380,7 +2647,8 @@
         (data-ops-box (vector '()))
         (init-ops-box (vector '()))
         (globals-ops-box (vector '()))
-        (lens-vec (vector 0 0 0 0 0 0))) ;; 0:text, 1:rodata, 2:data, 3:bss, 4:init_array, 5:ulisp_globals_sec
+        (symtab-ops-box (vector '()))
+        (lens-vec (vector 0 0 0 0 0 0 0))) ;; 0:text, 1:rodata, 2:data, 3:bss, 4:init_array, 5:ulisp_globals_sec, 6:ulisp_symtab_sec
     (let ((get-sec-len (lambda (sec)
                          (case sec
                            ((text) (vector-ref lens-vec 0))
@@ -2389,6 +2657,7 @@
                            ((bss) (vector-ref lens-vec 3))
                            ((init_array) (vector-ref lens-vec 4))
                            ((ulisp_globals_sec) (vector-ref lens-vec 5))
+                           ((ulisp_symtab_sec) (vector-ref lens-vec 6))
                            (else (vector-ref lens-vec 0)))))
           (add-text-item! (lambda (item)
                             (vector-set! text-items-box 0 (cons item (vector-ref text-items-box 0)))))
@@ -2411,7 +2680,11 @@
                            ((ulisp_globals_sec)
                             (vector-set! globals-ops-box 0 (cons op (vector-ref globals-ops-box 0)))
                             (vector-set! lens-vec 5 (+ (vector-ref lens-vec 5) blen)))
+                           ((ulisp_symtab_sec)
+                            (vector-set! symtab-ops-box 0 (cons op (vector-ref symtab-ops-box 0)))
+                            (vector-set! lens-vec 6 (+ (vector-ref lens-vec 6) blen)))
                            (else #f)))))
+      (set-car! *asm-active-equ-map* equ-map)
       (let pass1-loop ((lines-rest lines) (cur-sec 'text))
         (if (pair? lines-rest)
             (let* ((line (car lines-rest))
@@ -2458,6 +2731,8 @@
                              (pass1-loop (cdr lines-rest) 'bss))
                             ((string-starts-with? clean ".section ulisp_globals_sec")
                              (pass1-loop (cdr lines-rest) 'ulisp_globals_sec))
+                            ((string-starts-with? clean ".section ulisp_symtab_sec")
+                             (pass1-loop (cdr lines-rest) 'ulisp_symtab_sec))
                             ((string-starts-with? clean ".section .init_array")
                              (pass1-loop (cdr lines-rest) 'init_array))
                             ((or (string=? first ".section") (string=? first ".pushsection"))
@@ -2491,13 +2766,11 @@
                                              (vector-set! weak-box 0 (cons sym (vector-ref weak-box 0)))))
                                        (wloop (cdr gs))))))
                              (pass1-loop (cdr lines-rest) cur-sec))
-                            ((or (string=? first ".set") (string=? first ".equiv"))
+                            ((or (string=? first ".set") (string=? first ".equiv") (string=? first ".equ"))
                              (let ((groups (asm-split-by-comma (cdr tokens))))
-                               (if (and (pair? groups) (pair? (cdr groups)))
-                                   (let ((alias (asm-tokens->string (car groups)))
-                                         (tgt (asm-tokens->string (cadr groups))))
-                                     (if (and (> (string-length alias) 0) (> (string-length tgt) 0))
-                                         (vector-set! aliases-box 0 (cons (cons alias tgt) (vector-ref aliases-box 0)))))))
+                               (asm-record-equ! equ-map
+                                                (lambda (a t) (vector-set! aliases-box 0 (cons (cons a t) (vector-ref aliases-box 0))))
+                                                groups))
                              (pass1-loop (cdr lines-rest) cur-sec))
                             ((or (string=? first ".hidden")
                                  (string=? first ".protected")
@@ -2542,7 +2815,7 @@
                             ((string=? first ".byte")
                              (let ((groups (asm-split-by-comma (cdr tokens))))
                                (for-each (lambda (g)
-                                           (let* ((expr (asm-parse-data-expr (asm-tokens->string g)))
+                                           (let* ((expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map))
                                                   (val (if (eq? (car expr) 'num) (cdr expr) 0))
                                                   (b (modulo (if (< val 0) (+ val 256) val) 256)))
                                              (add-sec-op! cur-sec (list b) 1)))
@@ -2553,7 +2826,7 @@
                             ((or (string=? first ".short") (string=? first ".2byte"))
                              (let ((groups (asm-split-by-comma (cdr tokens))))
                                (for-each (lambda (g)
-                                           (let* ((expr (asm-parse-data-expr (asm-tokens->string g)))
+                                           (let* ((expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map))
                                                   (val (if (eq? (car expr) 'num) (cdr expr) 0)))
                                              (add-sec-op! cur-sec (split-u16-le val) 2)))
                                          groups))
@@ -2563,7 +2836,7 @@
                             ((or (string=? first ".long") (string=? first ".4byte"))
                              (let ((groups (asm-split-by-comma (cdr tokens))))
                                (for-each (lambda (g)
-                                           (let* ((expr (asm-parse-data-expr (asm-tokens->string g))))
+                                           (let* ((expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map)))
                                              (cond
                                                ((eq? (car expr) 'num)
                                                 (add-sec-op! cur-sec (split-u32-le (cdr expr)) 4))
@@ -2590,7 +2863,7 @@
                             ((or (string=? first ".quad") (string=? first ".8byte"))
                              (let ((groups (asm-split-by-comma (cdr tokens))))
                                (for-each (lambda (g)
-                                           (let* ((expr (asm-parse-data-expr (asm-tokens->string g))))
+                                           (let* ((expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map)))
                                              (if (eq? (car expr) 'num)
                                                  (add-sec-op! cur-sec (split-u64-le (cdr expr)) 8)
                                                  (let* ((sym-info (cdr expr))
@@ -2622,9 +2895,9 @@
                             ;; Data directives: .space / .zero
                             ((or (string=? first ".space") (string=? first ".zero"))
                              (let* ((groups (asm-split-by-comma (cdr tokens)))
-                                    (cnt-expr (if (pair? groups) (asm-parse-data-expr (asm-tokens->string (car groups))) '(num . 0)))
+                                    (cnt-expr (if (pair? groups) (asm-parse-data-expr-equ (asm-tokens->string (car groups)) equ-map) '(num . 0)))
                                     (cnt (if (eq? (car cnt-expr) 'num) (cdr cnt-expr) 0))
-                                    (val-expr (if (and (pair? groups) (pair? (cdr groups))) (asm-parse-data-expr (asm-tokens->string (cadr groups))) '(num . 0)))
+                                    (val-expr (if (and (pair? groups) (pair? (cdr groups))) (asm-parse-data-expr-equ (asm-tokens->string (cadr groups)) equ-map) '(num . 0)))
                                     (val (if (eq? (car val-expr) 'num) (cdr val-expr) 0)))
                                (if (> cnt 0)
                                    (if (= val 0)
@@ -2674,7 +2947,7 @@
                                                                 acc)))
                                                    (else
                                                     (loop (cdr ts) (cons (car ts) cur) acc)))))
-                                    (opnds (map parse-operand-str opnd-strs))
+                                    (opnds (asm-resolve-equ-opnds (map parse-operand-str opnd-strs) equ-map))
                                     (cm (canonical-mnem mnem))
                                     (cc-code (asm-jcc-cc-code cm)))
                                (if (and (not has-lock?)
@@ -2691,10 +2964,28 @@
                                                 (blen (length bytes)))
                                            (add-text-item! (vector 'inst blen bytes reloc))))))
                                (pass1-loop (cdr lines-rest) cur-sec)))))))))
-            (let ((t1 (if profile? (current-time-monotonic-us) 0))
+            (let ((_clr (set-car! *asm-active-equ-map* #f))
+                  (t1 (if profile? (current-time-monotonic-us) 0))
                   (text-items-vec (list->vector (reverse (vector-ref text-items-box 0)))))
               ;; Pass 1b: Iterative Forward/Backward Short-Branch Relaxation (.text)
               (let* ((ti-len (vector-length text-items-vec))
+                     (item-slice-vec (make-vector ti-len 0))
+                     (sym-slice-map (make-symbol-map 8192))
+                     (_slice-init
+                      (let slice-scan ((k 0) (cur-slice 0))
+                        (if (< k ti-len)
+                            (let* ((it (vector-ref text-items-vec k))
+                                   (kind (vector-ref it 0)))
+                              (if (eq? kind 'lbl)
+                                  (let* ((lname (vector-ref it 1))
+                                         (thit (symbol-map-get sym-types-map lname))
+                                         (next-slice (if (and thit (= (cdr thit) 2)) (+ cur-slice 1) cur-slice)))
+                                    (vector-set! item-slice-vec k next-slice)
+                                    (symbol-map-set! sym-slice-map lname next-slice)
+                                    (slice-scan (+ k 1) next-slice))
+                                  (begin
+                                    (vector-set! item-slice-vec k cur-slice)
+                                    (slice-scan (+ k 1) cur-slice)))))))
                      (compute-offsets!
                       (lambda ()
                         (let oloop ((k 0) (off 0))
@@ -2741,7 +3032,9 @@
                                      (if (not short?)
                                          (if (and (not (symbol-map-contains? globl-map tgt))
                                                   (not (symbol-map-contains? weak-map tgt))
-                                                  (not (symbol-map-contains? sym-types-map tgt)))
+                                                  (not (symbol-map-contains? sym-types-map tgt))
+                                                  (let ((ts (symbol-map-get sym-slice-map tgt)))
+                                                    (and ts (= (cdr ts) (vector-ref item-slice-vec k)))))
                                              (let ((sp (symbol-map-get sym-map tgt)))
                                                (if (and sp (eq? (cadr sp) 'text))
                                                    (let ((d (- (caddr sp) (+ off 2))))
@@ -2810,9 +3103,14 @@
                                  (rel (vector-ref it 3)))
                              (vector-set! text-ops-box 0 (cons bytes (vector-ref text-ops-box 0)))
                              (if rel
-                                 (vector-set! relocs-box 0
-                                              (cons (cons (car rel) (cons 'text (cons (+ off (cadr rel)) (cddr rel))))
-                                                    (vector-ref relocs-box 0))))
+                                 (let ((rkind (if (and (eq? (car rel) 'rel32)
+                                                       (not (let ((ts (symbol-map-get sym-slice-map (caddr rel))))
+                                                              (and ts (= (cdr ts) (vector-ref item-slice-vec k))))))
+                                                  'rel32_xslice
+                                                  (car rel))))
+                                   (vector-set! relocs-box 0
+                                                (cons (cons rkind (cons 'text (cons (+ off (cadr rel)) (cddr rel))))
+                                                      (vector-ref relocs-box 0)))))
                              (mloop (+ k 1) (+ off blen))))
                           ((raw)
                            (let ((blen (vector-ref it 1))
@@ -2820,9 +3118,14 @@
                                  (rel (vector-ref it 3)))
                              (vector-set! text-ops-box 0 (cons op (vector-ref text-ops-box 0)))
                              (if rel
-                                 (vector-set! relocs-box 0
-                                              (cons (cons (car rel) (cons 'text (cons (+ off (cadr rel)) (cddr rel))))
-                                                    (vector-ref relocs-box 0))))
+                                 (let ((rkind (if (and (eq? (car rel) 'rel32)
+                                                       (not (let ((ts (symbol-map-get sym-slice-map (caddr rel))))
+                                                              (and ts (= (cdr ts) (vector-ref item-slice-vec k))))))
+                                                  'rel32_xslice
+                                                  (car rel))))
+                                   (vector-set! relocs-box 0
+                                                (cons (cons rkind (cons 'text (cons (+ off (cadr rel)) (cddr rel))))
+                                                      (vector-ref relocs-box 0)))))
                              (mloop (+ k 1) (+ off blen))))
                           ((branch)
                            (let* ((cm (vector-ref it 1))
@@ -2838,15 +3141,19 @@
                                         (opc (if (eq? cm 'jmp) 235 (- cc-code 16))))
                                    (vector-set! text-ops-box 0 (cons (list opc b2) (vector-ref text-ops-box 0)))
                                    (mloop (+ k 1) (+ off 2)))
-                                 (if (eq? cm 'jmp)
-                                     (begin
-                                       (vector-set! text-ops-box 0 (cons '(233 0 0 0 0) (vector-ref text-ops-box 0)))
-                                       (vector-set! relocs-box 0 (cons (list 'rel32 'text (+ off 1) tgt 0) (vector-ref relocs-box 0)))
-                                       (mloop (+ k 1) (+ off 5)))
-                                     (begin
-                                       (vector-set! text-ops-box 0 (cons (list 15 cc-code 0 0 0 0) (vector-ref text-ops-box 0)))
-                                       (vector-set! relocs-box 0 (cons (list 'rel32 'text (+ off 2) tgt 0) (vector-ref relocs-box 0)))
-                                       (mloop (+ k 1) (+ off 6)))))))))
+                                 (let ((rel-tag (let ((ts (symbol-map-get sym-slice-map tgt)))
+                                                  (if (and ts (= (cdr ts) (vector-ref item-slice-vec k)))
+                                                      'rel32
+                                                      'rel32_xslice))))
+                                   (if (eq? cm 'jmp)
+                                       (begin
+                                         (vector-set! text-ops-box 0 (cons '(233 0 0 0 0) (vector-ref text-ops-box 0)))
+                                         (vector-set! relocs-box 0 (cons (list rel-tag 'text (+ off 1) tgt 0) (vector-ref relocs-box 0)))
+                                         (mloop (+ k 1) (+ off 5)))
+                                       (begin
+                                         (vector-set! text-ops-box 0 (cons (list 15 cc-code 0 0 0 0) (vector-ref text-ops-box 0)))
+                                         (vector-set! relocs-box 0 (cons (list rel-tag 'text (+ off 2) tgt 0) (vector-ref relocs-box 0)))
+                                         (mloop (+ k 1) (+ off 6))))))))))
                       (vector-set! lens-vec 0 off)))
               ;; Resolve .set/.equiv aliases before Pass 2 materialization
               (asm-resolve-aliases! (reverse (vector-ref aliases-box 0))
@@ -2860,11 +3167,13 @@
                    (bss-len (vector-ref lens-vec 3))
                    (init-len (vector-ref lens-vec 4))
                    (globals-len (vector-ref lens-vec 5))
+                   (ulisp-symtab-len (vector-ref lens-vec 6))
                    (text-bv (make-bytevector text-len 0))
                    (rodata-bv (make-bytevector rodata-len 0))
                    (data-bv (make-bytevector data-len 0))
                    (init-bv (make-bytevector init-len 0))
                    (globals-bv (make-bytevector globals-len 0))
+                   (ulisp-symtab-bv (make-bytevector ulisp-symtab-len 0))
                    (sym-table (vector-ref sym-table-box 0))
                    (globl-syms (reverse (vector-ref globl-box 0)))
                    (weak-syms (reverse (vector-ref weak-box 0)))
@@ -2874,6 +3183,7 @@
               (asm-copy-section-ops! data-bv (vector-ref data-ops-box 0))
               (asm-copy-section-ops! init-bv (vector-ref init-ops-box 0))
               (asm-copy-section-ops! globals-bv (vector-ref globals-ops-box 0))
+              (asm-copy-section-ops! ulisp-symtab-bv (vector-ref symtab-ops-box 0))
               (let reloc-loop ((rels (reverse (vector-ref relocs-box 0))) (rela-acc '()))
                 (if (pair? rels)
                     (let* ((rel (car rels))
@@ -2892,6 +3202,7 @@
                                                     ((rodata) rodata-bv)
                                                     ((data) data-bv)
                                                     ((init_array) init-bv)
+                                                    ((ulisp_symtab_sec) ulisp-symtab-bv)
                                                     (else globals-bv))))
                                   (elf64-set-u32-le! target-bv patch-off diff)
                                   (reloc-loop (cdr rels) rela-acc))
@@ -2920,14 +3231,14 @@
                               ;; Otherwise emit an SHT_RELA relocation entry
                               (else
                                (let* ((r-type (case type
-                                                ((rel32) 4)       ;; R_X86_64_PLT32 (4)
+                                                ((rel32 rel32_xslice) 4)       ;; R_X86_64_PLT32 (4)
                                                 ((rip_disp32) 2)  ;; R_X86_64_PC32 (2)
                                                 ((abs64) 1)       ;; R_X86_64_64 (1)
                                                 ((abs32) 10)      ;; R_X86_64_32 (10)
                                                 ((abs32s) 11)     ;; R_X86_64_32S (11)
                                                 (else 2)))
                                       (base-addend (case type
-                                                     ((rel32) (- addend 4))
+                                                     ((rel32 rel32_xslice) (- addend 4))
                                                      ((rip_disp32) (- (- addend 4) adj))
                                                      ((abs64 abs32 abs32s) addend)
                                                      (else addend))))
@@ -2943,7 +3254,8 @@
                                      (reloc-loop (cdr rels)
                                                  (cons (list sec patch-off sym r-type base-addend) rela-acc)))))))))
                     (let ((assembled (list text-bv rodata-bv data-bv bss-len init-bv globals-bv
-                                           sym-table globl-syms weak-syms sym-types (reverse rela-acc))))
+                                           sym-table globl-syms weak-syms sym-types (reverse rela-acc)
+                                           ulisp-symtab-bv)))
                       (if profile?
                           (let* ((t2 (current-time-monotonic-us))
                                  (d1 (- t1 t0))
@@ -2991,6 +3303,7 @@
                              (string=? first ".rodata") (string-starts-with? clean ".section .rodata")
                              (string=? first ".bss") (string-starts-with? clean ".section .bss")
                              (string-starts-with? clean ".section ulisp_globals_sec")
+                             (string-starts-with? clean ".section ulisp_symtab_sec")
                              (string-starts-with? clean ".section .init_array")
                              (string=? first ".section") (string=? first ".pushsection")
                              (string-starts-with? clean ".section .note")
@@ -3000,7 +3313,7 @@
                              (string=? first ".internal") (string=? first ".size"))
                          (loop (cdr lines-rest) inst-cnt (+ dir-cnt 1)))
                         ((or (string=? first ".globl") (string=? first ".global") (string=? first ".weak")
-                             (string=? first ".set") (string=? first ".equiv"))
+                             (string=? first ".set") (string=? first ".equiv") (string=? first ".equ"))
                          (let ((groups (asm-split-by-comma (cdr tokens))))
                            (for-each (lambda (g) (asm-tokens->string g)) groups)
                            (loop (cdr lines-rest) inst-cnt (+ dir-cnt 1))))

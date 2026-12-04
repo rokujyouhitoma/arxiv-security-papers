@@ -35,7 +35,7 @@ ID: 996
   - [962-implement-lir-vm-shadow-memory-for-heap-oob-uaf-and-double-free.md](962-implement-lir-vm-shadow-memory-for-heap-oob-uaf-and-double-free.md)
   - [964-unify-vm-and-sanitizer-checks-via-define-mem-check.md](964-unify-vm-and-sanitizer-checks-via-define-mem-check.md)
   - [997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md](997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md)
-  - [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](../995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)
+  - [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)
 
 ---
 

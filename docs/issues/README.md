@@ -11,12 +11,12 @@
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
 | **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（ホット関数インライン化・複雑 CFG 最適化・VM ワークロード高速化） | Feature | In Progress | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
-| **995** | Self-Compile 品質ゲート：5 モジュール並列ブートストラップの完全自前ツールチェーン化（Pass 144a/144・ホスト as/ld/python 撤廃）と Stage 2 == Stage 3 ELF 完全一致検証 | Feature | In Progress | [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **995** | Self-Compile 品質ゲート：5 モジュール並列ブートストラップの完全自前ツールチェーン化（Pass 144a/144・ホスト as/ld/python 撤廃）と Stage 2 == Stage 3 ELF 完全一致検証 | Feature | 2026-12-03 | [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](closed/995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md) |
 | **994** | Lean 型契約検証ゲート：ulisp/proof 宣言的証明 DSL（define/total・define-theorem・差分論理ソルバ）の実装と証明封緘属性による BCE・Fuel 省略 | Feature | 2026-12-02 | [994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md](closed/994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) |
 | **998** | ULisp セルフホストコンパイラ (ulisp-boot / ulisp-cc) のメモリ消費量削減と GC 有効化・ゼロアロケーション走査化 | Feature | 2026-12-02 | [998-reduce-ulisp-compiler-bootstrap-memory-footprint.md](closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) |
 | **991** | Lua 5.4.7 33 TU 純粋 .text コードサイズでの GCC -O2 撃破（disp8 フレーム圧縮・命令選択小型化） | Feature | 2026-12-02 | [991-beat-gcc-pure-text-code-size-on-lua-33-tu.md](closed/991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) |

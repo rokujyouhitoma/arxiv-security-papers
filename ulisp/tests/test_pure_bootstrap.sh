@@ -14,23 +14,21 @@ COMPILER="$ULISP_DIR/bin/ulisp-boot"
 mkdir -p "$BUILD_DIR" "$STUBS_DIR"
 
 echo "========================================================================"
-echo " Starting Pure Self-Contained Bootstrap Isolation Suite (#617)"
-echo " Environment: gcc, clang, ld, python, gosh completely masked by stubs"
+echo " Starting Pure Self-Contained Bootstrap Isolation Suite (#617 / #995)"
+echo " Environment: gcc, clang, as, ld, objcopy, strip, python, python3, gosh"
+echo "              completely masked by exit-99 shadow stubs BEFORE any build"
 echo "========================================================================"
 
 if [ ! -x "$COMPILER" ]; then
-    echo "Bootstrap compiler $COMPILER not found, preparing seed..."
-    make -C "$ULISP_DIR" compiler build/ulisp_stdlib.o
+    echo "FATAL: Bootstrap seed compiler $COMPILER not found!" >&2
+    exit 1
 fi
-
-# Ensure ulisp_stdlib.o exists before masking toolchains
-make -C "$ULISP_DIR" build/ulisp_stdlib.o >/dev/null 2>&1
 
 PASS_COUNT=0
 TOTAL_COUNT=0
 
 # ------------------------------------------------------------------------------
-# 1. Setup Shadow Stubs (Exit code 99 upon invocation)
+# 1. Setup Shadow Stubs (Exit code 99 upon invocation) BEFORE any build
 # ------------------------------------------------------------------------------
 create_failing_stub() {
     local tool_name="$1"
@@ -43,7 +41,8 @@ EOF
     chmod +x "$stub_path"
 }
 
-for tool in gcc clang ld python python3 gosh; do
+MASKED_TOOLS="gcc clang as ld objcopy strip python python3 gosh"
+for tool in $MASKED_TOOLS; do
     create_failing_stub "$tool"
 done
 
@@ -54,8 +53,8 @@ export PATH="$STUBS_DIR:$PATH"
 # ------------------------------------------------------------------------------
 # 2. Verify Stub Masking
 # ------------------------------------------------------------------------------
-echo "--- Step 1: Verifying Host Toolchain Shadowing ---"
-for tool in gcc clang ld python python3 gosh; do
+echo "--- Step 1: Verifying Host Toolchain Shadowing (9 tools) ---"
+for tool in $MASKED_TOOLS; do
     TOTAL_COUNT=$((TOTAL_COUNT + 1))
     set +e
     "$tool" >/dev/null 2>&1
@@ -110,10 +109,12 @@ PASS_COUNT=$((PASS_COUNT + 1))
 printf "  \033[32m[PASS]\033[0m Built-in object compiler & static linker produced working executable (output: %s)\n" "$OUT2"
 
 # ------------------------------------------------------------------------------
-# 5. Split-Link Standard Library Integration via Built-in Linker (--ld)
+# 5. Pure Build of ulisp_stdlib.o & Split-Link Integration Under Isolation
 # ------------------------------------------------------------------------------
-echo "--- Step 4: Split-Link Runtime Integration with Built-in Linker (--ld) ---"
+echo "--- Step 4: Pure Build of build/ulisp_stdlib.o & Split-Link Runtime Integration ---"
 TOTAL_COUNT=$((TOTAL_COUNT + 1))
+rm -f "$ULISP_DIR/build/ulisp_stdlib.s" "$ULISP_DIR/build/ulisp_stdlib.o"
+BOOTSTRAP_PURE=1 USE_BUILTIN_TOOLS=1 make -C "$ULISP_DIR" build/ulisp_stdlib.o
 TEST3_SCM="$BUILD_DIR/test_pure_split.scm"
 TEST3_OBJ="$BUILD_DIR/test_pure_split.o"
 TEST3_BIN="$BUILD_DIR/test_pure_split_bin"
@@ -131,27 +132,54 @@ if [ "$OUT3" != "PureBootstrap:42" ]; then
     exit 1
 fi
 PASS_COUNT=$((PASS_COUNT + 1))
-printf "  \033[32m[PASS]\033[0m Split-link executable linked with builtin --ld (output: %s)\n" "$OUT3"
+printf "  \033[32m[PASS]\033[0m Pure ulisp_stdlib.o + split-link executable passed (output: %s)\n" "$OUT3"
 
 # ------------------------------------------------------------------------------
-# 6. Full 3-Stage Bootstrap Chain Verification Under Toolchain Isolation
+# 6. Runtime Assembly Self-Assemble Verification (--as on context.s, thread.s, futex.s)
 # ------------------------------------------------------------------------------
-echo "--- Step 5: Full 3-Stage Bootstrap Chain Verification (./bootstrap.sh --pure) ---"
+echo "--- Step 5: Runtime Assembly (--as) Under 9-Tool Isolation ---"
+for rt_asm in context thread futex; do
+    TOTAL_COUNT=$((TOTAL_COUNT + 1))
+    RT_SRC="$ULISP_DIR/runtime/concurrency/${rt_asm}.s"
+    RT_OBJ="$BUILD_DIR/${rt_asm}_pure.o"
+    rm -f "$RT_OBJ"
+    "$COMPILER" --as --64 "$RT_SRC" -o "$RT_OBJ"
+    if [ ! -s "$RT_OBJ" ]; then
+        echo "  [FAIL] Pass 144a produced empty object for ${rt_asm}.s"
+        exit 1
+    fi
+    PASS_COUNT=$((PASS_COUNT + 1))
+    printf "  \033[32m[PASS]\033[0m Assembled runtime/concurrency/%s.s cleanly via Pass 144a (%s bytes)\n" \
+        "$rt_asm" "$(wc -c < "$RT_OBJ")"
+done
+
+# ------------------------------------------------------------------------------
+# 7. Full 5-Module Parallel 3-Stage Pure Bootstrap Under Toolchain Isolation
+# ------------------------------------------------------------------------------
+echo "--- Step 6: Full 5-Module Parallel Pure 3-Stage Bootstrap (./bootstrap.sh --pure) ---"
 TOTAL_COUNT=$((TOTAL_COUNT + 1))
+rm -f "$ULISP_DIR/build"/stage{1,2,3}_* "$ULISP_DIR/build"/stage{1,2,3}-modular "$ULISP_DIR/build/ulisp_stdlib.s" "$ULISP_DIR/build/ulisp_stdlib.o"
 cd "$ULISP_DIR"
 ./bootstrap.sh --pure
 
-# Verify bit-for-bit identical fixed point
-if ! cmp -s "$ULISP_DIR/build/stage2_compiler.s" "$ULISP_DIR/build/stage3_compiler.s"; then
-    echo "  [FAIL] Stage 2 and Stage 3 assembly outputs are not bit-for-bit identical!"
-    exit 1
-fi
-if ! cmp -s "$ULISP_DIR/build/scheme-stage2" "$ULISP_DIR/build/scheme-stage3"; then
-    echo "  [FAIL] Stage 2 and Stage 3 binaries are not bit-for-bit identical!"
+# Verify bit-for-bit identical fixed point across ALL 13 outputs (.s, .o, ulisp_stdlib, ELF)
+for art in ulisp_stdlib.s ulisp_stdlib.o \
+           compiler_base.s compiler_base.o \
+           frontend_passes.s frontend_passes.o \
+           lir_passes.s lir_passes.o \
+           backend_passes.s backend_passes.o \
+           compiler_driver.s compiler_driver.o; do
+    if ! cmp -s "$ULISP_DIR/build/stage2_${art}" "$ULISP_DIR/build/stage3_${art}"; then
+        echo "  [FAIL] Stage 2 and Stage 3 ${art} are not bit-for-bit identical!"
+        exit 1
+    fi
+done
+if ! cmp -s "$ULISP_DIR/build/stage2-modular" "$ULISP_DIR/build/stage3-modular"; then
+    echo "  [FAIL] Stage 2 and Stage 3 modular ELF binaries are not bit-for-bit identical!"
     exit 1
 fi
 PASS_COUNT=$((PASS_COUNT + 1))
-printf "  \033[32m[PASS]\033[0m Full 3-Stage bootstrap reached bit-for-bit fixed point under tool isolation\n"
+printf "  \033[32m[PASS]\033[0m Full 5-module parallel pure 3-stage bootstrap reached ELF bit-for-bit fixed point\n"
 
 # Restore original PATH
 export PATH="$ORIGINAL_PATH"

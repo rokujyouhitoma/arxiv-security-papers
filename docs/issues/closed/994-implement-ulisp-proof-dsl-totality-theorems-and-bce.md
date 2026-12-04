@@ -39,7 +39,7 @@ ID: 994
   - [993-implement-self-sast-fused-attopass-and-sarif-gate.md](993-implement-self-sast-fused-attopass-and-sarif-gate.md)（Closed / 前段品質ゲート）
   - [997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md](997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md)（Closed / LIR 意味論基盤）
   - [998-reduce-ulisp-compiler-bootstrap-memory-footprint.md](998-reduce-ulisp-compiler-bootstrap-memory-footprint.md)（Closed / 省メモリ並列ブートストラップ基盤）
-  - [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](../995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)（後段 Pure Bootstrap Stage 0 接続先）
+  - [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)（Closed / 後段 Pure Bootstrap Stage 0 接続先）
 
 ---
 

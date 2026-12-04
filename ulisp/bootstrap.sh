@@ -19,7 +19,13 @@ BOOTSTRAP_MODULAR="${BOOTSTRAP_MODULAR:-auto}"
 BOOTSTRAP_EMIT_ELF="${BOOTSTRAP_EMIT_ELF:-0}"
 BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}"
 BOOTSTRAP_PURE_ELF="${BOOTSTRAP_PURE_ELF:-0}"
-USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}"
+BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}"
+BOOTSTRAP_SKIP_STAGE0="${BOOTSTRAP_SKIP_STAGE0:-0}"
+if [ "${BOOTSTRAP_HOST_TOOLS}" = "1" ]; then
+    USE_BUILTIN_TOOLS=0
+else
+    USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-1}"
+fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -73,18 +79,30 @@ while [ $# -gt 0 ]; do
             ;;
         --pure|--pure-self-host)
             BOOTSTRAP_PURE=1
+            BOOTSTRAP_HOST_TOOLS=0
             USE_BUILTIN_TOOLS=1
             shift
             ;;
         --pure-elf)
             BOOTSTRAP_PURE=1
+            BOOTSTRAP_HOST_TOOLS=0
             BOOTSTRAP_PURE_ELF=1
             BOOTSTRAP_EMIT_ELF=1
             shift
             ;;
         --pure-tools)
             BOOTSTRAP_PURE=1
+            BOOTSTRAP_HOST_TOOLS=0
             USE_BUILTIN_TOOLS=1
+            shift
+            ;;
+        --host-tools)
+            BOOTSTRAP_HOST_TOOLS=1
+            USE_BUILTIN_TOOLS=0
+            shift
+            ;;
+        --skip-stage0)
+            BOOTSTRAP_SKIP_STAGE0=1
             shift
             ;;
         --help|-h)
@@ -92,9 +110,11 @@ while [ $# -gt 0 ]; do
             echo "Options:"
             echo "  --quick, -q, --stage1-only  Stop after Stage 1 smoke test (fast dev cycle)"
             echo "  --full                      Run full 3-stage bootstrap fixed-point verification"
-            echo "  --pure, --pure-self-host    Run self-contained bootstrap using ULisp builtin tools (no host ld/python)"
+            echo "  --pure, --pure-self-host    Run self-contained 5-module parallel bootstrap (no host tools)"
             echo "  --pure-elf                  Run Direct-to-ELF bootstrap mode (--target-elf) without intermediate .s files"
             echo "  --pure-tools                Run builtin toolchain bootstrap using ULisp --as and --ld"
+            echo "  --host-tools                Use host GNU as/ld/objcopy/strip instead of ULisp Pass 144a/144"
+            echo "  --skip-stage0               Skip Stage 0 Self-SAST & Proof contract gate"
             echo "  --modular                   Run 5-module parallel incremental bootstrap (make -j) (default)"
             echo "  --split-link                Bootstrap compiler_entry.scm linked with ulisp_stdlib.o (serial fallback)"
             echo "  --monolithic                Bootstrap monolithic ulisp_core.scm (stdlib + runtime + compiler)"
@@ -115,18 +135,16 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Auto-resolve bootstrap mode (Issue #869)
+# Auto-resolve bootstrap mode (Issue #869 & Issue #995 unified pure parallel)
 if [ "$BOOTSTRAP_MODULAR" = "auto" ]; then
-    if [ "${BOOTSTRAP_PURE:-0}" = "1" ] || \
-       [ "${BOOTSTRAP_PURE_ELF:-0}" = "1" ] || \
-       [ "${USE_BUILTIN_TOOLS:-0}" = "1" ] || \
+    if [ "${BOOTSTRAP_PURE_ELF:-0}" = "1" ] || \
        [ "${BOOTSTRAP_SPLIT_LINK:-1}" = "0" ] || \
        [ "${BOOTSTRAP_FROM_ILISP:-0}" = "1" ] || \
        [ "${BOOTSTRAP_WITH_GOSH:-0}" = "1" ]; then
-        # Pure isolated mode or monolithic mode requires serial compilation
+        # Direct-to-ELF or monolithic or external-interpreter mode requires serial compilation
         BOOTSTRAP_MODULAR=0
     else
-        # Standard native environment: activate high-speed parallel modular bootstrap
+        # Unified parallel modular bootstrap (used for both standard and --pure modes)
         BOOTSTRAP_MODULAR=1
     fi
 fi
@@ -351,8 +369,10 @@ compile_asm() {
     local rc=0
 
     # 1. Assembler step
-    if [ "${USE_BUILTIN_TOOLS:-0}" = "1" ] && [ -n "$compiler_bin" ] && [ -x "$compiler_bin" ] && ! command -v as >/dev/null 2>&1; then
+    if [ "${BOOTSTRAP_HOST_TOOLS:-0}" != "1" ] && { [ "${USE_BUILTIN_TOOLS:-0}" = "1" ] || [ "${BOOTSTRAP_PURE:-0}" = "1" ]; } && [ -n "$compiler_bin" ] && [ -x "$compiler_bin" ]; then
         "$compiler_bin" --as --64 "$asm_file" -o "$obj_file" > "$tool_err" 2>&1 || rc=$?
+    elif [ "${BOOTSTRAP_HOST_TOOLS:-0}" != "1" ] && { [ "${USE_BUILTIN_TOOLS:-0}" = "1" ] || [ "${BOOTSTRAP_PURE:-0}" = "1" ]; } && [ -x "$BOOT_BIN" ]; then
+        "$BOOT_BIN" --as --64 "$asm_file" -o "$obj_file" > "$tool_err" 2>&1 || rc=$?
     elif command -v as >/dev/null 2>&1; then
         as --64 "$asm_file" -o "$obj_file" > "$tool_err" 2>&1 || rc=$?
     elif [ -n "$compiler_bin" ] && [ -x "$compiler_bin" ]; then
@@ -447,7 +467,7 @@ with open(sys.argv[1]) as f1, open(sys.argv[2]) as f2:
 
 strip_with_debug() {
     local target_bin="$1"
-    if [ "${BOOTSTRAP_PURE:-0}" != "1" ] && command -v objcopy >/dev/null 2>&1 && command -v strip >/dev/null 2>&1; then
+    if [ "${BOOTSTRAP_PURE:-0}" != "1" ] && [ "${USE_BUILTIN_TOOLS:-0}" != "1" ] && command -v objcopy >/dev/null 2>&1 && command -v strip >/dev/null 2>&1; then
         rm -f "${target_bin}.debug"
         if objcopy --only-keep-debug "$target_bin" "${target_bin}.debug" 2>/dev/null; then
             strip --strip-all "$target_bin" 2>/dev/null || true
@@ -463,7 +483,7 @@ verify_and_promote() {
 
     echo "=== Running Smoke Test on $final_stage_name Binary ==="
     rm -f "$BUILD_DIR/smoke_test.s" "$BUILD_DIR/smoke_test"
-    if [ "${BOOTSTRAP_EMIT_ELF:-0}" = "1" ] || [ "${BOOTSTRAP_PURE:-0}" = "1" ] || ! command -v as >/dev/null 2>&1; then
+    if [ "${BOOTSTRAP_EMIT_ELF:-0}" = "1" ] || [ "${BOOTSTRAP_PURE:-0}" = "1" ] || [ "${USE_BUILTIN_TOOLS:-0}" = "1" ] || ! command -v as >/dev/null 2>&1; then
         echo "42" > "$BUILD_DIR/smoke_in.scm"
         "$final_compiler" --target-elf -o "$BUILD_DIR/smoke_test" "$BUILD_DIR/smoke_in.scm" 2>/dev/null || true
         if [ ! -s "$BUILD_DIR/smoke_test" ]; then
@@ -544,36 +564,68 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     else
         JOBS="$CPU_JOBS"
     fi
-    echo "=== [MODULAR PARALLEL BOOTSTRAP] Running 5-Module Parallel Compilation (make -j$JOBS; CPU=$CPU_JOBS) ==="
-    make -C "$ULISP_DIR" -j"$JOBS" build/meta/compiler_env.sbi build/ulisp_stdlib.o
+    echo "=== [MODULAR PARALLEL BOOTSTRAP] Running 5-Module Parallel Compilation (make -j$JOBS; CPU=$CPU_JOBS; pure=${BOOTSTRAP_PURE:-0}; builtin_tools=${USE_BUILTIN_TOOLS:-0}) ==="
+    if [ "${BOOTSTRAP_SKIP_STAGE0:-0}" != "1" ]; then
+        make -C "$ULISP_DIR" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" stage0_gate
+    fi
+    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/meta/compiler_env.sbi build/stdlib_input.scm
 
-    echo "[1/3] Stage 1 (Modular): Parallel compiling 5 compiler modules using native seed..."
-    make -C "$ULISP_DIR" -j"$JOBS" build/stage1-modular
+    echo "[1/3] Stage 1 (Modular): Parallel compiling stdlib + 5 compiler modules using native seed..."
+    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/stage1-modular
 
     if [ "${BOOTSTRAP_QUICK:-0}" = "1" ]; then
         echo -e "\033[1;36m=== [QUICK MODULAR BOOTSTRAP] Stage 1 built successfully. Skipping Stage 2 & 3 ===\033[0m"
+        cp -f "$BUILD_DIR/stage1_ulisp_stdlib.o" "$BUILD_DIR/ulisp_stdlib.o"
         verify_and_promote "$BUILD_DIR/stage1-modular" "Stage 1 (Modular)" 0
         exit 0
     fi
 
-    echo "[2/3] Stage 2 (Modular): Parallel compiling 5 compiler modules with Stage 1 modular compiler..."
-    make -C "$ULISP_DIR" -j"$JOBS" build/stage2-modular
+    echo "[2/3] Stage 2 (Modular): Parallel compiling stdlib + 5 compiler modules with Stage 1 modular compiler..."
+    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/stage2-modular
 
-    echo "[3/3] Stage 3 (Modular): Parallel compiling 5 compiler modules with Stage 2 modular compiler..."
-    make -C "$ULISP_DIR" -j"$JOBS" build/stage3-modular
+    echo "[3/3] Stage 3 (Modular): Parallel compiling stdlib + 5 compiler modules with Stage 2 modular compiler..."
+    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/stage3-modular
 
-    echo "=== Verifying Modular Fixed Point (stage2_*.s vs stage3_*.s across 5 modules) ==="
+    echo "=== Verifying Modular Fixed Point (stage2 == stage3 across .s, .o, ulisp_stdlib.o, ELF) ==="
+    for f in ulisp_stdlib.s ulisp_stdlib.o; do
+        if [ "$f" = "ulisp_stdlib.o" ] && [ "${BOOTSTRAP_HOST_TOOLS:-0}" = "1" ]; then
+            continue
+        fi
+        if ! cmp -s "$BUILD_DIR/stage2_${f}" "$BUILD_DIR/stage3_${f}"; then
+            echo -e "\033[1;31mFAILURE: Discrepancy in $f\033[0m" >&2
+            exit 1
+        fi
+        f_sha="$(sha256sum "$BUILD_DIR/stage3_${f}" | cut -d' ' -f1)"
+        echo -e "  \033[1;32m[PASS]\033[0m Fixed-point verified: ${f} (SHA-256: ${f_sha})"
+    done
+    cp -f "$BUILD_DIR/stage3_ulisp_stdlib.s" "$BUILD_DIR/ulisp_stdlib.s"
+    cp -f "$BUILD_DIR/stage3_ulisp_stdlib.o" "$BUILD_DIR/ulisp_stdlib.o"
     for mod in compiler_base frontend_passes lir_passes backend_passes compiler_driver; do
         if ! cmp -s "$BUILD_DIR/stage2_${mod}.s" "$BUILD_DIR/stage3_${mod}.s"; then
-            echo -e "\033[1;31mFAILURE: Discrepancy in module: $mod\033[0m" >&2
+            echo -e "\033[1;31mFAILURE: Discrepancy in module .s: $mod\033[0m" >&2
             diff -u "$BUILD_DIR/stage2_${mod}.s" "$BUILD_DIR/stage3_${mod}.s" | head -n 50
             exit 1
         fi
-        echo -e "  \033[1;32m[PASS]\033[0m Module fixed-point verified: ${mod} (stage2_${mod}.s == stage3_${mod}.s)"
+        if [ "${BOOTSTRAP_HOST_TOOLS:-0}" != "1" ]; then
+            if ! cmp -s "$BUILD_DIR/stage2_${mod}.o" "$BUILD_DIR/stage3_${mod}.o"; then
+                echo -e "\033[1;31mFAILURE: Discrepancy in module .o: $mod\033[0m" >&2
+                exit 1
+            fi
+        fi
+        mod_sha="$(sha256sum "$BUILD_DIR/stage3_${mod}.o" | cut -d' ' -f1)"
+        echo -e "  \033[1;32m[PASS]\033[0m Module fixed-point verified: ${mod} (.s/.o SHA-256: ${mod_sha})"
         cp -f "$BUILD_DIR/stage3_${mod}.s" "$BUILD_DIR/${mod}.s"
         cp -f "$BUILD_DIR/stage3_${mod}.o" "$BUILD_DIR/${mod}.o"
     done
-    echo -e "\033[1;32mSUCCESS: All 5 modular Stage 2 and Stage 3 outputs are bit-for-bit IDENTICAL!\033[0m"
+    if [ "${BOOTSTRAP_HOST_TOOLS:-0}" != "1" ]; then
+        if ! cmp -s "$BUILD_DIR/stage2-modular" "$BUILD_DIR/stage3-modular"; then
+            echo -e "\033[1;31mFAILURE: Discrepancy between stage2-modular and stage3-modular ELF binaries!\033[0m" >&2
+            exit 1
+        fi
+        elf_sha="$(sha256sum "$BUILD_DIR/stage3-modular" | cut -d' ' -f1)"
+        echo -e "  \033[1;32m[PASS]\033[0m Final ELF fixed-point verified: stage2-modular == stage3-modular (SHA-256: ${elf_sha})"
+    fi
+    echo -e "\033[1;32mSUCCESS: All 5 modules, ulisp_stdlib (.s/.o), and final ELF binaries are bit-for-bit IDENTICAL!\033[0m"
     verify_and_promote "$BUILD_DIR/stage3-modular" "Stage 3 (Modular)" 1
 fi
 

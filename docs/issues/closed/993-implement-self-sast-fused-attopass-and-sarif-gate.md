@@ -36,7 +36,7 @@ ID: 993
   - [988-harden-c99-call-arg-register-liveness-with-explicit-abi-masks.md](988-harden-c99-call-arg-register-liveness-with-explicit-abi-masks.md)
   - [989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md](989-fix-scheme-lir-store-wb-clobber-metadata-and-c99-opt-gating.md)
   - [997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md](997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md)
-  - [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](../995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)
+  - [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)
 
 ---
 

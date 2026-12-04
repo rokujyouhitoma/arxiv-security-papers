@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check test_self_dast_smoke fuzz_self_dast_deep
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep
 
 .DELETE_ON_ERROR:
 
@@ -19,7 +19,7 @@ CC ?= gcc
 # Issue #952: Split debug symbols (.symtab / .strtab) into <bin>.debug and strip release binary.
 # Preserves allocatable runtime sections (ulisp_symtab_sec, ulisp_globals_sec) and attaches .gnu_debuglink.
 define STRIP_WITH_DEBUG
-	@if command -v $(OBJCOPY) >/dev/null 2>&1 && command -v $(STRIP) >/dev/null 2>&1; then \
+	@if [ "$(BOOTSTRAP_PURE)" != "1" ] && command -v $(OBJCOPY) >/dev/null 2>&1 && command -v $(STRIP) >/dev/null 2>&1; then \
 		rm -f $(1).debug && \
 		$(OBJCOPY) --only-keep-debug $(1) $(1).debug && \
 		$(STRIP) --strip-all $(1) && \
@@ -28,6 +28,11 @@ define STRIP_WITH_DEBUG
 endef
 CFLAGS = -Wall -Wextra -O0 -g
 CFLAGS_JIT = -no-pie -Wall -O2
+
+# Pure self-hosting toolchain toggle (Issue #995)
+BOOTSTRAP_PURE ?= 0
+BOOTSTRAP_HOST_TOOLS ?= 0
+USE_BUILTIN_TOOLS ?= $(if $(filter 1,$(BOOTSTRAP_HOST_TOOLS)),0,1)
 
 # AArch64 Cross-Toolchain & QEMU Emulation
 CROSS_AS_AARCH64 ?= aarch64-linux-gnu-as
@@ -168,7 +173,7 @@ all: test
 compiler: compiler.scm
 
 compiler.scm: $(PASSES)
-	@$(PYTHON) scripts/lint_sexpr.py $(PASSES)
+	@if [ "$(BOOTSTRAP_PURE)" != "1" ]; then $(PYTHON) scripts/lint_sexpr.py $(PASSES); fi
 	cat $(PASSES) > $@
 
 build/compiler_passes.scm: $(PASSES_LIB)
@@ -371,9 +376,17 @@ test_epoch: $(COMPILER_DEP) build/ulisp_stdlib.o
 	$(LD) $(LDFLAGS) build/test_epoch.o build/ulisp_stdlib.o -o build/test_epoch
 	./build/test_epoch < /dev/null
 
+define ASSEMBLE_S_TO_O
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; } && [ -x "$(ULISP_BOOT)" ]; then \
+		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) --as --64 $(1) -o $(2); \
+	else \
+		$(AS) $(ASFLAGS) $(1) -o $(2); \
+	fi
+endef
+
 build/context.o: runtime/concurrency/context.s
 	@mkdir -p build
-	$(AS) $(ASFLAGS) runtime/concurrency/context.s -o build/context.o
+	$(call ASSEMBLE_S_TO_O,runtime/concurrency/context.s,build/context.o)
 
 build/context_aarch64.o: runtime/concurrency/context_aarch64.s
 	@mkdir -p build
@@ -381,15 +394,15 @@ build/context_aarch64.o: runtime/concurrency/context_aarch64.s
 
 build/thread.o: runtime/concurrency/thread.s
 	@mkdir -p build
-	$(AS) $(ASFLAGS) runtime/concurrency/thread.s -o build/thread.o
+	$(call ASSEMBLE_S_TO_O,runtime/concurrency/thread.s,build/thread.o)
 
 build/futex.o: runtime/concurrency/futex.s
 	@mkdir -p build
-	$(AS) $(ASFLAGS) runtime/concurrency/futex.s -o build/futex.o
+	$(call ASSEMBLE_S_TO_O,runtime/concurrency/futex.s,build/futex.o)
 
 build/io_uring.o: runtime/concurrency/io_uring.s
 	@mkdir -p build
-	$(AS) $(ASFLAGS) runtime/concurrency/io_uring.s -o build/io_uring.o
+	$(call ASSEMBLE_S_TO_O,runtime/concurrency/io_uring.s,build/io_uring.o)
 
 test_context_switch: $(COMPILER_DEP) build/ulisp_stdlib.o build/context.o
 	@mkdir -p build
@@ -1264,6 +1277,27 @@ proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_cont
 	@res=$$(./build/proof_contracts); echo "Output: $$res"; test "$$res" = "PROOF_CONTRACTS_OK"
 	@echo "[PASS] Native proof contracts & BCE executable passed!"
 
+# Stage 0 Native Pure Self-SAST & Proof Gate (Issues #993, #994, #995 — zero Python/Gauche)
+stage0_gate:
+	@if [ -x "$(ULISP_BOOT)" ]; then \
+		echo "=== [0/3] Stage 0a: Native Self-SAST Audit Gate ($(ULISP_BOOT) --self-sast --audit-only) ==="; \
+		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) --self-sast --audit-only $(PASSES); \
+		if [ -f tests/test_proof_compiler_contracts.scm ]; then \
+			echo "=== [0/3] Stage 0b: Native Proof Contracts & 0-Byte Erasure Gate (Issue #994) ==="; \
+			mkdir -p build; \
+			echo "(!gc none) (!allow-extern #t) (!verify-proofs) (!proof-stats)" > build/stage0_proof_in.scm; \
+			cat lib/stdlib_macros.scm tests/test_proof_compiler_contracts.scm >> build/stage0_proof_in.scm; \
+			env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) < build/stage0_proof_in.scm > build/stage0_proof.s; \
+			if grep -qE "thm_sum_add_zero|thm_abs_nonneg|thm_list_append_len|thm_arith_id" build/stage0_proof.s; then \
+				echo "ERROR: Erased define-theorem symbols leaked into Stage 0 proof output!" >&2; \
+				exit 1; \
+			fi; \
+			echo "  [PASS] Stage 0b Proof Contracts & 0-Byte Theorem Erasure verified natively."; \
+		fi; \
+	else \
+		echo "Stage 0 skipped (no native $(ULISP_BOOT) seed yet)."; \
+	fi
+
 test_lir_dialect_separation: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON)
 	@mkdir -p build
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_lir_dialect_separation.scm > build/test_lir_dialect_separation_runner.scm
@@ -1988,16 +2022,19 @@ define COMPILE_SCM_TO_S
 	fi
 endef
 
+build/stdlib_input.scm: stdlib_entry.scm $(ULISP_STD_LIBS)
+	@mkdir -p build
+	@echo "(!gc none) (!module #t) (!disable-pass pass-synapse-inject-safepoints)" > $@
+	@cat stdlib_entry.scm >> $@
+
 # --- Modular 2-Split Static Linking Targets (Issue #607) ---
-build/ulisp_stdlib.s: stdlib_entry.scm $(ULISP_STD_LIBS) | compiler.scm
+build/ulisp_stdlib.s: build/stdlib_input.scm
 	@mkdir -p build
 	@echo "=== Compiling Standard Library Module (stdlib_entry.scm) ==="
-	@echo "(!gc none) (!module #t) (!disable-pass pass-synapse-inject-safepoints)" > build/stdlib_input.scm
-	@cat stdlib_entry.scm >> build/stdlib_input.scm
 	$(call COMPILE_SCM_TO_S,build/stdlib_input.scm,$@)
 
 build/ulisp_stdlib.o: build/ulisp_stdlib.s
-	$(AS) $(ASFLAGS) $< -o $@
+	$(call ASSEMBLE_S_TO_O,$<,$@)
 
 build/ulisp_stdlib_aarch64.s: stdlib_entry.scm $(ULISP_STD_LIBS) | compiler.scm
 	@mkdir -p build
@@ -2227,7 +2264,18 @@ STAGE2_MOD_OBJS = $(patsubst %,build/stage2_%.o,$(MODULAR_MODULES))
 STAGE3_MOD_ASM  = $(patsubst %,build/stage3_%.s,$(MODULAR_MODULES))
 STAGE3_MOD_OBJS = $(patsubst %,build/stage3_%.o,$(MODULAR_MODULES))
 
-.SECONDARY: $(STAGE1_MOD_ASM) $(STAGE1_MOD_OBJS) $(STAGE2_MOD_ASM) $(STAGE2_MOD_OBJS) $(STAGE3_MOD_ASM) $(STAGE3_MOD_OBJS)
+.SECONDARY: build/stage1_ulisp_stdlib.s build/stage1_ulisp_stdlib.o \
+            build/stage2_ulisp_stdlib.s build/stage2_ulisp_stdlib.o \
+            build/stage3_ulisp_stdlib.s build/stage3_ulisp_stdlib.o \
+            $(STAGE1_MOD_ASM) $(STAGE1_MOD_OBJS) $(STAGE2_MOD_ASM) $(STAGE2_MOD_OBJS) $(STAGE3_MOD_ASM) $(STAGE3_MOD_OBJS)
+
+build/stage1_ulisp_stdlib.s: build/stdlib_input.scm
+	@mkdir -p build
+	@echo "=== [Stage 1 Modular] Compiling ulisp_stdlib ==="
+	$(call COMPILE_SCM_TO_S,$<,$@)
+
+build/stage1_ulisp_stdlib.o: build/stage1_ulisp_stdlib.s
+	$(call ASSEMBLE_S_TO_O,$<,$@)
 
 build/stage1_%.s: build/%_in.scm build/meta/compiler_env.sbi
 	@mkdir -p build
@@ -2235,53 +2283,120 @@ build/stage1_%.s: build/%_in.scm build/meta/compiler_env.sbi
 	$(call COMPILE_SCM_TO_S,$<,$@)
 
 build/stage1_%.o: build/stage1_%.s
-	$(AS) $(ASFLAGS) $< -o $@
+	$(call ASSEMBLE_S_TO_O,$<,$@)
 
-build/stage1-modular: build/ulisp_stdlib.o $(STAGE1_MOD_OBJS)
+build/stage1-modular: build/stage1_ulisp_stdlib.o $(STAGE1_MOD_OBJS)
 	@mkdir -p build
 	@echo "=== [Stage 1 Modular] Linking $@ ==="
-	$(LD) $(LDFLAGS) $^ -o $@
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; } && [ -x "$(ULISP_BOOT)" ]; then \
+		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) --ld $^ -o $@; \
+	else \
+		$(LD) $(LDFLAGS) $^ -o $@; \
+	fi
+
+build/stage2_ulisp_stdlib.s: build/stdlib_input.scm build/stage1-modular
+	@mkdir -p build
+	@echo "=== [Stage 2 Modular] Compiling ulisp_stdlib ==="
+	env ULISP_GC_PROFILE=compiler ./build/stage1-modular < $< > $@
+
+build/stage2_ulisp_stdlib.o: build/stage2_ulisp_stdlib.s build/stage1-modular
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
+		env ULISP_GC_PROFILE=compiler ./build/stage1-modular --as --64 $< -o $@; \
+	else \
+		$(AS) $(ASFLAGS) $< -o $@; \
+	fi
 
 build/stage2_%.s: build/%_in.scm build/stage1-modular build/meta/compiler_env.sbi
 	@mkdir -p build
 	@echo "=== [Stage 2 Modular] Compiling $* ==="
 	env ULISP_GC_PROFILE=compiler ./build/stage1-modular < $< > $@
 
-build/stage2_%.o: build/stage2_%.s
-	$(AS) $(ASFLAGS) $< -o $@
+build/stage2_%.o: build/stage2_%.s build/stage1-modular
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
+		env ULISP_GC_PROFILE=compiler ./build/stage1-modular --as --64 $< -o $@; \
+	else \
+		$(AS) $(ASFLAGS) $< -o $@; \
+	fi
 
-build/stage2-modular: build/ulisp_stdlib.o $(STAGE2_MOD_OBJS)
+build/stage2-modular: build/stage2_ulisp_stdlib.o $(STAGE2_MOD_OBJS)
 	@mkdir -p build
 	@echo "=== [Stage 2 Modular] Linking $@ ==="
-	$(LD) $(LDFLAGS) $^ -o $@
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
+		env ULISP_GC_PROFILE=compiler ./build/stage1-modular --ld $^ -o $@; \
+	else \
+		$(LD) $(LDFLAGS) $^ -o $@; \
+	fi
+
+build/stage3_ulisp_stdlib.s: build/stdlib_input.scm build/stage2-modular
+	@mkdir -p build
+	@echo "=== [Stage 3 Modular] Compiling ulisp_stdlib ==="
+	env ULISP_GC_PROFILE=compiler ./build/stage2-modular < $< > $@
+
+build/stage3_ulisp_stdlib.o: build/stage3_ulisp_stdlib.s build/stage2-modular
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
+		env ULISP_GC_PROFILE=compiler ./build/stage2-modular --as --64 $< -o $@; \
+	else \
+		$(AS) $(ASFLAGS) $< -o $@; \
+	fi
 
 build/stage3_%.s: build/%_in.scm build/stage2-modular build/meta/compiler_env.sbi
 	@mkdir -p build
 	@echo "=== [Stage 3 Modular] Compiling $* ==="
 	env ULISP_GC_PROFILE=compiler ./build/stage2-modular < $< > $@
 
-build/stage3_%.o: build/stage3_%.s
-	$(AS) $(ASFLAGS) $< -o $@
+build/stage3_%.o: build/stage3_%.s build/stage2-modular
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
+		env ULISP_GC_PROFILE=compiler ./build/stage2-modular --as --64 $< -o $@; \
+	else \
+		$(AS) $(ASFLAGS) $< -o $@; \
+	fi
 
-build/stage3-modular: build/ulisp_stdlib.o $(STAGE3_MOD_OBJS)
+build/stage3-modular: build/stage3_ulisp_stdlib.o $(STAGE3_MOD_OBJS)
 	@mkdir -p build
 	@echo "=== [Stage 3 Modular] Linking $@ ==="
-	$(LD) $(LDFLAGS) $^ -o $@
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
+		env ULISP_GC_PROFILE=compiler ./build/stage2-modular --ld $^ -o $@; \
+	else \
+		$(LD) $(LDFLAGS) $^ -o $@; \
+	fi
 
 bootstrap_verify_modular:
 	@$(MAKE) $(BOOTSTRAP_JFLAG) build/stage2-modular build/stage3-modular
-	@echo "=== Verifying 3-Stage Modular Bootstrap Fixed Point (stage2_*.s vs stage3_*.s across 5 modules) ==="
+	@echo "=== Verifying 3-Stage Modular Bootstrap Fixed Point (stage2 == stage3 across .s, .o, ulisp_stdlib.o, ELF) ==="
+	@for f in ulisp_stdlib.s ulisp_stdlib.o; do \
+		if [ "$$f" = "ulisp_stdlib.o" ] && [ "$(BOOTSTRAP_HOST_TOOLS)" = "1" ]; then continue; fi; \
+		if ! cmp -s build/stage2_$$f build/stage3_$$f; then \
+			echo "FAILURE: Discrepancy detected between build/stage2_$$f and build/stage3_$$f"; \
+			exit 1; \
+		fi; \
+		echo "  [PASS] Fixed-point verified: $$f ($$(sha256sum build/stage3_$$f | cut -d' ' -f1))"; \
+	done
+	@cp -f build/stage3_ulisp_stdlib.s build/ulisp_stdlib.s
+	@cp -f build/stage3_ulisp_stdlib.o build/ulisp_stdlib.o
 	@for mod in $(MODULAR_MODULES); do \
 		if ! cmp -s build/stage2_$$mod.s build/stage3_$$mod.s; then \
 			echo "FAILURE: Discrepancy detected between build/stage2_$$mod.s and build/stage3_$$mod.s"; \
 			diff -u build/stage2_$$mod.s build/stage3_$$mod.s | head -n 50; \
 			exit 1; \
 		fi; \
-		echo "  [PASS] Module fixed-point verified: $$mod (stage2_$$mod.s == stage3_$$mod.s)"; \
+		if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ]; then \
+			if ! cmp -s build/stage2_$$mod.o build/stage3_$$mod.o; then \
+				echo "FAILURE: Discrepancy detected between build/stage2_$$mod.o and build/stage3_$$mod.o"; \
+				exit 1; \
+			fi; \
+		fi; \
+		echo "  [PASS] Module fixed-point verified: $$mod (.s/.o SHA-256 $$(sha256sum build/stage3_$$mod.o | cut -d' ' -f1))"; \
 		cp -f build/stage3_$$mod.s build/$$mod.s; \
 		cp -f build/stage3_$$mod.o build/$$mod.o; \
 	done
-	@echo "SUCCESS: Fixed-point convergence confirmed across all 5 modular compiler units!"
+	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ]; then \
+		if ! cmp -s build/stage2-modular build/stage3-modular; then \
+			echo "FAILURE: Discrepancy detected between build/stage2-modular and build/stage3-modular ELF binaries"; \
+			exit 1; \
+		fi; \
+		echo "  [PASS] Final ELF fixed-point verified: stage2-modular == stage3-modular ($$(sha256sum build/stage3-modular | cut -d' ' -f1))"; \
+	fi
+	@echo "SUCCESS: All 5 modules, ulisp_stdlib, and ELF binaries are bit-for-bit IDENTICAL!"
 	@mkdir -p bin
 	@cp -f build/stage3-modular bin/ulisp-boot
 	@cp -f build/stage3-modular bin/ulisp-modular
