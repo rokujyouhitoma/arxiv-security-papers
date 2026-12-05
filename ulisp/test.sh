@@ -26,14 +26,18 @@ COMPILER="compiler.scm"
 ULISP_STAGE1="build/scheme-stage1"
 ULISP_BOOT="bin/ulisp-boot"
 
-make compiler
+if [ "${ULISP_TEST_SKIP_UNIT:-0}" != "1" ]; then
+    make compiler
+fi
 cp entry_core.scm build/ulisp_core.scm
 
-echo "=== Step 0: Running Isolated Nanopass Unit Tests (Pass 1-7) ==="
-make test_passes
-make test_annotator
-make test_rtyper
-make test_lir
+if [ "${ULISP_TEST_SKIP_UNIT:-0}" != "1" ]; then
+    echo "=== Step 0: Running Isolated Nanopass Unit Tests (Pass 1-7) ==="
+    make test_passes
+    make test_annotator
+    make test_rtyper
+    make test_lir
+fi
 
 # Determine compiler engine: prefer native scheme-stage1 / ulisp-boot, fallback to ILisp
 USE_NATIVE_ULISP=false
