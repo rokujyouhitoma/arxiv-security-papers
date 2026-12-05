@@ -15,6 +15,10 @@ external_declaration:
     | top_asm_decl
     | function_definition
     | declaration
+    | empty_external_decl
+
+empty_external_decl:
+    | ';' ws
 
 top_asm_decl:
     | ('__asm__' | '__asm' | 'asm') !ident_cont ws '(' ws asm_template ')' ws ';' ws

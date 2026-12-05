@@ -288,7 +288,8 @@
 (define (emit-x86-asm-function fn)
   (let* ((body-entry (assq 'body (cddr fn)))
          (body (if body-entry (cdr body-entry) '())))
-    (for-each emit-x86-asm-inst body)))
+    (for-each emit-x86-asm-inst body)
+    (emit-x86-fn-switch-jump-tables! (cadr fn))))
 
 (define (%c99-exported-asm-label? lbl-str)
   (not (string-starts-with? lbl-str ".L_")))

@@ -459,7 +459,7 @@
                           (or (integer? (cadddr inst)) (not (cadddr inst)))
                           (or (= len 4)
                               (let ((ai (list-ref inst 4)))
-                                (and (integer? ai) (>= ai 0) (<= ai 22) (<= (modulo ai 16) 6))))))
+                                (and (integer? ai) (>= ai 0) (<= ai 511) (<= (modulo ai 16) 6) (<= (quotient ai 32) 8))))))
                  #t
                  (lir-report-error "%c-call / %call-foreign format must be (%c-call <fn-name> <shift> [<al-val> [<abi-info>]])" inst))))
 
@@ -474,7 +474,7 @@
                           (or (integer? (cadddr inst)) (not (cadddr inst)))
                           (or (= len 4)
                               (let ((ai (list-ref inst 4)))
-                                (and (integer? ai) (>= ai 0) (<= ai 22) (<= (modulo ai 16) 6))))))
+                                (and (integer? ai) (>= ai 0) (<= ai 511) (<= (modulo ai 16) 6) (<= (quotient ai 32) 8))))))
                  #t
                  (lir-report-error "%call-indirect format must be (%call-indirect <reg> <shift> [<al-val> [<abi-info>]])" inst))))
 
@@ -494,7 +494,7 @@
                           (or (symbol? (cadddr inst)) (string? (cadddr inst)) (not (cadddr inst)))
                           (or (= len 4)
                               (let ((ai (list-ref inst 4)))
-                                (and (integer? ai) (>= ai 0) (<= ai 22) (<= (modulo ai 16) 6))))))
+                                (and (integer? ai) (>= ai 0) (<= ai 511) (<= (modulo ai 16) 6) (<= (quotient ai 32) 8))))))
                  #t
                  (lir-report-error "%direct-call format must be (%direct-call <lbl> <shift> [<safepoint> [<abi-info>]])" inst))))
 

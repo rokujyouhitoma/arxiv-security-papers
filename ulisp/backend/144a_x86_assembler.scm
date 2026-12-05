@@ -148,7 +148,7 @@
        ("movsb" . movsb) ("movsq" . movsq) ("stosb" . stosb) ("stosq" . stosq)
        ("push" . push) ("pop" . pop) ("call" . call) ("jmp" . jmp)
        ("je" . je) ("jz" . je) ("jne" . jne) ("jnz" . jne)
-       ("jb" . jb) ("jae" . jae) ("jnc" . jae) ("jbe" . jbe) ("ja" . ja)
+       ("jb" . jb) ("jc" . jb) ("jae" . jae) ("jnc" . jae) ("jbe" . jbe) ("ja" . ja)
        ("js" . js) ("jns" . jns) ("jo" . jo) ("jno" . jno) ("jl" . jl) ("jge" . jge) ("jle" . jle) ("jg" . jg)
        ("jp" . jp) ("jpe" . jp) ("jnp" . jnp) ("jpo" . jnp)
        ("seto" . seto)
@@ -172,7 +172,7 @@
        ("andpd" . andpd) ("andps" . andps) ("orpd" . orpd) ("orps" . orps)
        ("add" . add) ("sub" . sub) ("and" . and) ("or" . or) ("xor" . xor) ("cmp" . cmp)
        ("bt" . bt) ("bsf" . bsf) ("bsr" . bsr) ("popcnt" . popcnt)
-       ("test" . test) ("imul" . imul) ("idiv" . idiv) ("div" . div)
+       ("test" . test) ("imul" . imul) ("mul" . mul) ("idiv" . idiv) ("div" . div)
        ("pcmpeqd" . pcmpeqd) ("psrlq" . psrlq) ("psllq" . psllq)
        ("shl" . shl) ("sal" . shl) ("shr" . shr) ("sar" . sar) ("neg" . neg) ("not" . not)
        ("inc" . inc) ("dec" . dec) ("mfence" . mfence) ("lfence" . lfence) ("sfence" . sfence)
@@ -187,7 +187,7 @@
         ((nop) 'nop) ((ret) 'ret) ((syscall) 'syscall) ((cld) 'cld) ((cqo) 'cqo) ((hlt) 'hlt) ((ud2) 'ud2) ((leave) 'leave)
         ((rep-movsb) 'rep-movsb) ((rep) 'rep) ((movsb) 'movsb) ((movsq) 'movsq) ((stosb) 'stosb) ((stosq) 'stosq)
         ((push) 'push) ((pop) 'pop) ((call) 'call) ((jmp) 'jmp)
-        ((je jz) 'je) ((jne jnz) 'jne) ((jb) 'jb) ((jae jnc) 'jae) ((jbe) 'jbe) ((ja) 'ja)
+        ((je jz) 'je) ((jne jnz) 'jne) ((jb jc) 'jb) ((jae jnc) 'jae) ((jbe) 'jbe) ((ja) 'ja)
         ((js) 'js) ((jns) 'jns) ((jo) 'jo) ((jno) 'jno) ((jl) 'jl) ((jge) 'jge) ((jle) 'jle) ((jg) 'jg)
         ((jp jpe) 'jp) ((jnp jpo) 'jnp)
         ((seto) 'seto)
@@ -208,7 +208,7 @@
         ((pxor) 'pxor) ((xorpd) 'xorpd) ((xorps) 'xorps)
         ((andpd) 'andpd) ((andps) 'andps) ((orpd) 'orpd) ((orps) 'orps)
         ((add) 'add) ((sub) 'sub) ((and) 'and) ((or) 'or) ((xor) 'xor) ((cmp) 'cmp)
-        ((bt) 'bt) ((bsf) 'bsf) ((bsr) 'bsr) ((popcnt) 'popcnt) ((test) 'test) ((imul) 'imul) ((idiv) 'idiv) ((div) 'div)
+        ((bt) 'bt) ((bsf) 'bsf) ((bsr) 'bsr) ((popcnt) 'popcnt) ((test) 'test) ((imul) 'imul) ((mul) 'mul) ((idiv) 'idiv) ((div) 'div)
         ((pcmpeqd) 'pcmpeqd) ((psrlq) 'psrlq) ((psllq) 'psllq)
         ((shl sal) 'shl) ((shr) 'shr) ((sar) 'sar) ((neg) 'neg) ((not) 'not)
         ((inc) 'inc) ((dec) 'dec) ((mfence) 'mfence) ((cmpxchg) 'cmpxchg)
@@ -301,8 +301,9 @@
           (modulo (quotient u 16777216) 256))))
 
 (define (split-u64-le val)
-  (let* ((lo (modulo val 4294967296))
-         (hi (quotient (- val lo) 4294967296)))
+  (let* ((u (if (< val 0) (+ val 18446744073709551616) val))
+         (lo (modulo u 4294967296))
+         (hi (modulo (quotient u 4294967296) 4294967296)))
     (append (split-u32-le lo)
             (split-u32-le hi))))
 
@@ -790,6 +791,22 @@
          (disp (mem-disp mem-op))
          (rip-sym (mem-rip-sym mem-op)))
     (cond
+      ;; Non-PIE SIB-no-base absolute disp32: [index*scale + sym + disp] -> mod=00, rm=4, SIB.base=5
+      ((and rip-sym index-info (not base-info))
+       (let* ((i-id (reg-id index-info))
+              (i-ext? (reg-ext? index-info))
+              (i-rex? (reg-rex? index-info))
+              (rex (make-rex w r-ext? i-ext? #f))
+              (modrm (make-modrm 0 r-id 4))
+              (sib (make-sib (case scale ((1) 0) ((2) 1) ((4) 2) ((8) 3) (else 0))
+                             (modulo i-id 8)
+                             5))
+              (disp-bytes (split-u32-le disp)))
+         (list (if (or w r-ext? i-ext? r-rex? i-rex?) (list rex) '())
+               (list modrm)
+               (list sib)
+               disp-bytes)))
+
       ;; RIP-relative: [rip + sym/disp] -> mod=00, rm=5 (disp32)
       (rip-sym
        (let* ((rex (make-rex w r-ext? #f #f))
@@ -943,23 +960,40 @@
                          (loop (cddr rem) (+ disp (* (if n n 0) s)))))
                       (else
                        (loop (cdr rem) disp))))))
-            ;; Absolute disp32 [0] / [disp] OR Register base + disp or index
+            ;; Absolute disp32 [0] / [disp], [index*scale + sym], OR Register base + disp or index
             (let* ((b-info (lookup-x86-reg first-tok))
-                   (abs-first (if (not b-info) (asm-parse-num-or-equ first-tok) #f))
-                   (b-reg (cond (b-info b-info) (abs-first #f) (else (lookup-x86-reg "rsp"))))
+                   (star0 (if (not b-info)
+                              (let fl0 ((k 0))
+                                (if (or (>= k (string-length first-tok)) (char=? (string-ref first-tok k) #\*))
+                                    k
+                                    (fl0 (+ k 1))))
+                              (string-length first-tok)))
+                   (idx0-res
+                    (if (and (not b-info) (< star0 (string-length first-tok)))
+                        (let* ((rn (substring first-tok 0 star0))
+                               (sc (safe-string->number (substring first-tok (+ star0 1) (string-length first-tok))))
+                               (ri (lookup-x86-reg rn)))
+                          (if (and ri (not (= (reg-id ri) 4)))
+                              (cons ri (if sc sc 1))
+                              #f))
+                        #f))
+                   (abs-first (if (and (not b-info) (not idx0-res)) (asm-parse-num-or-equ first-tok) #f))
+                   (b-reg (cond (b-info b-info) ((or abs-first idx0-res) #f) (else (lookup-x86-reg "rsp"))))
+                   (init-idx (if idx0-res (car idx0-res) #f))
+                   (init-scale (if idx0-res (cdr idx0-res) 1))
                    (init-disp (if abs-first abs-first 0))
                    (rest (cdr tokens)))
-              (let parse-rest ((ts rest) (idx-info #f) (scale 1) (disp init-disp))
+              (let parse-rest ((ts rest) (idx-info init-idx) (scale init-scale) (disp init-disp) (sym-name #f))
                 (cond
                   ((null? ts)
-                   (list 'mem b-reg idx-info scale disp size #f seg-fs?))
+                   (list 'mem b-reg idx-info scale disp size sym-name seg-fs?))
                   ((or (string=? (car ts) "+") (string=? (car ts) "-"))
                    (let* ((sign (if (string=? (car ts) "-") -1 1))
                           (next-tok (if (pair? (cdr ts)) (cadr ts) "0"))
                           (num (asm-parse-num-or-equ next-tok)))
                      (if num
-                         (parse-rest (cddr ts) idx-info scale (+ disp (* num sign)))
-                         ;; check if next-tok is reg or reg*scale
+                         (parse-rest (cddr ts) idx-info scale (+ disp (* num sign)) sym-name)
+                         ;; check if next-tok is reg or reg*scale or symbolic disp32
                          (let* ((star-pos (let loop ((k 0)) (if (or (>= k (string-length next-tok)) (char=? (string-ref next-tok k) #\*)) k (loop (+ k 1)))))
                                 (r-name (if (< star-pos (string-length next-tok))
                                             (substring next-tok 0 star-pos)
@@ -968,11 +1002,15 @@
                                         (safe-string->number (substring next-tok (+ star-pos 1) (string-length next-tok)))
                                         1))
                                 (r-info (lookup-x86-reg r-name)))
-                           (if r-info
-                               (parse-rest (cddr ts) r-info (if sc sc 1) disp)
-                               (parse-rest (cddr ts) idx-info scale disp))))))
+                           (cond
+                             (r-info
+                              (parse-rest (cddr ts) r-info (if sc sc 1) disp sym-name))
+                             ((and (= sign 1) (not sym-name))
+                              (parse-rest (cddr ts) idx-info scale disp next-tok))
+                             (else
+                              (parse-rest (cddr ts) idx-info scale disp sym-name)))))))
                   (else
-                   (parse-rest (cdr ts) idx-info scale disp))))))))))
+                   (parse-rest (cdr ts) idx-info scale disp sym-name))))))))))
 
 ;; Helper to parse register or immediate or memory from token
 (define (parse-operand-str tok)
@@ -1021,8 +1059,13 @@
          (addend (if (eq? (car mem-op) 'mem) (mem-disp mem-op) (reloc-addend mem-op)))
          (head (asm-flatten (list pfx-bytes (enc-rex enc) opc-list (enc-modrm enc) (enc-sib enc)))))
     (if (and rip-sym (not (string=? rip-sym "rip_disp")))
-        (list (append head '(0 0 0 0))
-              (list 'rip_disp32 (+ curr-off (length head)) rip-sym addend 0))
+        (let ((rtype (if (and (eq? (car mem-op) 'mem)
+                              (mem-index mem-op)
+                              (not (mem-base mem-op)))
+                         'abs32s
+                         'rip_disp32)))
+          (list (append head '(0 0 0 0))
+                (list rtype (+ curr-off (length head)) rip-sym addend 0)))
         (list (asm-flatten (list head (enc-disp enc))) #f))))
 
 ;; -----------------------------------------------------------------------
@@ -1144,6 +1187,9 @@
           ;; jmp reg: FF /4
           (let ((id (reg-op-id op)) (ext? (reg-op-ext? op)))
             (list (append (if ext? '(65) '()) (list 255 (make-modrm 3 4 id))) #f)))
+         ((mem)
+          ;; jmp mem64: FF /4
+          (asm-emit-sse2-modrm-mem '() #f '(255) (list 4 8 #f) op curr-off))
          (else
           ;; Check if backward local label in .text is within rel8 [-128, +127]: jmp rel8 = EB cb
           (let* ((sym (reloc-sym op))
@@ -1160,13 +1206,13 @@
                       (list 'rel32 (+ curr-off 1) sym addend))))))))
 
     ;; Conditional Jumps: jcc label -> 70+cc rel8 (backward short) or 0F 80+cc rel32 (near)
-    ((jo jno je jz jne jnz jl jle jg jge jb jbe ja jae jnc js jns jp jpe jnp jpo)
+    ((jo jno je jz jne jnz jl jle jg jge jb jc jbe ja jae jnc js jns jp jpe jnp jpo)
      (let* ((cc-code (case mnem
                        ((jo) 128)
                        ((jno) 129)
                        ((je jz) 132)
                        ((jne jnz) 133)
-                       ((jb) 130)
+                       ((jb jc) 130)
                        ((jae jnc) 131)
                        ((jbe) 134)
                        ((ja) 135)
@@ -1506,8 +1552,7 @@
                                (cons opc (split-u32-le val))) #f)))
 
               ;; 64-bit reg with negative 32-bit sign-extended imm: REX.W C7 /0 imm32
-              ((let ((q (quotient val 4)))
-                 (and (>= q -536870912) (<= q 536870911)))
+              ((and (>= val -2147483648) (<= val 2147483647))
                ;; 32-bit sign-extended: REX.W C7 /0 imm32
                (let* ((rex (make-rex #t #f #f (reg-ext? d-info)))
                       (modrm (make-modrm 3 0 (reg-id d-info))))
@@ -1687,32 +1732,46 @@
             (modrm (make-modrm 3 (modulo (reg-id s-info) 8) (modulo (reg-id d-info) 8))))
        (list (list rex 15 163 modrm) #f)))
 
-    ;; TEST: test r64, r64 -> REX.W 85 /r, test r64, imm -> REX.W F7 /0 imm32
+    ;; TEST: test [mem8], imm8 -> F6 /0 ib; test r64, r64 -> REX.W 85 /r; test r64, imm -> REX.W F7 /0 imm32
     ((test)
-     (let* ((dst (car opnds))
-            (src (cadr opnds))
-            (d-info (lookup-x86-reg (cadr dst))))
-       (case (car src)
-         ((reg)
-          (let* ((s-info (lookup-x86-reg (cadr src)))
-                 (sz (reg-size d-info))
-                 (w (= sz 8))
-                 (rex (make-rex w (reg-ext? s-info) #f (reg-ext? d-info)))
-                 (opc (if (= sz 1) 132 133))
-                 (modrm (make-modrm 3 (reg-id s-info) (reg-id d-info))))
-            (list (append (if (or w (reg-ext? s-info) (reg-ext? d-info) (= sz 1)) (list rex) '())
-                          (list opc modrm)) #f)))
-         ((imm)
+     (let ((dst (car opnds))
+           (src (cadr opnds)))
+       (cond
+         ((and (eq? (car dst) 'mem) (eq? (car src) 'imm) (= (mem-size dst) 1))
           (let* ((val (cadr src))
-                 (sz (reg-size d-info))
-                 (w (= sz 8))
-                 (rex (make-rex w #f #f (reg-ext? d-info))))
-            (if (= sz 1)
-                (list (append (if (reg-ext? d-info) (list rex) '())
-                              (list 246 (make-modrm 3 0 (reg-id d-info))
-                                    (modulo (if (< val 0) (+ val 256) val) 256))) #f)
-                (list (append (list rex 247 (make-modrm 3 0 (reg-id d-info)))
-                              (split-u32-le val)) #f))))
+                 (enc (encode-modrm-sib-disp #f (list 0 8 #f) dst))
+                 (imm-b (list (modulo (if (< val 0) (+ val 256) val) 256)))
+                 (rip-sym (mem-rip-sym dst)))
+            (if (and rip-sym (not (string=? rip-sym "rip_disp")))
+                (let ((head-len (length (asm-flatten (list (enc-rex enc) (list 246) (enc-modrm enc) (enc-sib enc))))))
+                  (list (asm-flatten (list (enc-rex enc) (list 246) (enc-modrm enc) (enc-sib enc) '(0 0 0 0) imm-b))
+                        (list 'rip_disp32 (+ curr-off head-len) rip-sym (mem-disp dst) 1)))
+                (list (asm-flatten (list (enc-rex enc) (list 246) (enc-modrm enc) (enc-sib enc) (enc-disp enc) imm-b)) #f))))
+         ((eq? (car dst) 'reg)
+          (let ((d-info (lookup-x86-reg (cadr dst))))
+            (case (car src)
+              ((reg)
+               (let* ((s-info (lookup-x86-reg (cadr src)))
+                      (sz (reg-size d-info))
+                      (w (= sz 8))
+                      (rex (make-rex w (reg-ext? s-info) #f (reg-ext? d-info)))
+                      (modrm (make-modrm 3 (reg-id s-info) (reg-id d-info)))
+                      (opc (if (= sz 1) 132 133)))
+                 (list (append (if (or w (reg-ext? s-info) (reg-ext? d-info) (= sz 1)) (list rex) '())
+                               (list opc modrm)) #f)))
+              ((imm)
+               (let* ((val (cadr src))
+                      (sz (reg-size d-info))
+                      (w (= sz 8))
+                      (rex (make-rex w #f #f (reg-ext? d-info))))
+                 (if (= sz 1)
+                     (list (append (if (reg-ext? d-info) (list rex) '())
+                                   (list 246 (make-modrm 3 0 (reg-id d-info))
+                                         (modulo (if (< val 0) (+ val 256) val) 256))) #f)
+                     (list (append (list rex 247 (make-modrm 3 0 (reg-id d-info)))
+                                   (split-u32-le val)) #f))))
+              (else
+               (list '(144) #f)))))
          (else
           (list '(144) #f)))))
 
@@ -1757,9 +1816,9 @@
             (else
              (list '(144) #f)))))))
 
-    ;; IDIV, DIV: REX.W F7 /7 (idiv), F7 /6 (div)
-    ((idiv div)
-     (let* ((ext (if (eq? mnem 'idiv) 7 6))
+    ;; IDIV, DIV, MUL: REX.W F7 /7 (idiv), F7 /6 (div), F7 /4 (mul)
+    ((idiv div mul)
+     (let* ((ext (cond ((eq? mnem 'idiv) 7) ((eq? mnem 'div) 6) (else 4)))
             (op (car opnds))
             (r-info (lookup-x86-reg (cadr op)))
             (rex (make-rex #t #f #f (reg-ext? r-info)))
@@ -2613,7 +2672,7 @@
     ((jno) 129)
     ((je jz) 132)
     ((jne jnz) 133)
-    ((jb) 130)
+    ((jb jc) 130)
     ((jae jnc) 131)
     ((jbe) 134)
     ((ja) 135)
@@ -2954,7 +3013,7 @@
                                         (or (eq? cm 'jmp) cc-code)
                                         (pair? opnds)
                                         (null? (cdr opnds))
-                                        (not (op-is-reg? (car opnds)))
+                                        (eq? (caar opnds) 'rel-sym)
                                         (= (reloc-addend (car opnds)) 0))
                                    (add-text-item! (vector 'branch cm cc-code (reloc-sym (car opnds)) #f))
                                    (let ((res (assemble-inst-with-syms mnem opnds (if has-lock? 1 0) #f)))

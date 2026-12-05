@@ -322,9 +322,9 @@ EOF
 
     if [ -n "${ULISP_CC_BIN:-}" ] && [ -x "${ULISP_CC_BIN}" ]; then
       (
-        if [ "${#SHARD_CORE[@]}" -gt 0 ]; then "$ULISP_CC_BIN" "${PROFILE_FLAG[@]}" -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -include-pch "$CORE_PCH_SBI" -c -o "$OBJ_DIR/" "${SHARD_CORE[@]}"; fi
-        if [ "${#SHARD_LIB[@]}" -gt 0 ]; then "$ULISP_CC_BIN" "${PROFILE_FLAG[@]}" -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -include-pch "$LIB_PCH_SBI" -c -o "$OBJ_DIR/" "${SHARD_LIB[@]}"; fi
-        if [ "${#SHARD_CLI[@]}" -gt 0 ]; then "$ULISP_CC_BIN" "${PROFILE_FLAG[@]}" -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -c -o "$OBJ_DIR/" "${SHARD_CLI[@]}"; fi
+        if [ "${#SHARD_CORE[@]}" -gt 0 ]; then "$ULISP_CC_BIN" "${PROFILE_FLAG[@]}" -fno-pie -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -include-pch "$CORE_PCH_SBI" -c -o "$OBJ_DIR/" "${SHARD_CORE[@]}"; fi
+        if [ "${#SHARD_LIB[@]}" -gt 0 ]; then "$ULISP_CC_BIN" "${PROFILE_FLAG[@]}" -fno-pie -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -include-pch "$LIB_PCH_SBI" -c -o "$OBJ_DIR/" "${SHARD_LIB[@]}"; fi
+        if [ "${#SHARD_CLI[@]}" -gt 0 ]; then "$ULISP_CC_BIN" "${PROFILE_FLAG[@]}" -fno-pie -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -c -o "$OBJ_DIR/" "${SHARD_CLI[@]}"; fi
       ) > "$OBJ_DIR/shard_${s}.log" 2>&1 &
       PIDS+=("$!")
     else
@@ -334,21 +334,21 @@ EOF
       if [ "${#SHARD_CORE[@]}" -gt 0 ]; then
         printf '  (c-driver-main '\''(' >> "$SHARD_SCM"
         if [ "$PROFILE_PHASES" = "1" ]; then printf '"--profile-phases" ' >> "$SHARD_SCM"; fi
-        printf '"-DLUA_USE_POSIX" "-O2" "-I" "%s" "-include-pch" "%s" "-c" "-o" "%s"' "$SRC_DIR" "$CORE_PCH_SBI" "$OBJ_DIR/" >> "$SHARD_SCM"
+        printf '"-fno-pie" "-DLUA_USE_POSIX" "-O2" "-I" "%s" "-include-pch" "%s" "-c" "-o" "%s"' "$SRC_DIR" "$CORE_PCH_SBI" "$OBJ_DIR/" >> "$SHARD_SCM"
         for src in "${SHARD_CORE[@]}"; do printf ' "%s"' "$src" >> "$SHARD_SCM"; done
         echo '))' >> "$SHARD_SCM"
       fi
       if [ "${#SHARD_LIB[@]}" -gt 0 ]; then
         printf '  (c-driver-main '\''(' >> "$SHARD_SCM"
         if [ "$PROFILE_PHASES" = "1" ]; then printf '"--profile-phases" ' >> "$SHARD_SCM"; fi
-        printf '"-DLUA_USE_POSIX" "-O2" "-I" "%s" "-include-pch" "%s" "-c" "-o" "%s"' "$SRC_DIR" "$LIB_PCH_SBI" "$OBJ_DIR/" >> "$SHARD_SCM"
+        printf '"-fno-pie" "-DLUA_USE_POSIX" "-O2" "-I" "%s" "-include-pch" "%s" "-c" "-o" "%s"' "$SRC_DIR" "$LIB_PCH_SBI" "$OBJ_DIR/" >> "$SHARD_SCM"
         for src in "${SHARD_LIB[@]}"; do printf ' "%s"' "$src" >> "$SHARD_SCM"; done
         echo '))' >> "$SHARD_SCM"
       fi
       if [ "${#SHARD_CLI[@]}" -gt 0 ]; then
         printf '  (c-driver-main '\''(' >> "$SHARD_SCM"
         if [ "$PROFILE_PHASES" = "1" ]; then printf '"--profile-phases" ' >> "$SHARD_SCM"; fi
-        printf '"-DLUA_USE_POSIX" "-O2" "-I" "%s" "-c" "-o" "%s"' "$SRC_DIR" "$OBJ_DIR/" >> "$SHARD_SCM"
+        printf '"-fno-pie" "-DLUA_USE_POSIX" "-O2" "-I" "%s" "-c" "-o" "%s"' "$SRC_DIR" "$OBJ_DIR/" >> "$SHARD_SCM"
         for src in "${SHARD_CLI[@]}"; do printf ' "%s"' "$src" >> "$SHARD_SCM"; done
         echo '))' >> "$SHARD_SCM"
       fi
@@ -374,7 +374,7 @@ else
     done
     if [ "${#SHARD_SRCS[@]}" -gt 0 ]; then
       (
-        "${RUN_CC[@]}" "${PROFILE_FLAG[@]}" -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -c -o "$OBJ_DIR/" "${SHARD_SRCS[@]}" > "$OBJ_DIR/shard_${s}.log" 2>&1
+        "${RUN_CC[@]}" "${PROFILE_FLAG[@]}" -fno-pie -DLUA_USE_POSIX -O2 -I "$SRC_DIR" -c -o "$OBJ_DIR/" "${SHARD_SRCS[@]}" > "$OBJ_DIR/shard_${s}.log" 2>&1
       ) &
       PIDS+=("$!")
     fi

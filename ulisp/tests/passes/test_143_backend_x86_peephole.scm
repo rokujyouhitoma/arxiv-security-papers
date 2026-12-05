@@ -325,7 +325,7 @@
                   (ret))))
 
 (assert-equal "Issue #991: xor self already sets zero flags so redundant test is dropped"
-              '((xor eax eax) (jcc jne L_skip) (ret))
+              '((xor eax eax) (ret))
               (optimize-x86-peephole-insts
                 '((xor eax eax)
                   (test eax eax)

@@ -2224,11 +2224,21 @@
   #t)
 
 (define (run-c99-o2-fixpoint-pipeline lir)
-  (let* ((opt-lir (run-lir-core-fixpoint-pipeline lir #t))
+  (let* ((pre-fold (lir-fold-local-stack-addr-derefs lir))
+         (inlined (lir-fold-local-stack-addr-derefs (lir-inline-static-c99-functions pre-fold)))
+         (opt0 (run-lir-core-fixpoint-pipeline inlined #t))
+         (opt-ebb (lir-ebb-heap-cse (lir-elim-diamond-slot-joins opt0)))
+         (opt-lir (if (eq? opt-ebb opt0)
+                      opt0
+                      (lir-eliminate-dead-stack-stores-in-ir (lir-pass-133g-reg-coalesce (lir-fold-redundant-extensions-in-ir opt-ebb)))))
          (colored (lir-color-stack-slots-in-ir opt-lir)))
     (if (verify-each-pass-vm-vectors)
         (pass-vm-tv-verify-step! 'pass-133h-stack-slot-coloring opt-lir colored))
-    colored))
+    (let* ((post1 (lir-ebb-heap-cse (lir-elim-diamond-slot-joins (lir-forward-stack-slots-in-ir colored))))
+           (post2 (if (eq? post1 colored)
+                      colored
+                      (lir-eliminate-dead-stack-stores-in-ir (lir-pass-133g-reg-coalesce (lir-fold-redundant-extensions-in-ir post1))))))
+      post2)))
 
 ;;; -----------------------------------------------------------------------
 ;;; 10. Rule-level Auto-Bisect (Delta Debugging) Engine (DSN-33-01 T6.2)

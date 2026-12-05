@@ -10,12 +10,19 @@
 | **975** | 継続化（Contification）の相互再帰・複数束縛 letrec 拡張および Flonum 関数間アンボックス化強化 | Feature | New | [975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md](975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md) |
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
-| **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（ホット関数インライン化・複雑 CFG 最適化・VM ワークロード高速化） | Feature | In Progress | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
+| **999** | コンパイラ・アセンブラ・リンカの完全インメモリ・パイプライン化および常駐バッチテスト実行基盤の構築 | Feature | New | [999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md](999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md) |
+| **1000** | 133_lir_peephole.scm（約10,000行）の責務別分割による並列ブートストラップ律速解消 | Feature | New | [1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md](1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md) |
+| **1001** | make -C ulisp test の階層化（test_fast 1〜2分 Fail-Fast スイート新設 ＆ -j4 並列実行化） | Feature | New | [1001-add-tiered-test-fast-and-parallel-test-execution.md](1001-add-tiered-test-fast-and-parallel-test-execution.md) |
+| **1002** | 10秒「Scheme モード無影響（Zero-Diff）ゲート」（check_scheme_no_diff）の新設 | Feature | New | [1002-add-scheme-mode-zero-diff-fast-gate.md](1002-add-scheme-mode-zero-diff-fast-gate.md) |
+| **1003** | コンパイラ標準診断・バイセクトオプション（--dump-after / --fn / --disable-pass）の実装 | Feature | New | [1003-add-compiler-pass-dump-and-disable-bisect-flags.md](1003-add-compiler-pass-dump-and-disable-bisect-flags.md) |
+| **1004** | AI 向け ULisp 開発クイックリファレンス（ulisp/docs/dev_cheatsheet.md）の整備 | Docs | New | [1004-create-ulisp-ai-developer-cheatsheet.md](1004-create-ulisp-ai-developer-cheatsheet.md) |
+| **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **992** | C99 / Lua 5.4.7 実行速度での GCC -O2 撃破（安定版マイルストーン：2/7 種 GCC 撃破・all.lua 1.016x、全面撃破は #1005 へ継続） | Feature | 2026-12-05 | [992-beat-gcc-execution-speed-on-lua-547-workloads.md](closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md) |
 | **995** | Self-Compile 品質ゲート：5 モジュール並列ブートストラップの完全自前ツールチェーン化（Pass 144a/144・ホスト as/ld/python 撤廃）と Stage 2 == Stage 3 ELF 完全一致検証 | Feature | 2026-12-03 | [995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md](closed/995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md) |
 | **994** | Lean 型契約検証ゲート：ulisp/proof 宣言的証明 DSL（define/total・define-theorem・差分論理ソルバ）の実装と証明封緘属性による BCE・Fuel 省略 | Feature | 2026-12-02 | [994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md](closed/994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) |
 | **998** | ULisp セルフホストコンパイラ (ulisp-boot / ulisp-cc) のメモリ消費量削減と GC 有効化・ゼロアロケーション走査化 | Feature | 2026-12-02 | [998-reduce-ulisp-compiler-bootstrap-memory-footprint.md](closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) |

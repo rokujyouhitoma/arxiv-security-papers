@@ -907,12 +907,12 @@
       ((%imul)
        (let ((dst (cadr inst))
              (src (caddr inst)))
-         (emit (string-append "    " (c-operand->str dst) " = (uint64_t)((int64_t)" (c-operand->str dst) " * (int64_t)" (c-operand->str src) ");"))))
+         (emit (string-append "    " (c-operand->str dst) " = (uint64_t)((uint64_t)" (c-operand->str dst) " * (uint64_t)" (c-operand->str src) ");"))))
 
       ((%raw-mul)
        (let ((dst (cadr inst))
              (src (caddr inst)))
-         (emit (string-append "    " (c-operand->str dst) " = (uint64_t)((int64_t)" (c-operand->str dst) " * (int64_t)" (c-operand->str src) ");"))))
+         (emit (string-append "    " (c-operand->str dst) " = (uint64_t)((uint64_t)" (c-operand->str dst) " * (uint64_t)" (c-operand->str src) ");"))))
 
       ((%box-fixnum)
        (let ((dst (cadr inst))

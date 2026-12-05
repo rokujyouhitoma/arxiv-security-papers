@@ -744,23 +744,40 @@
               (list (list '%label left-lbl))
               (x86-switch-emit-bst vec lo (- mid 1) def-target)))))))
 
+(define (emit-x86-switch-jump-tables-list! jts)
+  (if (pair? jts)
+      (begin
+        (emit "    .data")
+        (emit "    .p2align 3")
+        (for-each
+         (lambda (jt)
+           (let* ((jt-lbl (asm-label->str (list-ref jt 0)))
+                  (targets (list-ref jt 2)))
+             (emit (string-append jt-lbl ":"))
+             (for-each
+              (lambda (t)
+                (emit (string-append "    .quad " (asm-label->str t))))
+              targets)))
+         jts)
+        (emit "    .text"))))
+
+(define (emit-x86-fn-switch-jump-tables! fn-sym)
+  (let loop ((xs (reverse (car *x86-switch-jump-tables*))) (acc '()))
+    (if (null? xs)
+        (emit-x86-switch-jump-tables-list! (reverse acc))
+        (let ((jt (car xs)))
+          (if (and (>= (length jt) 4) (eq? (list-ref jt 3) fn-sym))
+              (loop (cdr xs) (cons jt acc))
+              (loop (cdr xs) acc))))))
+
 (define (emit-x86-switch-jump-tables!)
-  (let ((jts (reverse (car *x86-switch-jump-tables*))))
-    (if (pair? jts)
-        (begin
-          (emit "    .section .rodata")
-          (emit "    .p2align 2")
-          (for-each
-           (lambda (jt)
-             (let* ((jt-lbl (asm-label->str (list-ref jt 0)))
-                    (base-lbl (asm-label->str (list-ref jt 1)))
-                    (targets (list-ref jt 2)))
-               (emit (string-append jt-lbl ":"))
-               (for-each
-                (lambda (t)
-                  (emit (string-append "    .long " (asm-label->str t) " - " base-lbl)))
-                targets)))
-           jts)))))
+  (let loop ((xs (reverse (car *x86-switch-jump-tables*))) (acc '()))
+    (if (null? xs)
+        (emit-x86-switch-jump-tables-list! (reverse acc))
+        (let ((jt (car xs)))
+          (if (or (< (length jt) 4) (not (list-ref jt 3)))
+              (loop (cdr xs) (cons jt acc))
+              (loop (cdr xs) acc))))))
 
 (define (c99-collect-lir-globals prog)
   (let ((seen-box (cons '() '())))
@@ -952,6 +969,20 @@
                             (length params)
                             #f)))
     (set-car! *inline-asm-frame-size* frame-size)
+    (set-car! *inline-asm-leaf-caller-dead?*
+              (and c-tu?
+                   (let nl ((xs opt-body) (res '()))
+                     (if (null? xs)
+                         (let ((r (reverse res)))
+                           (and (pair? r) (pair? (cdr r)) (null? (cddr r))
+                                (pair? (car r)) (eq? (caar r) '%inline-asm)
+                                (pair? (cadr r)) (eq? (caadr r) '%return)))
+                         (if (and (pair? (car xs)) (eq? (caar xs) '%loc))
+                             (nl (cdr xs) res)
+                             (if (and (pair? res) (pair? (cdr res)))
+                                 #f
+                                 (nl (cdr xs) (cons (car xs) res))))))))
+    (set-car! *x86-cur-fn-sym* label)
     (set-car! *x86-c-tu-hoist-frame* hoist-f)
     (set-car! *x86-c-tu-push-bytes* push-bytes)
     (set-car! *x86-c-tu-push-regs* push-regs)
@@ -965,10 +996,8 @@
                       (list 'cmp 'rax (* expected-args 4)))
                 '()))
            (init-acc (append guard-insts
-                             (if c-tu?
-                                 (list (list '%label label))
-                                 (list (list '%label label)
-                                       (list '%p2align 4)))))
+                             (list (list '%label label)
+                                   (list '%p2align 4))))
            (base-acc (if is-exported?
                          (if c-tu?
                              (if (or (memq label '(__ulisp_setjmp __ulisp_longjmp __ulisp_san_trap))
@@ -1009,6 +1038,8 @@
                                     (append hot-insts cold-allocs)
                                     hot-insts)))
               (set-car! *x86-cold-asm-insts* #f)
+              (set-car! *inline-asm-leaf-caller-dead?* #f)
+              (set-car! *x86-cur-fn-sym* #f)
               (set-car! *x86-c-tu-hoist-frame* 0)
               (set-car! *x86-c-tu-push-bytes* 0)
               (set-car! *x86-c-tu-push-regs* '())
@@ -1025,6 +1056,8 @@
          (raw-body (cdr (assq 'body (cdr main-clause))))
          (main-body (if c-tu? (c99-extract-global-init-insts raw-body) raw-body)))
     (set-car! *inline-asm-frame-size* frame-size)
+    (set-car! *inline-asm-leaf-caller-dead?* #f)
+    (set-car! *x86-cur-fn-sym* #f)
     (set-car! *x86-c-tu-hoist-frame* 0)
     (set-car! *x86-c-tu-push-bytes* 0)
     (set-car! *x86-c-tu-push-regs* '())

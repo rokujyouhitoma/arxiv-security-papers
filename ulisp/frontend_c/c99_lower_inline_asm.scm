@@ -204,6 +204,34 @@
                     (loop (cdr ts) (string-append s " - " (substring t 1 (string-length t))))
                     (loop (cdr ts) (string-append s " + " t)))))))))
 
+(define (%c99-asm-eval-const-disp disp)
+  (let* ((d (%c99-asm-trim disp))
+         (len (string-length d)))
+    (if (and (>= len 3)
+             (char=? (string-ref d 0) #\()
+             (char=? (string-ref d (- len 1)) #\)))
+        (let* ((inner (%c99-asm-trim (substring d 1 (- len 1))))
+               (n (string-length inner)))
+          (let loop ((i 0) (sum 0) (sign 1) (cur 0) (has-digit? #f) (seen-term? #f))
+            (if (>= i n)
+                (if has-digit?
+                    (number->string (+ sum (* sign cur)))
+                    disp)
+                (let ((ch (string-ref inner i)))
+                  (cond
+                    ((char-whitespace? ch)
+                     (loop (+ i 1) sum sign cur has-digit? seen-term?))
+                    ((and (char>=? ch #\0) (char<=? ch #\9))
+                     (loop (+ i 1) sum sign (+ (* cur 10) (- (char->integer ch) 48)) #t #t))
+                    ((or (char=? ch #\+) (char=? ch #\-))
+                     (let ((next-sum (if has-digit? (+ sum (* sign cur)) sum))
+                           (next-sign (if (char=? ch #\+) 1 -1)))
+                       (if (and (not has-digit?) seen-term?)
+                           disp
+                           (loop (+ i 1) next-sum next-sign 0 #f #t))))
+                    (else disp))))))
+        disp)))
+
 (define (%c99-asm-convert-att-opnd op top-level? size-prefix)
   (let* ((t0 (%c99-asm-trim op))
          (t (if (and (> (string-length t0) 1) (char=? (string-ref t0 0) #\*))
@@ -212,11 +240,11 @@
          (n (string-length t)))
     (cond
       ((= n 0) "")
-      ;; Numeric local label forward/backward ref: 1f / 1b -> .L_asm_num_1
+      ;; Numeric local label forward/backward ref: 1f / 1b
       ((and (= n 2)
             (char>=? (string-ref t 0) #\0) (char<=? (string-ref t 0) #\9)
             (or (char=? (string-ref t 1) #\f) (char=? (string-ref t 1) #\b)))
-       (string-append ".L_asm_num_" (substring t 0 1)))
+       (if top-level? t (string-append ".L_asm_num_" (substring t 0 1))))
       ;; Immediate: $imm
       ((char=? (string-ref t 0) #\$)
        (substring t 1 n))
@@ -252,7 +280,7 @@
               (if (< k 0)
                   body
                   (if (char=? (string-ref body k) #\()
-                      (let* ((disp (%c99-asm-trim (substring body 0 k)))
+                      (let* ((disp (%c99-asm-eval-const-disp (%c99-asm-trim (substring body 0 k))))
                              (inner (substring body (+ k 1) (- bn 1)))
                              (addr (string-append seg (%c99-asm-convert-att-mem disp inner))))
                         (if size-prefix (string-append size-prefix " " addr) addr))
@@ -302,6 +330,10 @@
             ("btrq" . ("btr" #f #t)) ("btrl" . ("btr" #f #t))
             ("pushq" . ("push" #f #t)) ("popq" . ("pop" #f #t))
             ("callq" . ("call" #f #t)) ("jmpq" . ("jmp" #f #t)) ("retq" . ("ret" #f #t))
+            ("movzbq" . ("movzx" #f #t)) ("movzbl" . ("movzx" #f #t))
+            ("movzwq" . ("movzx" #f #t)) ("movzwl" . ("movzx" #f #t))
+            ("movsbq" . ("movsx" #f #t)) ("movsbl" . ("movsx" #f #t))
+            ("jc" . ("jb" #f #t)) ("jnc" . ("jae" #f #t))
             ("movslq" . ("movsxd" #f #t)) ("cltq" . ("cdqe" #f #t)) ("cqto" . ("cqo" #f #t))))
          (hit (assoc low-mnem exact-table)))
     (cond
@@ -390,7 +422,7 @@
        (if (and (= (string-length t) 2)
                 (char>=? (string-ref t 0) #\0)
                 (char<=? (string-ref t 0) #\9))
-           (string-append ".L_asm_num_" (substring t 0 1) ":")
+           (if top-level? t (string-append ".L_asm_num_" (substring t 0 1) ":"))
            t))
       (else
        ;; Peel lock/rep prefix if present

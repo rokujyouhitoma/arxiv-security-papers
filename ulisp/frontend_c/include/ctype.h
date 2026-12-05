@@ -17,4 +17,12 @@ int isxdigit(int c);
 int tolower(int c);
 int toupper(int c);
 
+static inline int __ulisp_isxdigit(int c) {
+    unsigned u = (unsigned)c;
+    return (u - '0' < 10u) || ((u | 32u) - 'a' < 6u);
+}
+
+#define isdigit(c) ((unsigned)((c) - '0') < 10u)
+#define isxdigit(c) __ulisp_isxdigit(c)
+
 #endif /* _ULISP_CTYPE_H */

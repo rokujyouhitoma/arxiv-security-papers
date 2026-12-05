@@ -253,6 +253,8 @@
 (define *c-tu-has-init?* (cons #f '()))
 (define *x86-switch-jump-tables* (cons '() '()))
 (define *x86-switch-jt-counter* (cons 0 '()))
+(define *x86-no-pie* (cons #f '()))
+(define *x86-cur-fn-sym* (cons #f '()))
 (define *x86-c-tu-hoist-frame* (cons 0 '()))
 (define *x86-c-tu-push-bytes* (cons 0 '()))
 (define *x86-c-tu-push-regs* (cons '() '()))
@@ -260,6 +262,7 @@
 (define *x86-c-tu-call-ordinal* (cons 0 '()))
 
 (define *inline-asm-frame-size* (cons 0 '()))
+(define *inline-asm-leaf-caller-dead?* (cons #f '()))
 (define *c-tu-weak-fns* (cons '() '()))
 (define *c-tu-weak-data* (cons '() '()))
 
@@ -507,12 +510,16 @@
                          (min-v (caar sorted))
                          (max-v (car (list-ref sorted (- n 1))))
                          (span (+ (- max-v min-v) 1)))
-                    (if (and (<= span 4096) (<= span (* 2 n)))
-                        ;; Tier 2: Dense PIE-safe .rodata PC-relative jump table O(1)
+                    (if (and (<= span 4096) (or (<= span (* 5 n)) (and (>= n 6) (<= span 256))))
+                        ;; Tier 2: Dense .data O(1) jump table (1-insn under -fno-pie, 1-LEA under PIE)
                         (let* ((id (next-x86-switch-jt-id!))
                                (jt-lbl (string->symbol (string-append ".L_jt_" (number->string id))))
-                               (base-lbl (string->symbol (string-append ".L_jt_base_" (number->string id))))
                                (entries (x86-switch-build-jt-entries min-v max-v sorted def-target))
+                               (direct-idx-reg
+                                (and (= min-v 0)
+                                     (memq val-opnd '(rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r12 r13 r14 r15))
+                                     val-opnd))
+                               (idx-reg (or direct-idx-reg 'r10))
                                (sub-insts
                                 (cond
                                   ((= min-v 0) '())
@@ -525,18 +532,18 @@
                                          (list '%raw-asm "    sub r10, r11")))))
                                (bounds-limit (- span 1)))
                           (set-car! *x86-switch-jump-tables*
-                                    (cons (list jt-lbl base-lbl entries) (car *x86-switch-jump-tables*)))
+                                    (cons (list jt-lbl jt-lbl entries (car *x86-cur-fn-sym*)) (car *x86-switch-jump-tables*)))
                           (backend-concat
-                           (list load-r10
+                           (list (if direct-idx-reg '() load-r10)
                                  sub-insts
-                                 (list (list '%raw-asm (string-append "    cmp r10, " (number->string bounds-limit)))
-                                       (list 'jcc 'ja def-target)
-                                       (list '%raw-asm (string-append "    lea r11, [rip + " (asm-label->str jt-lbl) "]"))
-                                       (list '%raw-asm "    movsxd r10, dword ptr [r11 + r10*4]")
-                                       (list '%raw-asm (string-append "    lea r11, [rip + " (asm-label->str base-lbl) "]"))
-                                       (list '%raw-asm "    add r11, r10")
-                                       (list '%raw-asm "    jmp r11")
-                                       (list '%label base-lbl)))))
+                                 (append
+                                  (list (list 'cmp idx-reg bounds-limit)
+                                        (list 'jcc 'ja def-target))
+                                  (if (car *x86-no-pie*)
+                                      (list (list '%raw-asm
+                                                  (string-append "    jmp qword ptr [" (symbol->string idx-reg) "*8 + " (asm-label->str jt-lbl) "]")))
+                                      (list (list '%raw-asm (string-append "    lea r11, [rip + " (asm-label->str jt-lbl) "]"))
+                                            (list '%raw-asm (string-append "    jmp qword ptr [r11 + " (symbol->string idx-reg) "*8]"))))))))
                         ;; Tier 3: Sparse large switch -> balanced Binary Search Tree O(log N)
                         (append load-r10
                                 (x86-switch-emit-bst (list->vector sorted) 0 (- n 1) def-target)))))))
@@ -699,9 +706,35 @@
          (list (list 'not (lower-lir-opnd dst)))))
 
       ((%imul %raw-mul)
-       (let ((dst (cadr inst))
-             (src (caddr inst)))
-         (list (list 'imul (lower-lir-opnd dst) (lower-lir-opnd src)))))
+       (let* ((dst (cadr inst))
+              (src (caddr inst))
+              (ldst (lower-lir-opnd dst))
+              (c-tu? (eq? (car *backend-gc-mode*) 'c-tu))
+              (d64? (and c-tu?
+                         (symbol? ldst)
+                         (memq ldst '(rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15))))
+              (ds (if d64? (symbol->string ldst) ""))
+              (k (if (and c-tu? (integer? src) (> src 0))
+                     (let loop ((v src) (s 0))
+                       (cond
+                         ((= v 1) (if (<= s 30) s #f))
+                         ((= (modulo v 2) 0) (loop (quotient v 2) (+ s 1)))
+                         (else #f)))
+                     #f)))
+         (cond
+           ((and c-tu? (integer? src) (= src 1)) '())
+           (k (list (list 'shl ldst k)))
+           ((and d64? (integer? src) (= src 3))
+            (list (list '%raw-asm (string-append "    lea " ds ", [" ds " + " ds "*2]"))))
+           ((and d64? (integer? src) (= src 5))
+            (list (list '%raw-asm (string-append "    lea " ds ", [" ds " + " ds "*4]"))))
+           ((and d64? (integer? src) (= src 9))
+            (list (list '%raw-asm (string-append "    lea " ds ", [" ds " + " ds "*8]"))))
+           ((and d64? (integer? src) (memv src '(6 12 24 48)))
+            (let ((sh (case src ((6) 1) ((12) 2) ((24) 3) (else 4))))
+              (list (list '%raw-asm (string-append "    lea " ds ", [" ds " + " ds "*2]"))
+                    (list 'shl ldst sh))))
+           (else (list (list 'imul ldst (lower-lir-opnd src)))))))
 
       ((%box-fixnum)
        (let ((dst (cadr inst))
@@ -1746,7 +1779,15 @@
                       (loop (cdr ops) (cons dg acc))
                       (loop (cdr ops) acc))))))
          (moves (inline-asm-x86-collect-moves out-plans in-plans))
-         (val-moves (car moves))
+         (val-moves
+          (let flt ((ms (car moves)) (acc '()))
+            (if (null? ms)
+                (reverse acc)
+                (let* ((m (car ms))
+                       (sr (inline-asm-canonical-gpr (cdr m))))
+                  (if (and sr (eq? (car m) sr))
+                      (flt (cdr ms) acc)
+                      (flt (cdr ms) (cons m acc)))))))
          (imm-moves (cdr moves))
          (multi-stage? (> (length val-moves) 1))
          (protected-stage-regs
@@ -1765,11 +1806,13 @@
                   '%r11)
               #f))
          (save-regs
-          (let* ((cand (if stage-tmp (inline-asm-dedup-regs (cons stage-tmp used-regs)) used-regs)))
+          (let* ((cand (if stage-tmp (inline-asm-dedup-regs (cons stage-tmp used-regs)) used-regs))
+                 (leaf-cs? (car *inline-asm-leaf-caller-dead?*)))
             (let filter ((rs cand) (acc '()))
               (if (null? rs)
                   (reverse acc)
-                  (if (memq (car rs) final-dst-regs)
+                  (if (or (memq (car rs) final-dst-regs)
+                          (and leaf-cs? (not (memq (car rs) '(%rbx %rbp %r12 %r13 %r14 %r15)))))
                       (filter (cdr rs) acc)
                       (filter (cdr rs) (cons (car rs) acc)))))))
          (min-stack (inline-asm-x86-min-stack-off out-plans in-plans (- 0 (car *inline-asm-frame-size*))))

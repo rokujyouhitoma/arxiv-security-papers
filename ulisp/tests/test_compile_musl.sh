@@ -193,14 +193,12 @@ MUSL_SRCS=(
   src/unistd/_exit.c
   src/exit/abort.c
   src/exit/abort_lock.c
-  src/stdlib/abs.c
   src/math/acos.c
   src/math/asin.c
   src/math/atan.c
   src/math/atan2.c
   src/signal/block.c
   src/locale/c_locale.c
-  src/math/ceil.c
   src/stdio/clearerr.c
   src/time/clock.c
   src/time/clock_gettime.c
@@ -227,14 +225,11 @@ MUSL_SRCS=(
   src/stdio/fgets.c
   src/internal/floatscan.c
   src/stdio/flockfile.c
-  src/math/floor.c
-  src/math/fmod.c
   src/math/fmodl.c
   src/stdio/fopen.c
   src/stdio/fprintf.c
   src/stdio/fputs.c
   src/stdio/fread.c
-  src/malloc/free.c
   src/stdio/freopen.c
   src/math/frexp.c
   src/math/frexpl.c
@@ -275,11 +270,7 @@ MUSL_SRCS=(
   src/math/log_data.c
   src/unistd/lseek.c
   src/mman/madvise.c
-  src/malloc/oldmalloc/malloc.c
   src/string/memchr.c
-  src/string/memcmp.c
-  src/string/memcpy.c
-  src/string/memset.c
   src/temp/mkostemps.c
   src/temp/mkstemp.c
   src/time/mktime.c
@@ -311,7 +302,6 @@ MUSL_SRCS=(
   src/thread/pthread_testcancel.c
   src/signal/raise.c
   src/unistd/read.c
-  src/malloc/realloc.c
   src/stdio/remove.c
   src/stdio/rename.c
   src/signal/x86_64/restore.s
@@ -326,8 +316,7 @@ MUSL_SRCS=(
   src/signal/sigismember.c
   src/signal/sigprocmask.c
   src/math/sin.c
-  src/stdio/snprintf.c
-  src/math/sqrt.c
+  src/math/x86_64/sqrt.c
   src/math/sqrt_data.c
   src/stdio/stderr.c
   src/stdio/stdin.c
@@ -335,13 +324,11 @@ MUSL_SRCS=(
   src/string/stpcpy.c
   src/string/strchr.c
   src/string/strchrnul.c
-  src/string/strcmp.c
   src/locale/strcoll.c
   src/string/strcpy.c
   src/string/strcspn.c
   src/errno/strerror.c
   src/time/strftime.c
-  src/string/strlen.c
   src/string/strncmp.c
   src/string/strnlen.c
   src/string/strpbrk.c
@@ -414,13 +401,14 @@ if [ "${#MISSING_OBJS[@]}" -gt 0 ]; then
     if [ "${#SHARD_SRCS[@]}" -gt 0 ]; then
       if [ -n "${ULISP_CC_BIN:-}" ] && [ -x "${ULISP_CC_BIN}" ]; then
         (
-          "$ULISP_CC_BIN" -D_XOPEN_SOURCE=700 -O2 -nostdinc \
+          "$ULISP_CC_BIN" -fno-pie -D_XOPEN_SOURCE=700 -O2 -nostdinc \
             -I "$MUSL_BUILD_DIR/include" \
             -I "$MUSL_DIR/arch/x86_64" \
             -I "$MUSL_DIR/arch/generic" \
             -I "$MUSL_BUILD_DIR/src/internal" \
             -I "$MUSL_DIR/src/include" \
             -I "$MUSL_DIR/src/internal" \
+            -I "$MUSL_DIR/src/malloc/mallocng" \
             -I "$MUSL_DIR/include" \
             ${MUSL_EXTRA_CFLAGS:-} \
             -c -o "$MUSL_OBJ_DIR/" "${SHARD_SRCS[@]}"
@@ -429,13 +417,14 @@ if [ "${#MISSING_OBJS[@]}" -gt 0 ]; then
       else
         SHARD_SCM="$MUSL_BUILD_DIR/musl_shard_${s}.scm"
         sed '$d' "$ULISP_DIR/build/c_driver_runner.scm" > "$SHARD_SCM"
-        printf '(begin\n  (c-driver-main '\''("-D_XOPEN_SOURCE=700" "-O2" "-nostdinc" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s"' \
+        printf '(begin\n  (c-driver-main '\''("-fno-pie" "-D_XOPEN_SOURCE=700" "-O2" "-nostdinc" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s" "-I" "%s"' \
           "$MUSL_BUILD_DIR/include" \
           "$MUSL_DIR/arch/x86_64" \
           "$MUSL_DIR/arch/generic" \
           "$MUSL_BUILD_DIR/src/internal" \
           "$MUSL_DIR/src/include" \
           "$MUSL_DIR/src/internal" \
+          "$MUSL_DIR/src/malloc/mallocng" \
           "$MUSL_DIR/include" >> "$SHARD_SCM"
         for extra_f in ${MUSL_EXTRA_CFLAGS:-}; do
           printf ' "%s"' "$extra_f" >> "$SHARD_SCM"
@@ -473,6 +462,61 @@ if [ "${#MISSING_OBJS[@]}" -gt 0 ]; then
   echo "  [PASS] Compiled ${#MISSING_OBJS[@]} musl-1.2.5 translation units in $((T1 - T0))s"
 else
   echo "  [INFO] Using cached musl-1.2.5 ELF64 objects in $MUSL_OBJ_DIR (set REBUILD_MUSL=1 to force rebuild)"
+fi
+
+MUSL_GNUC_STRINGS=(
+  src/string/memchr.c
+  src/string/strchrnul.c
+  src/string/stpcpy.c
+)
+MISSING_GNUC_STR=()
+for rel in "${MUSL_GNUC_STRINGS[@]}"; do
+  base="$(basename "$rel")"
+  stem="${base%.*}"
+  obj="$MUSL_OBJ_DIR/${stem}.o"
+  if [ "$REBUILD_MUSL" = "1" ] || [ ! -f "$obj" ]; then
+    MISSING_GNUC_STR+=("$MUSL_DIR/$rel")
+  fi
+done
+if [ "${#MISSING_GNUC_STR[@]}" -gt 0 ]; then
+  if [ -n "${ULISP_CC_BIN:-}" ] && [ -x "${ULISP_CC_BIN}" ]; then
+    "$ULISP_CC_BIN" -fno-pie -D_XOPEN_SOURCE=700 -D__GNUC__=4 -O2 -nostdinc \
+      -I "$MUSL_BUILD_DIR/include" \
+      -I "$MUSL_DIR/arch/x86_64" \
+      -I "$MUSL_DIR/arch/generic" \
+      -I "$MUSL_BUILD_DIR/src/internal" \
+      -I "$MUSL_DIR/src/include" \
+      -I "$MUSL_DIR/src/internal" \
+      -I "$MUSL_DIR/include" \
+      ${MUSL_EXTRA_CFLAGS:-} \
+      -c -o "$MUSL_OBJ_DIR/" "${MISSING_GNUC_STR[@]}"
+  else
+    for src_path in "${MISSING_GNUC_STR[@]}"; do
+      "${RUN_CC[@]}" -fno-pie -D_XOPEN_SOURCE=700 -D__GNUC__=4 -O2 -nostdinc \
+        -I "$MUSL_BUILD_DIR/include" \
+        -I "$MUSL_DIR/arch/x86_64" \
+        -I "$MUSL_DIR/arch/generic" \
+        -I "$MUSL_BUILD_DIR/src/internal" \
+        -I "$MUSL_DIR/src/include" \
+        -I "$MUSL_DIR/src/internal" \
+        -I "$MUSL_DIR/include" \
+        ${MUSL_EXTRA_CFLAGS:-} \
+        -c -o "$MUSL_OBJ_DIR/$(basename "${src_path%.*}").o" "$src_path"
+    done
+  fi
+  echo "  [PASS] Recompiled ${#MISSING_GNUC_STR[@]} SWAR string units with -D__GNUC__=4"
+fi
+
+FAST_RT_SRC="$ULISP_DIR/runtime/c99_fast_rt.scm"
+FAST_RT_OBJ="$MUSL_OBJ_DIR/c99_fast_rt.o"
+LIBC_OBJS+=("$FAST_RT_OBJ")
+if [ "$REBUILD_MUSL" = "1" ] || [ ! -f "$FAST_RT_OBJ" ] || [ "$FAST_RT_SRC" -nt "$FAST_RT_OBJ" ]; then
+  if [ -n "${ULISP_CC_BIN:-}" ] && [ -x "${ULISP_CC_BIN}" ]; then
+    "$ULISP_CC_BIN" -fno-pie -O2 --emit-fast-rt-obj "$FAST_RT_OBJ"
+  else
+    "${RUN_CC[@]}" -fno-pie -O2 --emit-fast-rt-obj "$FAST_RT_OBJ"
+  fi
+  echo "  [PASS] Compiled Scheme fast runtime unit $FAST_RT_OBJ"
 fi
 
 # -----------------------------------------------------------------------

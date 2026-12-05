@@ -1297,6 +1297,9 @@
     ((top_asm_decl)
      (%c99ds-ret-span env ctx pos next-pos (list 'c-top-asm (list-ref res 5))))
 
+    ((empty_external_decl)
+     (%c99ds-ret-span env ctx pos next-pos '(c-empty-decl)))
+
     ((expr)
      (%c99ds-ret ctx next-pos (%c99-fold-binop-cst res env ctx pos next-pos)))
 
@@ -1485,7 +1488,7 @@
     offsetof_designator_suffix offsetof_member_designator
     struct_or_union_specifier enum_specifier enumerator
     explicit_declaration typedef_declaration
-    asm_template asm_operand asm_outputs asm_inputs asm_clobbers asm_stmt top_asm_decl
+    asm_template asm_operand asm_outputs asm_inputs asm_clobbers asm_stmt top_asm_decl empty_external_decl
     expr assignment_operator assignment_expr conditional_expr cast_expr
     unary_operator unary_expr postfix_expr primary_expr
     selection_stmt iteration_stmt jump_stmt labeled_stmt expr_stmt translation_unit))

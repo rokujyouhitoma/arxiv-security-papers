@@ -257,7 +257,7 @@ graph TD
 | **`coroutine_gc_churn`** | 0.0400 s | 0.1000 s | **2.50x** | Exact Match (`40000600000`) |
 
 - **Lua 5.4.7 33 TU ビルド時間（`profile_lua_build.py --runs 3 --gosh-runs 1`）**: `ulisp-cc JOBS=1` 中央値 **`9,322.81 ms`**、`ulisp-cc JOBS=4` **`4,925.69 ms`** vs `gosh JOBS=4` **`61,590.85 ms`**（**12.50x 高速化**、`PROFILE_PHASES=0/1` 34/34 SHA-256 一致）。
-- ビルド内訳の詳細は [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md)、完了・残課題は Closed Issue [#990](../../docs/issues/closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) / [#991](../../docs/issues/closed/991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) および Open Issue [#992](../../docs/issues/992-beat-gcc-execution-speed-on-lua-547-workloads.md) / [#998](../../docs/issues/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) を参照。
+- ビルド内訳の詳細は [lua_547_build_phase_profile.md](../../docs/benchmarks/lua_547_build_phase_profile.md)、完了・残課題は Closed Issue [#990](../../docs/issues/closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) / [#991](../../docs/issues/closed/991-beat-gcc-pure-text-code-size-on-lua-33-tu.md) / [#992](../../docs/issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md) / [#998](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) および Open Issue [#1005](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md) を参照。
 
 ---
 
@@ -324,7 +324,7 @@ graph TD
 | **`string_pattern_pack`** | 0.1531 s | 0.2673 s | **1.75x** | Exact Match (`16250125000`) |
 | **`coroutine_gc_churn`** | 0.0444 s | 0.1371 s | **3.09x** | Exact Match (`40000600000`) |
 
-- 実行速度での GCC `-O2` 撃破は Open Issue [#992](../../docs/issues/992-beat-gcc-execution-speed-on-lua-547-workloads.md)、コンパイラ本体メモリ削減は [Issue #998 (Closed)](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) にて完了しました。
+- 実行速度での GCC `-O2` 撃破マイルストーン（安定版）は [Issue #992 (Closed)](../../docs/issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)、全 7 ワークロード GCC `-O2` 全面撃破は Open Issue [#1005](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md)、コンパイラ本体メモリ削減は [Issue #998 (Closed)](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md) を参照。
 
 ---
 
@@ -349,3 +349,35 @@ graph TD
 | **クリーン `-j4` 3-Stage モジュラーブートストラップ** (`bootstrap_modular`) | 4 並列不可 (`MEM_PER_JOB=7000 MB`, 12 GB 環境 `-j1`) | **Wall = 67.34 s** / 単体ピーク **1,007.3 MB** (`1,031,520 KB`, **`-j4` 並列**) | **約 7× 省メモリ + 4 並列安全完走** | Stage 2 == Stage 3 全 5 モジュール完全一致 |
 | **`bin/ulisp-cc` Lua 5.4.7 33 TU コンパイル** (`test_compile_lua.sh`) | 1,757 MB (`ULISP_CC_MEM_PER_JOB=3000 MB`) | **839.4 MB** (`859,512 KB`, `Wall = 10.68 s`, `MEM_PER_JOB=1200 MB`) | **-52.3%** (`< 1.0 GB` 達成) | 33/33 `.o` & ELF `100% SHA-256` 一致・11/11 smoke・`test_lua_e2e` 171/171 PASS |
 | **`test_ulisp_cc_native` ベンチマーク** (`FUZZ=500` / Lua 33 TU) | — | **4.619 s** (対 `gosh` 24.04×) / **4.549 s** (対 `gosh` 13.22×) | **13.22×–24.04× 高速** | `ALL Issue #932 Native AOT Driver Checks PASSED` |
+
+---
+
+## 16. Issue #992 完了後再計測（2026-12-05 / 安定版リリース・Phase 79 7回逐次中央値 ＆ E2E 検証）
+
+- **Measurement Timestamp**: `2026-12-05`
+- 本節は Closed Issue [#992](../../docs/issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)（Intra-TU 静的インライン展開拡大・Call-spanning 安全区間彩色・純 Scheme [c99_fast_rt.scm](../runtime/c99_fast_rt.scm) 0-push リーフアロケータ化、`call` 前 `rax` 死滅解析・TCO 無フレーム化・`shl+add -> lea` 融合・LIR/x86 Peephole ＆ 安定化修正）完了後の正典実測値です。
+
+### (1) Phase 79 Lua 5.4.7 実行速度ベンチマーク（1-Warmup + 7-Run 逐次中央値, `os.clock()` / Wall）
+
+| ワークロード | `lua_gcc` (GCC 13.3 `-O2`) | `lua_ulisp` (ULisp `-O2`) | 比率 (`ULisp / GCC`) | 差分 (`ULisp - GCC`) | パリティ・判定 |
+| :--- | ---: | ---: | :---: | ---: | :--- |
+| **`string_pattern_pack`** | 0.088294 s | **0.083733 s** | **0.948x** | -4.56 ms | Exact Match (`16250125000`) — **BEATS GCC `-O2`** |
+| **`table_hash_array`** | 0.069952 s | **0.069480 s** | **0.993x** | -0.47 ms | Exact Match (`67500300000`) — **BEATS GCC `-O2`** |
+| **Official `all.lua` (`_U=true`, 26 モジュール)** | 0.444857 s | **0.451981 s** | **1.016x** | +7.12 ms | PASS (`final OK !!!` / 171/171 checkpoint 一致) |
+| **`vm_arith_loop`** | 0.065472 s | **0.067481 s** | **1.031x** | +2.01 ms | Exact Match (`37491572188592:625001.50`) |
+| **Heavy `big.lua` (`_soft=false`)** | 0.092353 s | **0.097113 s** | **1.052x** | +4.76 ms | PASS (`OK`) |
+| **`fib_recursion`** | 0.067843 s | **0.073637 s** | **1.085x** | +5.79 ms | Exact Match (`1346269`) |
+| **`coroutine_gc_churn`** | 0.021356 s | **0.024623 s** | **1.153x** | +3.27 ms | Exact Match (`40000600000`) |
+
+### (2) バイナリ・ランタイム・安定化検証サマリー
+
+- **バイナリ指標**:
+  - `lua_ulisp`: **`393,768 B`**（`musl-1.2.5` + `c99_fast_rt.o` 完全静的リンク） vs `lua_gcc`: `313,904 B`（`glibc` 動的リンク）
+  - `musl` 自前ビルド `libc.a`: **`603,016 B`**（`shl+add -> lea` 融合等反映）
+  - 純 Scheme アロケータ [c99_fast_rt.scm](../runtime/c99_fast_rt.scm)（`.c` ファイル 0 件）：3 エントリすべて **0-push フレームレスリーフ** 達成（`malloc`: `149i 0p`, `realloc`: `58i 0p`, `free`: `43i 0p`）
+  - `luaV_execute` 命令数：直接 `call` 前 `rax` 死滅最適化等により **`4,654i → 4,573i (-81 insns)`**
+- **安定版リリース最終ゲート実測（`2026-12-05`、`ulisp/build/lua_perf_comparison.md`）**:
+  - `test_c99_e2e` **14/14 PASS**、`test_c99_pch_opt` **28/28 PASS** + E2E **18/18 PASS**、`test_aot`（3-Stage モジュラーブートストラップ Stage 2 == Stage 3 ELF SHA-256 完全一致 `f8881b5c...`）**PASS**、`make py_compile` **0 エラー**
+  - `test_compile_lua.sh` **11/11 smoke PASS** ＆ `test_lua_selfhost_e2e.sh`（171/171 checkpoint PASS）では `table_hash_array` (`0.81x`), `string_pattern_pack` (`0.96x`), `sort.lua` (`0.87x`), `math.lua` (`0.90x`), `locals.lua` (`0.93x`), `constructs.lua` (`1.00x`), `vm_arith_loop` (`1.00x`), `big.lua` (`1.02x`), `fib_recursion` (`1.02x`), `all.lua` (`1.09x`) を記録。
+- **残課題（全 7 ワークロード GCC `-O2` 全面撃破 `< 1.000x`）**:
+  - 後続 Open Issue [#1005](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md) にて、`all.lua` (`1.016x`), `vm_arith_loop` (`1.031x`), `big.lua` (`1.052x`), `fib_recursion` (`1.085x`), `coroutine_gc_churn` (`1.153x`) の完全 `< 1.000x` 達成を継続推進する。

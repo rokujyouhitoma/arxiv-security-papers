@@ -3457,4 +3457,5 @@
   c99-lower-inline-asm-ir
   c99-lower-to-mir-ssa
   c99-compile-string-to-mir-ssa
+  build-c99-fast-rt-ast
 )

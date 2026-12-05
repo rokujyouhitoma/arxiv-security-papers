@@ -2772,6 +2772,8 @@
              (let ((asm-str (c99-decode-string-literal (cadr di))))
                (sema-env-top-asms-set! env (cons asm-str (sema-env-top-asms env)))
                (loop (cdr ds) globals funcs)))
+            ((c-empty-decl)
+             (loop (cdr ds) globals funcs))
             (else
              (%c99-sema-error! "C99-SEMA-003" "Invalid top-level external declaration" d)))))))
 

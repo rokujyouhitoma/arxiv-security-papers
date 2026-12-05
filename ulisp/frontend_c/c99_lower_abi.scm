@@ -375,7 +375,7 @@
                                     (c99-builtin-weak-fn-sym? resolved-fn-sym)))
                      (needs-al? (%c99-call-needs-al? fty arg-nodes))
                      (al-arg (if needs-al? (min 8 xmm-used) #f))
-                     (abi-info (+ gpr-used (if (and internal? needs-al?) 16 0))))
+                     (abi-info (+ (+ gpr-used (if (and internal? needs-al?) 16 0)) (* (min 8 xmm-used) 32))))
                 (if internal?
                     (begin
                       (if needs-al?
@@ -385,7 +385,7 @@
               (begin
                 (if (eq? (car fn-ptr-loc) 'slot)
                     (%c99-lower-emit! ctx (list '%load '%r11 '%rsp (cdr fn-ptr-loc))))
-                (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used) gpr-used) #t)))
+                (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used) (+ gpr-used (* (min 8 xmm-used) 32))) #t)))
           (if (and (not (eq? call-ret-ty 'void)) (not (c-float-type? call-ret-ty)))
               (%c99-lower-emit-cast! ctx call-ret-ty))
           (lower-ctx-next-si-set! ctx saved-si)
@@ -473,7 +473,7 @@
                                       (c99-builtin-weak-fn-sym? resolved-fn-sym)))
                        (needs-al? (%c99-call-needs-al? fty arg-nodes))
                        (al-arg (if needs-al? (min 8 xmm-used) #f))
-                       (abi-info (+ gpr-used (if (and internal? needs-al?) 16 0))))
+                       (abi-info (+ (+ gpr-used (if (and internal? needs-al?) 16 0)) (* (min 8 xmm-used) 32))))
                   (if internal?
                       (begin
                         (if needs-al?
@@ -482,7 +482,7 @@
                       (%c99-emit-call-inst! ctx (list '%c-call (symbol->string resolved-fn-sym) shift al-arg abi-info) zero-stk?)))
                 (begin
                   (%c99-lower-emit! ctx (list '%load '%r11 '%rsp fn-ptr-si))
-                  (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used) gpr-used) zero-stk?))))
+                  (%c99-emit-call-inst! ctx (list '%call-indirect '%r11 shift (min 8 xmm-used) (+ gpr-used (* (min 8 xmm-used) 32))) zero-stk?))))
           ;; Handle aggregate or scalar return value
           (cond
             ((and (%c99-lower-aggregate-like? call-ret-ty)

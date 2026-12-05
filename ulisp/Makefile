@@ -1040,7 +1040,7 @@ test_c99_int_lowering: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_C
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(PEG_SOURCES) lib/c_runtime_builtins.scm frontend_c/c_lang.scm frontend_c/float_ieee754.scm frontend_c/type_layout.scm frontend_c/parser.scm frontend_c/generated_c99_parser.scm frontend_c/lexer.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_int_lowering.scm > build/test_c99_int_lowering_runner.scm
 	@$(RUN_SCHEME) build/test_c99_int_lowering_runner.scm
 
-C99_FRONTEND_SOURCES = $(PEG_SOURCES) lib/c_runtime_builtins.scm frontend_c/c_lang.scm frontend_c/float_ieee754.scm frontend_c/type_layout.scm frontend_c/parser.scm frontend_c/generated_c99_parser.scm frontend_c/lexer.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm
+C99_FRONTEND_SOURCES = $(PEG_SOURCES) lib/c_runtime_builtins.scm runtime/c99_fast_rt.scm frontend_c/c_lang.scm frontend_c/float_ieee754.scm frontend_c/type_layout.scm frontend_c/parser.scm frontend_c/generated_c99_parser.scm frontend_c/lexer.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm
 
 test_c99_struct_union_layout: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_struct_union_layout.scm tests/test_c99_struct_union_layout.sh
 	@mkdir -p build
