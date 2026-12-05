@@ -31,7 +31,7 @@ ID: 999
   - [Issue #995 (Self-Compile 品質ゲート：完全自前ツールチェーン化)](995-unify-modular-pure-bootstrap-and-elf-fixpoint-gate.md)
   - [Issue #932 (C99 コンパイラドライバ `ulisp-cc` ネイティブ AOT 化)](932-build-native-aot-ulisp-cc-compiler-driver-binary.md)
   - [Issue #992 (C99 / Lua 5.4.7 実行速度最適化：安定版マイルストーン)](992-beat-gcc-execution-speed-on-lua-547-workloads.md)
-  - [Issue #1000 (`133_lir_peephole.scm` の責務別分割)](../1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md) / [Issue #1001 (`test_fast` ＆ 並列実行化)](../1001-add-tiered-test-fast-and-parallel-test-execution.md) / [Issue #1002 (`check_scheme_no_diff` 10秒ゲート)](../1002-add-scheme-mode-zero-diff-fast-gate.md)
+  - [Issue #1000 (`133_lir_peephole.scm` の責務別分割)](1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md) / [Issue #1001 (`test_fast` ＆ 並列実行化)](../1001-add-tiered-test-fast-and-parallel-test-execution.md) / [Issue #1002 (`check_scheme_no_diff` 10秒ゲート)](../1002-add-scheme-mode-zero-diff-fast-gate.md)
   - [144_backend_x86_elf.scm](../../../ulisp/backend/144_backend_x86_elf.scm) / [144a_x86_assembler.scm](../../../ulisp/backend/144a_x86_assembler.scm) / [elf64_builder.scm](../../../ulisp/backend/elf64_builder.scm)
   - [driver.scm](../../../ulisp/compiler/driver.scm) / [c_driver.scm](../../../ulisp/driver/c_driver.scm) / [Makefile](../../../ulisp/Makefile)
 

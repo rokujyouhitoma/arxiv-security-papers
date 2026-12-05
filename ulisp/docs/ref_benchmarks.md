@@ -40,6 +40,7 @@
   - [#992 (C99 / Lua 5.4.7 実行速度最適化：GCC -O2 近接 ＆ 2/7 ワークロード撃破安定版)](../../docs/issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)
   - [#998 (セルフホストコンパイラ省メモリ化 ＆ GC 物理回収)](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md)
   - [#999 (インメモリ直結コンパイルパイプライン・`--emit-obj`・`--batch`・`BOOTSTRAP_IN_MEMORY=1`)](../../docs/issues/closed/999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md)
+  - [#1000 (`133_lir_peephole.scm` 分割 ＆ `fuse-window-rules` 律速解消による `-j4` ブートストラップ 23.5× 高速化)](../../docs/issues/closed/1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md)
   - [#1005 (Lua 5.4.7 全 7 ワークロードにおける GCC -O2 全面撃破 `< 1.000x`)](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md)
 
 ---
@@ -140,7 +141,7 @@ xychart-beta
 
 ---
 
-### 2.4 C99 `.sbi` PCH ＆ ネイティブ AOT ビルド／ブートストラップ性能実測 (#927, #932, #945, #988, #998, #999)
+### 2.4 C99 `.sbi` PCH ＆ ネイティブ AOT ビルド／ブートストラップ性能実測 (#927, #932, #945, #988, #998, #999, #1000)
 
 | ビルド対象 / 測定モード | Issue | 比較ベースライン (`no-PCH` / `gosh` / Legacy) | 高速化後 (`with-PCH` / `bin/ulisp-cc` / 新機構) | 高速化 / 削減率 | バイナリ / `.o` 一致性 |
 | :--- | :---: | ---: | ---: | :---: | :--- |
@@ -155,10 +156,12 @@ xychart-beta
 | **`--emit-obj --nostdlib` 単体 (`compiler_driver_in.scm`, 12-06)** | #999 | 0.490 s (`.s` + `--as --64`, 2プロセス) | **0.416 s** (1プロセス, 中間 `.s` 0 件) | **1.18x (-15.1%)** | Legacy `.s` + `--as` と 100% バイト一致 |
 | **`--batch` 常駐 20 ジョブ `compile-link` (12-06)** | #999 | 2.908 s (40プロセス起動 + 20 `.o` I/O) | **2.757 s** (1プロセス起動, 中間 `.s`/`.o` **0 件**) | **1.05x (起動回数 40→1)** | 全生成 ELF 実行結果・`.o` 100% 一致・CWE-22/78 拒否 |
 | **`BOOTSTRAP_IN_MEMORY=1 bootstrap_verify_modular` (12-06)** | #999 | Legacy `.s` + `--as` (`.s` 12 ファイル経由) | **`.o` 直出力** (中間 `.s` **0 件**) | **Stage 2 == Stage 3 完全一致** | 全 6 `.o` & 最終 ELF `d18455f2...` ビット一致 |
+| **`lir_c99_opt_passes` 単体 ＆ `-j4 BOOTSTRAP_IN_MEMORY=1` (12-06)** | #1000 | ~1,080 s (`lir_c99_opt_passes`) / **1,912 s (31m52s, 3-Stage)** | **2.81 s (`lir_c99_opt_passes`) / 81.39 s (1m21s, 8モジュール 3-Stage)** | **384× (単体) / 23.5× (全体)** | 全 9 `.o` (Stage 2==Stage 3) ＆ ELF `2bb79287...` 完全一致 |
+| **`make -C ulisp BOOTSTRAP_JFLAG=-j4 test_aot` 全工程 (12-06)** | #1000 | 34m07s (`2,047 s`) | **5m33s (`333.22 s`, Step 0〜35 + clean 3-Stage `.s`/`.o`/ELF)** | **6.14× 高速化** | Phase 1〜7 + 8 モジュール `.s`/`.o`/ELF 完全一致 PASS |
 
 ---
 
-### 2.5 主要コンパイラ最適化マイルストーン (#927〜#999)
+### 2.5 主要コンパイラ最適化マイルストーン (#927〜#1000)
 
 | Issue | 最適化項目 | 主な対象パス・ファイル | ステータス | 実測効果 |
 | :---: | :--- | :--- | :---: | :--- |
@@ -183,6 +186,7 @@ xychart-beta
 | **[#992](../../docs/issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)** | C99 実行速度最適化（Intra-TU 静的インライン、Call-spanning GPR/XMM Regalloc、純 Scheme 0-push `c99_fast_rt.scm`、`rax` callee-kill、`shl+add->lea`） | [132_lir_braun_ssa.scm](../lir/132_lir_braun_ssa.scm), [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [140a_x86_isel.scm](../backend/140a_x86_isel.scm), [143_backend_x86_peephole.scm](../backend/143_backend_x86_peephole.scm) | **完了 (安定版)** | **7回中央値**: **`string_pattern_pack` `0.948x` (GCC 勝利)**, **`table_hash_array` `0.993x` (GCC 勝利)**, `all.lua` **`1.016x`** (171/171 PASS), `vm_arith_loop` **`1.031x`**, `big.lua` **`1.052x`**, `fib_recursion` **`1.085x`**, `coroutine_gc_churn` **`1.153x`** (`#1005` へ継続) |
 | **[#998](../../docs/issues/closed/998-reduce-ulisp-compiler-bootstrap-memory-footprint.md)** | セルフホストコンパイラ省メモリ化・ビットセット生存解析・センチネル Fixpoint・`MADV_DONTNEED` 物理回収 | [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [pass_manager.scm](../compiler/pass_manager.scm), [140e_x86_runtime_stubs.scm](../backend/140e_x86_runtime_stubs.scm) | **完了** | 単体 MaxRSS **6.88 GB → 827 MB (-87.7%)**, `-j4` ブートストラップ **67.34 s** 並列完走, `ulisp-cc` **839.4 MB (-52.3%)** |
 | **[#999](../../docs/issues/closed/999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md)** | インメモリ直結パイプライン (`%ir-*` 構造化 IR、`build-x86-64-elf-obj`、`link-elf64-relocatable-bytevectors`、`--emit-obj`、`--batch`、`BOOTSTRAP_IN_MEMORY=1`) | [140d_x86_emit.scm](../backend/140d_x86_emit.scm), [144a_x86_assembler.scm](../backend/144a_x86_assembler.scm), [144_backend_x86_elf.scm](../backend/144_backend_x86_elf.scm), [elf64_builder.scm](../backend/elf64_builder.scm), [driver.scm](../compiler/driver.scm), [Makefile](../Makefile) | **完了** | `compiler_driver` **`-15.1%` (`0.490 → 0.416 s`)**、`--batch` 中間 `.s`/`.o` **0 件**・CWE-22/78/400 保護、`BOOTSTRAP_IN_MEMORY=1` Stage 2 == Stage 3 全 `.o` & ELF 完全一致 |
+| **[#1000](../../docs/issues/closed/1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md)** | `133_lir_peephole.scm` 5分割（`133a..133d`+ファサード）・LIR 4 並列モジュール化・`rule-lir-f64-store-load-forward` 指数律速解消 | [133_lir_peephole.scm](../lir/133_lir_peephole.scm), [133a..d](../lir/133a_lir_window_dse.scm), [module_header.scm](../compiler/module_header.scm), [Makefile](../Makefile) | **完了** | `BOOTSTRAP_IN_MEMORY=1` 3-Stage **`31m52s → 81.39 s (23.5×)`**、`test_aot` **`34m07s → 5m33s (6.14×)`**、`lir_c99_opt_passes` **`~18m → 2.81 s`**、全 9 `.o` & ELF `2bb79287...` 一致 |
 
 ---
 

@@ -420,3 +420,20 @@ graph TD
 | **単体モジュール `--emit-obj --nostdlib` (`compiler_driver_in.scm`)** | `0.490 s` (`.s` + `--as --64`, 2プロセス) | **`0.416 s`** (1プロセス, 中間 `.s` 0 件) | **`1.18x` 高速化 (`-15.1%`)** ＆ `.o` `cmp -s` 100% 一致 |
 | **20 ジョブ `compile-link` 常駐比較** | `2.908 s` (40プロセス起動 + 20 `.o` 書出) | **`2.757 s`** (1プロセス起動, 中間 `.s`/`.o` **0 件**) | **起動回数 40→1**・出力 `(40, 59)` 完全一致 |
 | **`BOOTSTRAP_IN_MEMORY=1 bootstrap_verify_modular`** | `.s` 12 ファイル経由 (`--as` 実行) | **`--emit-obj --nostdlib` ELF `.o` 直出力** (`.s` **0 件**) | **Stage 2 == Stage 3 全 6 `.o` ＆ 最終 ELF (`d18455f2...`) 100% ビット一致 PASS** |
+
+---
+
+## 18. Issue #1000 完了後再計測（2026-12-06 / `133_lir_peephole.scm` 5分割・4 並列 LIR モジュール化・`fuse-window-rules` 律速解消）
+
+- **Measurement Timestamp**: `2026-12-06`
+- 本節は [Issue #1000](../../docs/issues/closed/1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md)（`133_lir_peephole.scm` を `133a_lir_window_dse.scm`・`133b_lir_liveness_forward.scm`・`133c_lir_regalloc.scm`・`133d_lir_c99_opt.scm`・`133_lir_peephole.scm` へ責務別 5 分割、`lir_passes` を `lir_passes`/`lir_ssa_passes`/`lir_peep_passes`/`lir_c99_opt_passes` へ 4 並列モジュール化、および `rule-lir-f64-store-load-forward` 12 節の指数展開を 3×4 節ルール + `lir-peephole-window-pass-1..4/2b/2c/2d` へ分解）完了後の実測値です。
+
+### (1) 並列ブートストラップ ＆ フル回帰テスト所要時間比較
+
+| 計測対象 | 分割前 (`#999` 時点) | 分割＋展開律速解消後 (`#1000`) | 高速化率 | 検証結果・ビット一致 |
+| :--- | ---: | ---: | :---: | :--- |
+| **`lir_c99_opt_passes` 単体コンパイル** | ~1,080 s (`~18m`, 12節一括展開) | **2.81 s** (`3.0 MB` `.s` 出力) | **約 384×** | `lint_sexpr`・単体パス完全バランス |
+| **`BOOTSTRAP_IN_MEMORY=1 bootstrap_verify_modular` (`-j4`)** | 31m52s (`1,912 s`) / 34m21s (`2,061 s`) | **81.39 s** (`1m21s`, user `181.74 s`) | **23.5×** | Stage 2 == Stage 3 全 9 `.o` (`ulisp_stdlib.o` + 8 モジュール) ＆ ELF `2bb79287...` 一致 |
+| **`make -C ulisp BOOTSTRAP_JFLAG=-j4 test_aot` (全テスト + clean `.s`/`.o` Bootstrap)** | 34m07s (`2,047 s`) | **5m33s** (`333.22 s`) | **6.14×** | Phase 1〜7 + 8 モジュール `.s`/`.o`/ELF (`2bb79287...`) 完全一致 PASS |
+| **`make -C ulisp test_c99_e2e test_c99_pch_opt`** | 6m51s (PCH `30.86s` / `31.70s`) | **45 s** (PCH `4.34s` / `3.43s`) | **9.1×** | `test_c99_e2e` 47/47、`test_c99_pch_opt` 28/28 + E2E 18/18 PASS |
+| **`bin/ulisp-cc` Lua 33 TU + E2E (`test_compile_lua.sh` / `test_lua_selfhost_e2e.sh`)** | `lua_ulisp` `393,768 B` | **`393,768 B` (完全一致)** / `all.lua 0.490s (0.89x)` | **劣化ゼロ** | 11/11 smoke・171 checkpoints 一致・`vm_arith 0.87x` / `string 0.85x` / `table 0.95x` |

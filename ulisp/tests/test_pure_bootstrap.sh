@@ -167,6 +167,9 @@ for art in ulisp_stdlib.s ulisp_stdlib.o \
            compiler_base.s compiler_base.o \
            frontend_passes.s frontend_passes.o \
            lir_passes.s lir_passes.o \
+           lir_ssa_passes.s lir_ssa_passes.o \
+           lir_peep_passes.s lir_peep_passes.o \
+           lir_c99_opt_passes.s lir_c99_opt_passes.o \
            backend_passes.s backend_passes.o \
            compiler_driver.s compiler_driver.o; do
     if ! cmp -s "$ULISP_DIR/build/stage2_${art}" "$ULISP_DIR/build/stage3_${art}"; then

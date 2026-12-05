@@ -134,21 +134,30 @@ FRONTEND_PASSES = frontend/frontend_lang.scm \
                   frontend/110_closure_convert.scm \
                   frontend/120_alias_escape.scm
 
-LIR_PASSES = lir/lir_lang.scm \
-             lir/lir_verifier.scm \
-             lir/lir_parallel_move.scm \
-             lir/123_lir_closures.scm \
-             lir/124_lir_call_abi.scm \
-             lir/125_lir_continuation.scm \
-             lir/126_lir_control.scm \
-             lir/127_lir_runtime.scm \
-             lir/128_lir_branch_fusion.scm \
-             lir/129_lir_primitives.scm \
-             lir/130_lir.scm \
-             lir/131_lower_managed_dialect.scm \
-             lir/131_lir_safepoint.scm \
-             lir/132_lir_braun_ssa.scm \
-             lir/133_lir_peephole.scm
+LIR_CORE_PASSES = lir/lir_lang.scm \
+                  lir/lir_verifier.scm \
+                  lir/lir_parallel_move.scm \
+                  lir/123_lir_closures.scm \
+                  lir/124_lir_call_abi.scm \
+                  lir/125_lir_continuation.scm \
+                  lir/126_lir_control.scm \
+                  lir/127_lir_runtime.scm \
+                  lir/128_lir_branch_fusion.scm \
+                  lir/129_lir_primitives.scm \
+                  lir/130_lir.scm \
+                  lir/131_lower_managed_dialect.scm \
+                  lir/131_lir_safepoint.scm
+
+LIR_SSA_PASSES = lir/132_lir_braun_ssa.scm \
+                 lir/133a_lir_window_dse.scm
+
+LIR_PEEP_PASSES = lir/133b_lir_liveness_forward.scm \
+                  lir/133c_lir_regalloc.scm
+
+LIR_C99_OPT_PASSES = lir/133d_lir_c99_opt.scm \
+                     lir/133_lir_peephole.scm
+
+LIR_PASSES = $(LIR_CORE_PASSES) $(LIR_SSA_PASSES) $(LIR_PEEP_PASSES) $(LIR_C99_OPT_PASSES)
 
 BACKEND_PASSES = backend/backend_lang.scm \
                  backend/140a_x86_isel.scm \
@@ -1064,7 +1073,7 @@ test_c99_pointers_and_escape: build/compiler_passes.scm vm/lir_interpreter.scm $
 
 test_c99_funcptr_and_switch_cfg: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_funcptr_and_switch_cfg.scm tests/test_c99_funcptr_and_switch_cfg.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_funcptr_and_switch_cfg.scm
+	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_funcptr_and_switch_cfg.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_funcptr_and_switch_cfg.scm > build/test_c99_funcptr_and_switch_cfg_runner.scm
 	@$(RUN_SCHEME) build/test_c99_funcptr_and_switch_cfg_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_funcptr_and_switch_cfg.sh
@@ -1152,7 +1161,7 @@ test_c99_lua_idioms: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COM
 
 test_c99_pch_opt: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_pch_and_opt.scm tests/test_c99_pch_and_opt.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/sbi.scm compiler/pass_manager.scm lir/128_lir_branch_fusion.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm lir/133_lir_peephole.scm frontend_c/type_layout.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm driver/c_driver.scm tests/test_c99_pch_and_opt.scm
+	@$(PYTHON) scripts/lint_sexpr.py compiler/sbi.scm compiler/pass_manager.scm lir/128_lir_branch_fusion.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm frontend_c/type_layout.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm driver/c_driver.scm tests/test_c99_pch_and_opt.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_pch_and_opt.scm > build/test_c99_pch_opt_runner.scm
 	@$(RUN_SCHEME) build/test_c99_pch_opt_runner.scm
 	@chmod +x tests/test_c99_pch_and_opt.sh
@@ -1317,7 +1326,7 @@ test_parallel_move_resolver: build/compiler_passes.scm vm/lir_interpreter.scm $(
 
 test_hot_cold_block_splitting: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_hot_cold_block_splitting.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lir/128_lir_branch_fusion.scm lir/130_lir.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm tests/test_hot_cold_block_splitting.scm
+	@$(PYTHON) scripts/lint_sexpr.py lir/128_lir_branch_fusion.scm lir/130_lir.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm tests/test_hot_cold_block_splitting.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_hot_cold_block_splitting.scm > build/test_hot_cold_block_splitting_runner.scm
 	@$(RUN_SCHEME) build/test_hot_cold_block_splitting_runner.scm
 
@@ -2115,17 +2124,56 @@ build/frontend_passes.s: build/frontend_passes_in.scm build/meta/compiler_env.sb
 build/frontend_passes.o: build/frontend_passes.s
 	$(AS) $(ASFLAGS) $< -o $@
 
-build/lir_passes_in.scm: $(LIR_PASSES) build/meta/compiler_env.sbi
+build/lir_passes_in.scm: $(LIR_CORE_PASSES) build/meta/compiler_env.sbi
 	@mkdir -p build
 	@echo '(!gc none) (!module-name lir_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
-	@cat $(LIR_PASSES) >> $@
+	@cat $(LIR_CORE_PASSES) >> $@
 
 build/lir_passes.s: build/lir_passes_in.scm build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo "=== Compiling LIR Passes Module ==="
+	@echo "=== Compiling LIR Core Passes Module ==="
 	$(call COMPILE_SCM_TO_S,build/lir_passes_in.scm,$@)
 
 build/lir_passes.o: build/lir_passes.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/lir_ssa_passes_in.scm: $(LIR_SSA_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name lir_ssa_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(LIR_SSA_PASSES) >> $@
+
+build/lir_ssa_passes.s: build/lir_ssa_passes_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling LIR SSA & Window/DSE Passes Module ==="
+	$(call COMPILE_SCM_TO_S,build/lir_ssa_passes_in.scm,$@)
+
+build/lir_ssa_passes.o: build/lir_ssa_passes.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/lir_peep_passes_in.scm: $(LIR_PEEP_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name lir_peep_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(LIR_PEEP_PASSES) >> $@
+
+build/lir_peep_passes.s: build/lir_peep_passes_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling LIR Peephole & Regalloc Passes Module ==="
+	$(call COMPILE_SCM_TO_S,build/lir_peep_passes_in.scm,$@)
+
+build/lir_peep_passes.o: build/lir_peep_passes.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/lir_c99_opt_passes_in.scm: $(LIR_C99_OPT_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name lir_c99_opt_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(LIR_C99_OPT_PASSES) >> $@
+
+build/lir_c99_opt_passes.s: build/lir_c99_opt_passes_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling LIR C99 Opt & Peephole Facade Module ==="
+	$(call COMPILE_SCM_TO_S,build/lir_c99_opt_passes_in.scm,$@)
+
+build/lir_c99_opt_passes.o: build/lir_c99_opt_passes.s
 	$(AS) $(ASFLAGS) $< -o $@
 
 build/backend_passes_in.scm: $(BACKEND_PASSES) build/meta/compiler_env.sbi
@@ -2158,6 +2206,9 @@ MODULAR_COMPILER_OBJS = build/ulisp_stdlib.o \
                         build/compiler_base.o \
                         build/frontend_passes.o \
                         build/lir_passes.o \
+                        build/lir_ssa_passes.o \
+                        build/lir_peep_passes.o \
+                        build/lir_c99_opt_passes.o \
                         build/backend_passes.o \
                         build/compiler_driver.o
 
@@ -2238,6 +2289,9 @@ C_DRIVER_OBJS = build/ulisp_stdlib.o \
                 build/compiler_base.o \
                 build/frontend_passes.o \
                 build/lir_passes.o \
+                build/lir_ssa_passes.o \
+                build/lir_peep_passes.o \
+                build/lir_c99_opt_passes.o \
                 build/backend_passes.o \
                 build/c99_vm.o \
                 build/c99_frontend.o \
@@ -2259,7 +2313,7 @@ test_ulisp_cc_native: bin/ulisp-cc build/c_driver_runner.scm tests/test_ulisp_cc
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_ulisp_cc_native.sh
 
 # --- Stage-Specific Modular Parallel Bootstrap Targets (Issue #778) ---
-MODULAR_MODULES = compiler_base frontend_passes lir_passes backend_passes compiler_driver
+MODULAR_MODULES = compiler_base frontend_passes lir_passes lir_ssa_passes lir_peep_passes lir_c99_opt_passes backend_passes compiler_driver
 
 STAGE1_MOD_ASM  = $(patsubst %,build/stage1_%.s,$(MODULAR_MODULES))
 STAGE1_MOD_OBJS = $(patsubst %,build/stage1_%.o,$(MODULAR_MODULES))

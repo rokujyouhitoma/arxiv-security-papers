@@ -600,7 +600,7 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     done
     cp -f "$BUILD_DIR/stage3_ulisp_stdlib.s" "$BUILD_DIR/ulisp_stdlib.s"
     cp -f "$BUILD_DIR/stage3_ulisp_stdlib.o" "$BUILD_DIR/ulisp_stdlib.o"
-    for mod in compiler_base frontend_passes lir_passes backend_passes compiler_driver; do
+    for mod in compiler_base frontend_passes lir_passes lir_ssa_passes lir_peep_passes lir_c99_opt_passes backend_passes compiler_driver; do
         if ! cmp -s "$BUILD_DIR/stage2_${mod}.s" "$BUILD_DIR/stage3_${mod}.s"; then
             echo -e "\033[1;31mFAILURE: Discrepancy in module .s: $mod\033[0m" >&2
             diff -u "$BUILD_DIR/stage2_${mod}.s" "$BUILD_DIR/stage3_${mod}.s" | head -n 50
