@@ -33,7 +33,7 @@ ID: 1005
   - [Issue #992 (Closed 安定版マイルストーン)](closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)
   - [BASELINE.md](../../ulisp/benchmarks/BASELINE.md) §16
   - [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md)
-  - [Issue #999](999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md) / [Issue #1002](1002-add-scheme-mode-zero-diff-fast-gate.md)（高速検証基盤）
+  - [Issue #999](closed/999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md) / [Issue #1002](1002-add-scheme-mode-zero-diff-fast-gate.md)（高速検証基盤）
 
 ---
 

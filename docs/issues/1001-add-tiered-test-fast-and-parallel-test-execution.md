@@ -20,7 +20,7 @@ ID: 1001
 - 関連資料:
   - [Makefile](../../ulisp/Makefile)
   - [test.sh](../../ulisp/test.sh)
-  - [Issue #999 (インメモリ・パイプライン＆常駐バッチ実行基盤)](999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md)
+  - [Issue #999 (インメモリ・パイプライン＆常駐バッチ実行基盤)](closed/999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md)
   - [Issue #1002 (`check_scheme_no_diff` 10秒ゲート)](1002-add-scheme-mode-zero-diff-fast-gate.md)
 
 ---

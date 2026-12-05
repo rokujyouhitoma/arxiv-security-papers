@@ -2554,5 +2554,11 @@
                       (elf64-copy-bytes! final-bv seg1-filesz seg2-bv 0 seg2-filesz)
                       final-bv))))))))))
 
+;; In-Memory Static Linker Entrypoint: Links preloaded ELF64 bytevectors (or mixed paths) without disk object re-reads (Issue #999)
+(define (link-elf64-relocatable-bytevectors obj-inputs entry-sym)
+  (if (null? obj-inputs)
+      (elf64-linker-error! "C99-LNK-001" "No input object bytevectors specified" ""))
+  (link-elf64-relocatable-objects obj-inputs entry-sym))
+
 
 

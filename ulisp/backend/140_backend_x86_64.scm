@@ -8,11 +8,14 @@
 ;;; Pass 140 Entrypoint: Pipeline from LIR to Optimized x86 Assembly
 ;;; -----------------------------------------------------------------------
 
-(define (emit-x86-64 prog gc-mode)
+(define (compile-x86-64-ir prog gc-mode)
   (set-car! *backend-gc-mode* gc-mode)
   (set-car! *alloc-counter* 0)
-  (let* ((asm-ast (select-instructions-x86 prog))
-         (asm-opt (optimize-x86-peephole asm-ast)))
+  (let ((asm-ast (select-instructions-x86 prog)))
+    (optimize-x86-peephole asm-ast)))
+
+(define (emit-x86-64 prog gc-mode)
+  (let ((asm-opt (compile-x86-64-ir prog gc-mode)))
     (emit-x86-asm-program asm-opt gc-mode)
     asm-opt))
 

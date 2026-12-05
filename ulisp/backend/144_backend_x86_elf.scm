@@ -91,28 +91,24 @@
 ;;; Issue #783: Builtin Assembler & ELF64 Relocatable Object (.o, ET_REL)
 ;;; -----------------------------------------------------------------------
 (define (assemble-and-build-elf-obj lines)
-  (let ((assembled (assemble-x86-relocatable lines)))
+  (let ((assembled (assemble-x86-relocatable-ir lines)))
     (build-elf64-relocatable assembled)))
 
 (define (emit-x86-64-elf-obj prog gc-mode)
-  (let ((lines-box (vector '())))
-    (with-emit-line-sink
-      (lambda (line)
-        (vector-set! lines-box 0 (cons line (vector-ref lines-box 0))))
-      (lambda ()
-        (emit-x86-64 prog gc-mode)))
-    (let* ((asm-lines (reverse (vector-ref lines-box 0)))
-           (elf-bv (assemble-and-build-elf-obj asm-lines)))
-      (write-elf64-bytevector elf-bv)
-      elf-bv)))
+  (let ((elf-bv (build-x86-64-elf-obj prog gc-mode)))
+    (write-elf64-bytevector elf-bv)
+    elf-bv))
 
 (define (build-x86-64-elf-obj prog gc-mode)
-  (let ((lines-box (vector '())))
+  (let ((lines-box (vector '()))
+        (prev-sm (car *emit-structured-mode*)))
+    (set-car! *emit-structured-mode* #t)
     (with-emit-line-sink
       (lambda (line)
         (vector-set! lines-box 0 (cons line (vector-ref lines-box 0))))
       (lambda ()
         (emit-x86-64 prog gc-mode)))
+    (set-car! *emit-structured-mode* prev-sm)
     (let* ((asm-lines (reverse (vector-ref lines-box 0))))
       (assemble-and-build-elf-obj asm-lines))))
 
@@ -120,14 +116,19 @@
   (let ((lines-box (vector '()))
         (count-box (vector 0 0))
         (emit-prof-box (vector #f))
+        (prev-sm (car *emit-structured-mode*))
         (nonneg (lambda (d) (if (< d 0) 0 d))))
+    (set-car! *emit-structured-mode* #t)
     (with-emit-line-sink
       (lambda (line)
         (vector-set! lines-box 0 (cons line (vector-ref lines-box 0)))
         (vector-set! count-box 0 (+ (vector-ref count-box 0) 1))
-        (vector-set! count-box 1 (+ (vector-ref count-box 1) (+ (string-length line) 1))))
+        (vector-set! count-box 1
+                     (+ (vector-ref count-box 1)
+                        (if (string? line) (+ (string-length line) 1) 16))))
       (lambda ()
         (vector-set! emit-prof-box 0 (emit-x86-64-profiled prog gc-mode))))
+    (set-car! *emit-structured-mode* prev-sm)
     (let* ((ep (vector-ref emit-prof-box 0))
            (isel-us (cadr ep))
            (peephole-us (caddr ep))
@@ -136,7 +137,7 @@
            (asm-lines (reverse (vector-ref lines-box 0)))
            (t-rev1 (current-time-monotonic-us))
            (asm-emit-us (+ emit-core-us (nonneg (- t-rev1 t-rev0))))
-           (asm-res (assemble-x86-relocatable-profiled asm-lines))
+           (asm-res (assemble-x86-relocatable-ir-profiled asm-lines))
            (assembled (car asm-res))
            (asm-pass1-us (cadr asm-res))
            (asm-pass2-us (caddr asm-res))
@@ -206,6 +207,16 @@
 ;;; -----------------------------------------------------------------------
 (define (link-elf64-objects-to-file obj-paths out-path entry-sym)
   (let ((bin-bv (link-elf64-relocatable-objects obj-paths entry-sym)))
+    (if (and (string? out-path) (> (string-length out-path) 0) (not (string=? out-path "-")))
+        (begin
+          (elf64-write-binary-file! out-path bin-bv)
+          (if (procedure? sys-chmod)
+              (sys-chmod out-path 493)))
+        (write-elf64-bytevector bin-bv))
+    bin-bv))
+
+(define (link-elf64-bytevectors-to-file obj-inputs out-path entry-sym)
+  (let ((bin-bv (link-elf64-relocatable-bytevectors obj-inputs entry-sym)))
     (if (and (string? out-path) (> (string-length out-path) 0) (not (string=? out-path "-")))
         (begin
           (elf64-write-binary-file! out-path bin-bv)

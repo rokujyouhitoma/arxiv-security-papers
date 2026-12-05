@@ -19,7 +19,7 @@ CC ?= gcc
 # Issue #952: Split debug symbols (.symtab / .strtab) into <bin>.debug and strip release binary.
 # Preserves allocatable runtime sections (ulisp_symtab_sec, ulisp_globals_sec) and attaches .gnu_debuglink.
 define STRIP_WITH_DEBUG
-	@if [ "$(BOOTSTRAP_PURE)" != "1" ] && command -v $(OBJCOPY) >/dev/null 2>&1 && command -v $(STRIP) >/dev/null 2>&1; then \
+	@if [ "$(BOOTSTRAP_PURE)" != "1" ] && command -v $(OBJCOPY) >/dev/null 2>&1 && command -v $(STRIP) >/dev/null 2>&1 && command -v readelf >/dev/null 2>&1 && readelf -S $(1) 2>/dev/null | grep -q "\.symtab"; then \
 		rm -f $(1).debug && \
 		$(OBJCOPY) --only-keep-debug $(1) $(1).debug && \
 		$(STRIP) --strip-all $(1) && \
@@ -31,6 +31,7 @@ CFLAGS_JIT = -no-pie -Wall -O2
 
 # Pure self-hosting toolchain toggle (Issue #995)
 BOOTSTRAP_PURE ?= 0
+BOOTSTRAP_IN_MEMORY ?= 0
 BOOTSTRAP_HOST_TOOLS ?= 0
 USE_BUILTIN_TOOLS ?= $(if $(filter 1,$(BOOTSTRAP_HOST_TOOLS)),0,1)
 
@@ -298,6 +299,11 @@ test_elf64: build/compiler_passes.scm $(PASS_COMMON)
 test_144: build/compiler_passes.scm $(PASS_COMMON)
 	@cat build/compiler_passes.scm $(PASS_COMMON) tests/passes/test_144_backend_x86_elf.scm > build/runner_temp.scm
 	@$(RUN_SCHEME) build/runner_temp.scm
+
+test_in_memory_pipeline: build/compiler_passes.scm $(PASS_COMMON)
+	@cat build/compiler_passes.scm $(PASS_COMMON) tests/test_in_memory_pipeline.scm > build/runner_temp.scm
+	@$(RUN_SCHEME) build/runner_temp.scm
+	@bash tests/test_in_memory_pipeline.sh
 
 test_library: build/compiler_passes.scm $(PASS_COMMON)
 	@mkdir -p build
@@ -2294,6 +2300,17 @@ build/stage1-modular: build/stage1_ulisp_stdlib.o $(STAGE1_MOD_OBJS)
 		$(LD) $(LDFLAGS) $^ -o $@; \
 	fi
 
+ifeq ($(BOOTSTRAP_IN_MEMORY),1)
+build/stage2_ulisp_stdlib.o: build/stdlib_input.scm build/stage1-modular
+	@mkdir -p build
+	@echo "=== [Stage 2 Modular In-Memory] Compiling ulisp_stdlib -> ELF .o ==="
+	env ULISP_GC_PROFILE=compiler ./build/stage1-modular --emit-obj --nostdlib $< -o $@
+
+build/stage2_%.o: build/%_in.scm build/stage1-modular build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== [Stage 2 Modular In-Memory] Compiling $* -> ELF .o ==="
+	env ULISP_GC_PROFILE=compiler ./build/stage1-modular --emit-obj --nostdlib $< -o $@
+else
 build/stage2_ulisp_stdlib.s: build/stdlib_input.scm build/stage1-modular
 	@mkdir -p build
 	@echo "=== [Stage 2 Modular] Compiling ulisp_stdlib ==="
@@ -2317,6 +2334,7 @@ build/stage2_%.o: build/stage2_%.s build/stage1-modular
 	else \
 		$(AS) $(ASFLAGS) $< -o $@; \
 	fi
+endif
 
 build/stage2-modular: build/stage2_ulisp_stdlib.o $(STAGE2_MOD_OBJS)
 	@mkdir -p build
@@ -2327,6 +2345,17 @@ build/stage2-modular: build/stage2_ulisp_stdlib.o $(STAGE2_MOD_OBJS)
 		$(LD) $(LDFLAGS) $^ -o $@; \
 	fi
 
+ifeq ($(BOOTSTRAP_IN_MEMORY),1)
+build/stage3_ulisp_stdlib.o: build/stdlib_input.scm build/stage2-modular
+	@mkdir -p build
+	@echo "=== [Stage 3 Modular In-Memory] Compiling ulisp_stdlib -> ELF .o ==="
+	env ULISP_GC_PROFILE=compiler ./build/stage2-modular --emit-obj --nostdlib $< -o $@
+
+build/stage3_%.o: build/%_in.scm build/stage2-modular build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== [Stage 3 Modular In-Memory] Compiling $* -> ELF .o ==="
+	env ULISP_GC_PROFILE=compiler ./build/stage2-modular --emit-obj --nostdlib $< -o $@
+else
 build/stage3_ulisp_stdlib.s: build/stdlib_input.scm build/stage2-modular
 	@mkdir -p build
 	@echo "=== [Stage 3 Modular] Compiling ulisp_stdlib ==="
@@ -2350,6 +2379,7 @@ build/stage3_%.o: build/stage3_%.s build/stage2-modular
 	else \
 		$(AS) $(ASFLAGS) $< -o $@; \
 	fi
+endif
 
 build/stage3-modular: build/stage3_ulisp_stdlib.o $(STAGE3_MOD_OBJS)
 	@mkdir -p build
@@ -2364,6 +2394,7 @@ bootstrap_verify_modular:
 	@$(MAKE) $(BOOTSTRAP_JFLAG) build/stage2-modular build/stage3-modular
 	@echo "=== Verifying 3-Stage Modular Bootstrap Fixed Point (stage2 == stage3 across .s, .o, ulisp_stdlib.o, ELF) ==="
 	@for f in ulisp_stdlib.s ulisp_stdlib.o; do \
+		if [ "$$f" = "ulisp_stdlib.s" ] && [ "$(BOOTSTRAP_IN_MEMORY)" = "1" ]; then continue; fi; \
 		if [ "$$f" = "ulisp_stdlib.o" ] && [ "$(BOOTSTRAP_HOST_TOOLS)" = "1" ]; then continue; fi; \
 		if ! cmp -s build/stage2_$$f build/stage3_$$f; then \
 			echo "FAILURE: Discrepancy detected between build/stage2_$$f and build/stage3_$$f"; \
@@ -2371,13 +2402,17 @@ bootstrap_verify_modular:
 		fi; \
 		echo "  [PASS] Fixed-point verified: $$f ($$(sha256sum build/stage3_$$f | cut -d' ' -f1))"; \
 	done
-	@cp -f build/stage3_ulisp_stdlib.s build/ulisp_stdlib.s
+	@if [ "$(BOOTSTRAP_IN_MEMORY)" != "1" ]; then \
+		cp -f build/stage3_ulisp_stdlib.s build/ulisp_stdlib.s; \
+	fi
 	@cp -f build/stage3_ulisp_stdlib.o build/ulisp_stdlib.o
 	@for mod in $(MODULAR_MODULES); do \
-		if ! cmp -s build/stage2_$$mod.s build/stage3_$$mod.s; then \
-			echo "FAILURE: Discrepancy detected between build/stage2_$$mod.s and build/stage3_$$mod.s"; \
-			diff -u build/stage2_$$mod.s build/stage3_$$mod.s | head -n 50; \
-			exit 1; \
+		if [ "$(BOOTSTRAP_IN_MEMORY)" != "1" ]; then \
+			if ! cmp -s build/stage2_$$mod.s build/stage3_$$mod.s; then \
+				echo "FAILURE: Discrepancy detected between build/stage2_$$mod.s and build/stage3_$$mod.s"; \
+				diff -u build/stage2_$$mod.s build/stage3_$$mod.s | head -n 50; \
+				exit 1; \
+			fi; \
 		fi; \
 		if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ]; then \
 			if ! cmp -s build/stage2_$$mod.o build/stage3_$$mod.o; then \
@@ -2386,7 +2421,7 @@ bootstrap_verify_modular:
 			fi; \
 		fi; \
 		echo "  [PASS] Module fixed-point verified: $$mod (.s/.o SHA-256 $$(sha256sum build/stage3_$$mod.o | cut -d' ' -f1))"; \
-		cp -f build/stage3_$$mod.s build/$$mod.s; \
+		if [ "$(BOOTSTRAP_IN_MEMORY)" != "1" ]; then cp -f build/stage3_$$mod.s build/$$mod.s; fi; \
 		cp -f build/stage3_$$mod.o build/$$mod.o; \
 	done
 	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ]; then \
@@ -2623,7 +2658,7 @@ verify_zero_gauche:
 	fi
 	@echo "[PASS] Zero Gauche dependency check passed."
 
-test: verify_zero_gauche test_lint_sexpr test_r7rs_traceability test_cli_diagnostics test_reader_eof test_peg test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_elf_static_linker test_passes test_pass_manager test_pass_manager_cache_invalidation test_pass_split_planes test_pass_check_affine test_pass_fbip test_pass_inline_hotpath test_pass_inject_safepoints test_nanopass_source_span test_diagnostic_reporter test_profiler test_dataflow test_scope test_scope_and_binding test_include_source_loc test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_annotator test_rtyper test_lir test_sysv_abi_calls test_elf_sections_and_reloc test_fuzz_lir test_lir_interpreter test_lir_semantics test_pass_vm_tv test_self_sast test_proof_dsl test_self_dast_smoke test_lir_dialect_separation test_parallel_move_resolver test_hot_cold_block_splitting test_general_inliner_fixpoint test_0cfa_devirt_monomorph test_value_representation test_inline_asm test_ir_serialization test_aarch64 test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot
+test: verify_zero_gauche test_lint_sexpr test_r7rs_traceability test_cli_diagnostics test_reader_eof test_peg test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_elf_static_linker test_passes test_pass_manager test_pass_manager_cache_invalidation test_pass_split_planes test_pass_check_affine test_pass_fbip test_pass_inline_hotpath test_pass_inject_safepoints test_nanopass_source_span test_diagnostic_reporter test_profiler test_dataflow test_scope test_scope_and_binding test_include_source_loc test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_annotator test_rtyper test_lir test_sysv_abi_calls test_elf_sections_and_reloc test_fuzz_lir test_lir_interpreter test_lir_semantics test_pass_vm_tv test_self_sast test_proof_dsl test_self_dast_smoke test_lir_dialect_separation test_parallel_move_resolver test_hot_cold_block_splitting test_general_inliner_fixpoint test_0cfa_devirt_monomorph test_value_representation test_inline_asm test_ir_serialization test_aarch64 test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot test_in_memory_pipeline
 
 clean:
 	rm -f tmp tmp_bin *.s *.o *.log

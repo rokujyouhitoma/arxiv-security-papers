@@ -369,15 +369,54 @@ graph TD
 | **`fib_recursion`** | 0.067843 s | **0.073637 s** | **1.085x** | +5.79 ms | Exact Match (`1346269`) |
 | **`coroutine_gc_churn`** | 0.021356 s | **0.024623 s** | **1.153x** | +3.27 ms | Exact Match (`40000600000`) |
 
-### (2) バイナリ・ランタイム・安定化検証サマリー
+### (2) `test_lua_selfhost_e2e.sh` 全スイート・モジュール内訳実測（`2026-12-05`）
 
-- **バイナリ指標**:
-  - `lua_ulisp`: **`393,768 B`**（`musl-1.2.5` + `c99_fast_rt.o` 完全静的リンク） vs `lua_gcc`: `313,904 B`（`glibc` 動的リンク）
-  - `musl` 自前ビルド `libc.a`: **`603,016 B`**（`shl+add -> lea` 融合等反映）
-  - 純 Scheme アロケータ [c99_fast_rt.scm](../runtime/c99_fast_rt.scm)（`.c` ファイル 0 件）：3 エントリすべて **0-push フレームレスリーフ** 達成（`malloc`: `149i 0p`, `realloc`: `58i 0p`, `free`: `43i 0p`）
-  - `luaV_execute` 命令数：直接 `call` 前 `rax` 死滅最適化等により **`4,654i → 4,573i (-81 insns)`**
-- **安定版リリース最終ゲート実測（`2026-12-05`、`ulisp/build/lua_perf_comparison.md`）**:
-  - `test_c99_e2e` **14/14 PASS**、`test_c99_pch_opt` **28/28 PASS** + E2E **18/18 PASS**、`test_aot`（3-Stage モジュラーブートストラップ Stage 2 == Stage 3 ELF SHA-256 完全一致 `f8881b5c...`）**PASS**、`make py_compile` **0 エラー**
-  - `test_compile_lua.sh` **11/11 smoke PASS** ＆ `test_lua_selfhost_e2e.sh`（171/171 checkpoint PASS）では `table_hash_array` (`0.81x`), `string_pattern_pack` (`0.96x`), `sort.lua` (`0.87x`), `math.lua` (`0.90x`), `locals.lua` (`0.93x`), `constructs.lua` (`1.00x`), `vm_arith_loop` (`1.00x`), `big.lua` (`1.02x`), `fib_recursion` (`1.02x`), `all.lua` (`1.09x`) を記録。
-- **残課題（全 7 ワークロード GCC `-O2` 全面撃破 `< 1.000x`）**:
-  - 後続 Open Issue [#1005](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md) にて、`all.lua` (`1.016x`), `vm_arith_loop` (`1.031x`), `big.lua` (`1.052x`), `fib_recursion` (`1.085x`), `coroutine_gc_churn` (`1.153x`) の完全 `< 1.000x` 達成を継続推進する。
+| スイート / ワークロード | `lua_gcc` (GCC 13.3 `-O2`) | `lua_ulisp` (ULisp `-O2`) | 比率 (`ULisp / GCC`) | パリティ・判定 |
+| :--- | ---: | ---: | :---: | :--- |
+| **`table_hash_array`** | 0.0905 s | **0.0736 s** | **0.81x** | Exact Match (`67500300000`) — **BEATS GCC `-O2`** |
+| **`string_pattern_pack`** | 0.0995 s | **0.0954 s** | **0.96x** | Exact Match (`16250125000`) — **BEATS GCC `-O2`** |
+| **`vm_arith_loop`** | 0.0938 s | **0.0939 s** | **1.00x** | Exact Match (`37491572188592:625001.50`) |
+| **`fib_recursion`** | 0.0867 s | **0.0888 s** | **1.02x** | Exact Match (`1346269`) |
+| **`coroutine_gc_churn`** | 0.0263 s | **0.0288 s** | **1.10x** | Exact Match (`40000600000`) |
+| **Heavy `big.lua` (`_soft=false`)** | 0.104 s | **0.106 s** | **1.02x** | PASS (`OK`) |
+| **Official `all.lua` (`_U=true`, 26 モジュール)** | 0.460 s | **0.500 s** | **1.09x** | PASS (`final OK !!!` / 171/171 checkpoint 一致) |
+| `all.lua`: `sort.lua` | 0.0159 s | **0.0139 s** | **0.87x** | PASS — **BEATS GCC `-O2`** |
+| `all.lua`: `math.lua` | 0.0231 s | **0.0209 s** | **0.90x** | PASS — **BEATS GCC `-O2`** |
+| `all.lua`: `locals.lua` | 0.0977 s | **0.0911 s** | **0.93x** | PASS — **BEATS GCC `-O2`** |
+| `all.lua`: `constructs.lua` | 0.0284 s | **0.0285 s** | **1.00x** | PASS |
+| `all.lua`: `errors.lua` | 0.0046 s | **0.0055 s** | **1.20x** | PASS |
+| `all.lua`: `calls.lua` | 0.0698 s | **0.0851 s** | **1.22x** | PASS |
+| `all.lua`: `db.lua` | 0.0229 s | **0.0287 s** | **1.26x** | PASS |
+| `all.lua`: `nextvar.lua` | 0.0142 s | **0.0179 s** | **1.27x** | PASS |
+| `all.lua`: `cstack.lua` | 0.0656 s | **0.0910 s** | **1.39x** | PASS |
+
+### (3) バイナリ・33 TU `.o` 静的指標・計算 5 種ベンチ（`2026-12-06` 再計測含む）
+
+| 検証項目 / 指標 | 測定値 / 結果 | 備考 |
+| :--- | :--- | :--- |
+| **`lua_ulisp` 静的 ELF サイズ** | **`393,768 B`** (`1.25x` vs `lua_gcc` `313,904 B`) | `musl-1.2.5` + `c99_fast_rt.o` 完全静的リンク |
+| **Lua 33 TU `.o` (`size -B` `.text` / 純 `.text` / `.rodata`)** | **`253,638 B`** / **`243,030 B`** / **`10,608 B`** | `.data = 29,560 B` (Jump Table/定数含), `.bss = 16 B` |
+| **33 TU 総機械語命令数 / `sub+add rsp` / `movsxd`** | **`78,090`** / **`558` (0.63x GCC)** / **`3,616`** | `%rsp` 出現 `3,487` (`(%rsp` `2,828`, store `1,068`), `nop` `9,992` (O2整列) |
+| **上位 TU `%rsp` (`lvm` / `lcode` / `lparser` / `lapi`)** | **`659`** (`622`) / **`300`** / **`361`** / **`163`** | `lvm.o` `luaV_execute` **`6,518i`** (`12-05` 初期時点 `4,573i`) |
+| **自前ビルド `musl libc.a` / `c99_fast_rt.scm`** | **`603,016 B`** / **全 3 エントリ 0-push** | `malloc 149i 0p`, `realloc 58i 0p`, `free 43i 0p` (`.c` 0 件) |
+| **計算 5 種ベンチ 3回中央値 (`fib 35` / `mandel` / `sum 50M` / `hash 200k` / `closures 5M`)** | **`1.05x` (`0.5513 s`) / `1.04x` (`0.5707 s`) / `1.01x` (`0.2830 s`) / `1.09x` (`0.2078 s`) / `0.88x` (`0.4062 s`, GCC 勝利)** | 全 5 種目チェックサム GCC 13.3 `-O2` と完全一致 |
+| **`test_c99_e2e` / `test_c99_pch_opt`** | **14/14 PASS** / **28/28 + E2E 18/18 PASS** | 安定版ゲート全 PASS |
+| **`test_aot` / `make py_compile`** | **Stage 2 == Stage 3 ELF 一致 (`d18455f2...`)** / **0 エラー** | 3-Stage ブートストラップ・Python 構文全 PASS |
+| **`test_compile_lua.sh` / 残課題** | **11/11 smoke PASS** | 全面 `< 1.000x` 残 5 種目は [#1005](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md) へ引継 |
+
+---
+
+## 17. Issue #999 完了後再計測（2026-12-06 / インメモリ直結パイプライン・`--emit-obj`・`--batch`）
+
+- **Measurement Timestamp**: `2026-12-06`
+- 本節は [Issue #999](../../docs/issues/closed/999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md)（`%ir-lbl`/`%ir-align`/`%ir-sec`/`%ir-inst` 構造化 x86 IR 経路 `compile-x86-64-ir`・`assemble-x86-relocatable-ir`、`build-x86-64-elf-obj`、`link-elf64-relocatable-bytevectors`、ドライバ `--emit-obj` / `--batch` 常駐ワーカー ＆ CWE-22/78/400 防御、`BOOTSTRAP_IN_MEMORY=1`）完了後の実測値です。
+
+### (1) ビルド・パイプライン ＆ 検証結果一覧
+
+| 測定対象 / ゲート | 従来経路 (`.s` / 都度起動) | インメモリ / `--batch` 新経路 | 効果・保証 |
+| :--- | ---: | ---: | :--- |
+| **`test_in_memory_pipeline.scm` (6/6 ユニット)** | テキスト `.s` 経由 + ディスク `.o` 読込 | **`build-x86-64-elf-obj` / `link-elf64-relocatable-bytevectors`** | レガシー `.s` → `--as`・ディスクリンクと **100% ビット一致 (6/6 PASS)** |
+| **`test_in_memory_pipeline.sh` CLI & セキュリティ** | `.s` + `--as` / 個別実行 | **`--emit-obj` バイト一致・`--batch` 3+2ジョブ分離・CWE-22/78 4種拒否** | クロスジョブ状態リーク 0 件・安全パス検証全 PASS |
+| **単体モジュール `--emit-obj --nostdlib` (`compiler_driver_in.scm`)** | `0.490 s` (`.s` + `--as --64`, 2プロセス) | **`0.416 s`** (1プロセス, 中間 `.s` 0 件) | **`1.18x` 高速化 (`-15.1%`)** ＆ `.o` `cmp -s` 100% 一致 |
+| **20 ジョブ `compile-link` 常駐比較** | `2.908 s` (40プロセス起動 + 20 `.o` 書出) | **`2.757 s`** (1プロセス起動, 中間 `.s`/`.o` **0 件**) | **起動回数 40→1**・出力 `(40, 59)` 完全一致 |
+| **`BOOTSTRAP_IN_MEMORY=1 bootstrap_verify_modular`** | `.s` 12 ファイル経由 (`--as` 実行) | **`--emit-obj --nostdlib` ELF `.o` 直出力** (`.s` **0 件**) | **Stage 2 == Stage 3 全 6 `.o` ＆ 最終 ELF (`d18455f2...`) 100% ビット一致 PASS** |
