@@ -378,36 +378,36 @@
      (cons (list '%store-typed ty '%sp off src)
            (cons i1 (cons (list '%bitcast-i64-to-f64 dst src) rest))))))
 
-(define-pass lir-peephole-window-pass-1 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-1 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-self-mov-elim
     rule-lir-self-fmov-elim
     rule-lir-roundtrip-mov-elim))
 
-(define-pass lir-peephole-window-pass-2 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-dead-reg-overwrite-elim
     rule-lir-store-load-forward))
 
-(define-pass lir-peephole-window-pass-2b : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2b : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-f64-store-load-forward))
 
-(define-pass lir-peephole-window-pass-2c : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2c : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-f64-to-int-bitcast-forward))
 
-(define-pass lir-peephole-window-pass-2d : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2d : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-int-to-f64-bitcast-forward))
 
-(define-pass lir-peephole-window-pass-3 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-3 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-jump-next-label-elim
     rule-lir-identity-arith-elim
     rule-lir-identity-mul-elim))
 
-(define-pass lir-peephole-window-pass-4 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-4 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-box-unbox-elim
     rule-lir-redundant-loc-elim

@@ -254,20 +254,22 @@
 (enable-verifier!)
 
 ;;; -----------------------------------------------------------------------
-;;; Group 7: Nanopass L_lir_canonical Schema Integration Tests (Issue #593)
+;;; Group 7: Nanopass L_lir_core / L_lir_mach / L_lir_managed Schema Integration Tests (Issues #593, #1021)
 ;;; -----------------------------------------------------------------------
-(display "\n--- Group 7: Nanopass L_lir_canonical Schema Integration ---\n")
+(display "\n--- Group 7: Nanopass Active LIR Schema Integration ---\n")
 
-;; 7.1 L_lir_canonical is registered in Nanopass repository
-(assert-true "L_lir_canonical language is registered"
-             (nanopass-language? (nanopass-lookup-language 'L_lir_canonical)))
+;; 7.1 Active LIR languages are registered in Nanopass repository
+(assert-true "L_lir_core, L_lir_mach, and L_lir_managed languages are registered"
+             (and (nanopass-language? (nanopass-lookup-language 'L_lir_core))
+                  (nanopass-language? (nanopass-lookup-language 'L_lir_mach))
+                  (nanopass-language? (nanopass-lookup-language 'L_lir_managed))))
 
-;; 7.2 L_lir_canonical? predicate recognizes valid canonical programs
-(assert-true "L_lir_canonical? recognizes minimal valid program"
-             (L_lir_canonical? (make-test-lir-program '() '((%mov %rax 42) (%return)))))
+;; 7.2 L_lir_mach? / L_lir_managed? predicates recognize valid programs
+(assert-true "L_lir_mach? recognizes minimal valid program"
+             (L_lir_mach? (make-test-lir-program '() '((%mov %rax 42) (%return)))))
 
-(assert-true "L_lir_canonical? recognizes function with params and memory transfer"
-             (L_lir_canonical?
+(assert-true "L_lir_mach? recognizes function with params and memory transfer"
+             (L_lir_mach?
               (make-test-lir-program
                (list '(%lir-function .L_add
                                      (params (x y))
@@ -280,12 +282,12 @@
                '((%mov %rax 10)
                  (%return)))))
 
-(assert-true "L_lir_canonical? recognizes runtime alloc and continuations"
-             (L_lir_canonical?
+(assert-true "L_lir_managed? recognizes runtime alloc and continuations"
+             (L_lir_managed?
               (make-test-lir-program
                '()
-               '((%alloc %rax 24 1)
-                 (%alloc-stack %rbx -32 1)
+               '((%alloc %ret 24 1)
+                 (%alloc-stack %tmp2 -32 1)
                  (%push-handler .L_catch -16 -24)
                  (%pop-handler -16)
                  (%set-values-count 2)
@@ -293,23 +295,23 @@
                  (%capture-cc .L_ret -8)
                  (%label .L_ret)
                  (%label .L_catch)
-                 (%return %rax)))))
+                 (%return %ret)))))
 
-;; 7.3 L_lir_canonical? rejects malformed or un-lowered structures
-(assert-false "L_lir_canonical? rejects program with invalid opcode"
-              (L_lir_canonical? (make-test-lir-program '() '((%unknown-op %rax 10)))))
+;; 7.3 L_lir_mach? and L_lir_core? reject malformed or un-lowered structures
+(assert-false "L_lir_mach? rejects program with invalid opcode"
+              (L_lir_mach? (make-test-lir-program '() '((%unknown-op %rax 10)))))
 
-(assert-false "L_lir_canonical? rejects invalid register operand in %mov"
-              (L_lir_canonical? (make-test-lir-program '() '((%mov %r99 10)))))
+(assert-false "L_lir_mach? rejects invalid register operand in %mov"
+              (L_lir_mach? (make-test-lir-program '() '((%mov %r99 10)))))
 
-(assert-false "L_lir_canonical? rejects non-register dest in %load"
-              (L_lir_canonical? (make-test-lir-program '() '((%load 42 %rsp 8)))))
+(assert-false "L_lir_mach? rejects non-register dest in %load"
+              (L_lir_mach? (make-test-lir-program '() '((%load 42 %rsp 8)))))
 
-(assert-false "L_lir_canonical? rejects non-integer shift in %shl"
-              (L_lir_canonical? (make-test-lir-program '() '((%shl %rax %rbx)))))
+(assert-false "L_lir_core? rejects non-integer shift in %shl"
+              (L_lir_core? (make-test-lir-program '() '((%shl %ret %tmp2)))))
 
-(assert-false "L_lir_canonical? rejects missing %lir-program root"
-              (L_lir_canonical? '((%mov %rax 42))))
+(assert-false "L_lir_mach? rejects missing %lir-program root"
+              (L_lir_mach? '((%mov %rax 42))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 8: Multi-Level Verifier, Context Tracking & Scalability (Issue #597)

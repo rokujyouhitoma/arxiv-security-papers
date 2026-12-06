@@ -701,7 +701,7 @@
   (:writes 'none)
   (:clobbers 'none)
   (:mem-effect 'none)
-  (:summary "何もしない疑似命令（レガシー `L_lir_raw` 用）"))
+  (:summary "何もしない疑似命令（テスト用レガシー拡張）"))
 
 (define-lir-op %loc
   (:category 'misc)

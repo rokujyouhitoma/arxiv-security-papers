@@ -26,15 +26,15 @@ LIR は、高水準 Scheme の意味論（ラムダ式、レキシカルスコ�
 2. **ターゲット非依存性とバックエンド中立性**:
    - 抽象レジスタセット、スタックスロット、ラベル、3番地命令列で構成され、特定 CPU アーキテクチャのマイクロアーキテクチャ依存を排除する。
 3. **厳格な境界契約 (Contract) と多層検証 (Two-Tier Verification)**:
-   - メタコンパイラ層（Scheme フロントエンドの `Pass 130` → `Pass 131 (lower-managed-dialect)` 経由、および C99 フロントエンドの `lower_to_lir` 経由）は、`L_lir_core` / `define-language L_lir_canonical`（`ulisp/lir/lir_lang.scm`）および本仕様で定義された BNF 文法・不変条件を満たす `%lir-program` を出力する契約となっている（現役 Pass Manager の遷移契約は `L_lir_managed` → `L_lir_core`、`L_lir_raw` / `L_lir_canonical` は汎用スキーマ検証・内部 `define-pass` 用レガシー階層）。
+   - メタコンパイラ層（Scheme フロントエンドの `Pass 130` → `Pass 131 (lower-managed-dialect)` 経由、および C99 フロントエンドの `lower_to_lir` 経由）は、`L_lir_managed` / `L_lir_core` / `L_mir_ssa` / `L_lir_mach`（`ulisp/lir/lir_lang.scm`）および本仕様で定義された BNF 文法・不変条件を満たす `%lir-program` を出力する契約となっている（現役 Pass Manager の遷移契約は `L_lir_managed` → `L_lir_core` → `L_mir_ssa` → `L_lir_mach`）。
    - バックエンド層（`140_backend_x86_64.scm`, `150_backend_aarch64.scm`, `160_backend_c.scm`）は、本仕様を満たす LIR 入力に対してのみ正当なマシン語／ソースコードを生成する責務を負う。
-   - 両層の物理的分離点において、独立バリデータ `validate-lir` / `validate-core-lir` / `verify-lir`（`ulisp/lir/lir_verifier.scm`）が常時境界検証を行い、Tier 1 構文スキーマ検査（`L_lir_core?` / `L_lir_canonical?`）と Tier 2 意味論的 CFG/アライメント検査の多層防護を提供する。
+   - 両層の物理的分離点において、独立バリデータ `validate-lir` / `validate-core-lir` / `verify-lir`（`ulisp/lir/lir_verifier.scm`）が常時境界検証を行い、Tier 1 構文スキーマ検査（`L_lir_core?` / `L_lir_mach?` / `L_lir_managed?`）と Tier 2 意味論的 CFG/アライメント検査の多層防護を提供する。
 
 ---
 
 ## 2. Canonical LIR の形式 BNF 文法 (Formal BNF Grammar)
 
-現役パイプラインは [lir_lang.scm](../lir/lir_lang.scm) にて 4 つの階層方言（`L_lir_managed` → `L_lir_core` → `L_mir_ssa` → `L_lir_mach`）を定義している（`L_lir_raw` / `L_lir_canonical` はレガシー互換スキーマ）。
+現役パイプラインは [lir_lang.scm](../lir/lir_lang.scm) にて 4 つの階層方言（`L_lir_managed` → `L_lir_core` → `L_mir_ssa` → `L_lir_mach`）のみを定義している（旧 `L_lir_raw` / `L_lir_canonical` は Issue #1021 にて廃止）。
 
 ```ebnf
 (* ================= LIR プログラム構造 ================= *)
@@ -248,7 +248,7 @@ LIR は、高水準 Scheme の意味論（ラムダ式、レキシカルスコ�
 
 | オペコード | 構文形式 | アリティ | メモリ効果 | 意味論 |
 | :--- | :--- | :--- | :--- | :--- |
-| `%nop` | `(%nop)` | 0引数 | なし | 何もしない疑似命令（レガシー `L_lir_raw` 用） |
+| `%nop` | `(%nop)` | 0引数 | なし | 何もしない疑似命令（テスト用レガシー拡張） |
 | `%loc` | `(%loc <file-id> <line> <col>)` | 3引数 | なし | DWARF 用ソース位置メタデータ |
 
 <!-- END LIR_SEMANTICS_TABLE -->
@@ -289,10 +289,10 @@ LIR 命令の実行可能形式意味論は [lir_semantics.scm](../lir/lir_seman
 
 ## 5. 境界バリデータ (`validate-lir` / `verify-lir`) 仕様
  
-バリデータは `ulisp/lir/lir_verifier.scm` に実装され、`ulisp/lir/lir_lang.scm`（`L_lir_core` / `L_lir_managed` および汎用スキーマ `define-language L_lir_canonical`）と宣言的に統合された以下の多層防護（Two-Tier Verification）API を提供する：
+バリデータは `ulisp/lir/lir_verifier.scm` に実装され、`ulisp/lir/lir_lang.scm`（`L_lir_core` / `L_lir_managed` / `L_mir_ssa` / `L_lir_mach`）と宣言的に統合された以下の多層防護（Two-Tier Verification）API を提供する：
 
 - `(validate-core-lir prog)` / `(validate-lir prog ['core])` / `(verify-lir prog)`:
-  - **Tier 1 (構文スキーマ検証)**: `(L_lir_core? prog)`（Core LIR 純粋性検査）および `(L_lir_canonical? prog)` による形式文法適合性・未定義オペコード排除・オペランド型整合性検証。
+  - **Tier 1 (構文スキーマ検証)**: `(L_lir_core? prog)`（Core LIR 純粋性検査）、`(L_lir_mach? prog)`、および `(L_lir_managed? prog)` による形式文法適合性・未定義オペコード排除・オペランド型整合性検証。
   - **Tier 2 (コンテキスト意味論検証)**: CFG ラベル重複排除・未定義ラベルジャンプ検査・SSA ブロック引数 arity 整合・スタックフレーム 8 バイトアライメント・セーフポイントスタックマップ正当性検査。
   - 不変条件違反を検出した場合、詳細な診断メッセージ（関数名、命令、違反理由）を出力し、非 strict モードでは `#f` を返却、strict モードでは例外を raise する。
 - 統合コンパイラドライバ（`compiler/driver.scm`）において、Pass 130 完了直後かつバックエンド呼出直前に自動実行される。
@@ -301,7 +301,7 @@ LIR 命令の実行可能形式意味論は [lir_semantics.scm](../lir/lir_seman
 
 ## 6. インライン・アセンブリ (`%inline-asm`) 仕様
 
-レジスタ制約付きインライン・アセンブリ命令 `%inline-asm` は、`L_lir_core` / `L_lir_raw` / `L_lir_canonical` のファーストクラス命令として定義される（Issue #838 / DSN-33-02 §4.4 準拠）。
+レジスタ制約付きインライン・アセンブリ命令 `%inline-asm` は、`L_lir_core` / `L_lir_managed` / `L_mir_ssa` / `L_lir_mach` のファーストクラス命令として定義される（Issue #838 / DSN-33-02 §4.4 準拠）。
 
 ### 6.1 S 式構文
 

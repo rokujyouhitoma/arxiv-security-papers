@@ -376,9 +376,15 @@
               '(L_cst L_src L_core L_anf L_lifted)
               (language-parent-chain 'L_lifted))
 
-(assert-equal "language-parent-chain for L_lir_canonical is L_lir_raw -> L_lir_canonical"
-              '(L_lir_raw L_lir_canonical)
-              (language-parent-chain 'L_lir_canonical))
+(define-language L_test_lir_with_nop
+  (extends L_lir_core)
+  (entry Program)
+  (Inst (inst)
+    (+ (%nop))))
+
+(assert-equal "language-parent-chain for L_lir_mach is L_lir_core -> L_mir_ssa -> L_lir_mach"
+              '(L_lir_core L_mir_ssa L_lir_mach)
+              (language-parent-chain 'L_lir_mach))
 
 (assert-true "L_cst? accepts define-library and let-syntax"
              (and (L_cst? '(define-library (foo bar) (export x) (define x 42)))
@@ -397,10 +403,10 @@
               (let ((rm (cdr (assq 'removed (cddr (language-declaration 'L_core))))))
                 (or (memq 'let rm) (memq 'define rm))))
 
-(assert-true "L_lir_raw? accepts raw (%nop) while L_lir_canonical? rejects (%nop)"
+(assert-true "L_test_lir_with_nop? accepts (%nop) while L_lir_core? rejects (%nop)"
              (let ((raw-prog '(%lir-program (strings ()) (stackmaps ()) (%lir-functions) (%lir-main (frame-size 0) (body (%nop) (%return))))))
-               (and (L_lir_raw? raw-prog)
-                    (not (L_lir_canonical? raw-prog)))))
+               (and (L_test_lir_with_nop? raw-prog)
+                    (not (L_lir_core? raw-prog)))))
 
 (assert-true "L_asm_x86 and L_asm_aarch64 are registered"
              (let ((all-langs (nanopass-get-all-languages)))
@@ -455,9 +461,9 @@
   (assert-true "schema catamorphism output on L_lifted satisfies L_lifted?"
                (L_lifted? lifted-out)))
 
-;; 14.3 Verify schema-driven catamorphism over L_lir_raw / L_lir_canonical
+;; 14.3 Verify schema-driven catamorphism over L_test_lir_with_nop / L_lir_core
 ;;      (%lir-program, %lir-function, %lir-main, %block) with ONLY an Inst rule!
-(define-pass test-lir-nop-to-inc : L_lir_raw (ir) -> L_lir_canonical ()
+(define-pass test-lir-nop-to-inc : L_test_lir_with_nop (ir) -> L_lir_core ()
   (Inst : Inst (ir) -> Inst ()
     ((%nop)
      '(%inc %ret))))
@@ -493,8 +499,8 @@
                       (%inc %ret)
                       (%return 0))))
                 lir-out)
-  (assert-true "schema catamorphism output on LIR satisfies L_lir_canonical?"
-               (L_lir_canonical? lir-out)))
+  (assert-true "schema catamorphism output on LIR satisfies L_lir_core?"
+               (L_lir_core? lir-out)))
 
 ;; 14.4 Verify schema-driven catamorphism over Backend L_asm_x86 and L_asm_aarch64
 (define-pass test-asm-x86-rewrite : L_asm_x86 (ir) -> L_asm_x86 ()
@@ -536,7 +542,7 @@
 
 ;; 14.5 Verify schema-driven pure analyzer (lang-out = '*) over LIR only visits nonterminals
 ;;      and does NOT visit terminal labels or parameter symbols.
-(define-pass test-count-lir-movs : L_lir_canonical (ir acc) -> * (acc)
+(define-pass test-count-lir-movs : L_lir_core (ir acc) -> * (acc)
   (Inst : Inst (ir acc) -> * (acc)
     ((%mov ,dst ,src)
      (+ acc 1))))
@@ -619,7 +625,7 @@
   (assert-true "untouched else-branch subtree in if is shared via eq?"
                (eq? untouched-else (cadddr (caddr core-out)))))
 
-;; 15.4 Unchanged and partially modified LIR (L_lir_raw -> L_lir_canonical) preserves eq? sharing
+;; 15.4 Unchanged and partially modified LIR (L_test_lir_with_nop -> L_lir_core) preserves eq? sharing
 (let* ((untouched-fn '(%lir-function L_unchanged (params (a)) (frame-size 8)
                         (body
                           (%block L_entry (a)
@@ -648,9 +654,9 @@
                                (%mov %tmp2 5)
                                (%return %tmp2)))))
        (lir-part-out (test-lir-nop-to-inc lir-part-in)))
-  (assert-true "L_lir_canonical pass with no matching rules returns eq? root AST"
+  (assert-true "L_lir_core pass with no matching rules returns eq? root AST"
                (eq? lir-noop-in lir-noop-out))
-  (assert-false "L_lir_canonical pass with partial rewrite allocates new root"
+  (assert-false "L_lir_core pass with partial rewrite allocates new root"
                 (eq? lir-part-in lir-part-out))
   (assert-true "untouched %lir-function in %lir-functions is shared via eq?"
                (eq? untouched-fn (cadr (cadddr lir-part-out))))
@@ -1281,7 +1287,7 @@
      (cons `(%inc-mem %sp ,off) rest))))
 
 ;; 20.2 Top-level (fuse-window-rules ...) in define-pass
-(define-pass test-pass-lir-peephole : L_lir_raw (lir) -> L_lir_canonical ()
+(define-pass test-pass-lir-peephole : L_lir_core (lir) -> L_lir_core ()
   (entry InstructionList)
   (fuse-window-rules
     test-rule-lir-self-mov-elim
@@ -1327,7 +1333,7 @@
                                         (%load %tmp2 %sp 8))))
 
 ;; 20.3 Inline NT clause with (fuse-window-rules ...)
-(define-pass test-pass-inline-window : L_lir_raw (lir) -> L_lir_canonical ()
+(define-pass test-pass-inline-window : L_lir_core (lir) -> L_lir_core ()
   (InstructionList (insts)
     (fuse-window-rules
       test-rule-lir-self-mov-elim
@@ -1385,7 +1391,7 @@
   (InstWindow
     (((%w-pong ,x) . ,rest) (cons (list '%w-ping x) rest))))
 
-(define-pass test-pass-win-loop : L_lir_raw (lir) -> L_lir_canonical ()
+(define-pass test-pass-win-loop : L_lir_core (lir) -> L_lir_core ()
   (fuse-window-rules rule-win-ping rule-win-pong))
 
 ;; Test circular rewrite termination: must finish without hang
@@ -1956,7 +1962,7 @@
     (((%mov ,r ,r) . ,rest)
      rest)))
 
-(define-pass test-pass-direct-window : L_lir_raw (lir) -> L_lir_canonical ()
+(define-pass test-pass-direct-window : L_lir_core (lir) -> L_lir_core ()
   (entry InstructionList)
   (fuse-window-rules test-direct-guard-rule))
 

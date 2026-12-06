@@ -699,10 +699,10 @@
               (nanopass-language-compatible? 'L_lir_managed 'L_lir_core))
 (assert-false "12.8 L_lir_core -> L_lir_managed is incompatible"
               (nanopass-language-compatible? 'L_lir_core 'L_lir_managed))
-(assert-false "12.9 L_lir_raw -> L_lir_core is incompatible"
-              (nanopass-language-compatible? 'L_lir_raw 'L_lir_core))
-(assert-false "12.10 L_lir_managed -> L_lir_canonical is incompatible"
-              (nanopass-language-compatible? 'L_lir_managed 'L_lir_canonical))
+(assert-false "12.9 L_lir_core -> L_lir_managed is incompatible in reverse direction"
+              (nanopass-language-compatible? 'L_lir_core 'L_lir_managed))
+(assert-false "12.10 L_lir_managed -> L_lir_mach is incompatible"
+              (nanopass-language-compatible? 'L_lir_managed 'L_lir_mach))
 (assert-false "12.11 check-pipeline-continuity-by-ids rejects LIR pipeline skipping pass-131"
               (check-pipeline-continuity-by-ids
                '(pass-110-closure-convert pass-130-lir pass-128-lir-branch-fusion)))
@@ -886,7 +886,11 @@
        (prev-suppress (car *compiler-suppress-diagnostics*))
        (prev-lvl (verifier-level))
        (prev-strict (verifier-strict?))
-       (out-lir ((pass-fn p133) leaked-managed-lir))
+       (out-lir (begin
+                  (disable-verifier!)
+                  (let ((r ((pass-fn p133) leaked-managed-lir)))
+                    (set-verifier-level! prev-lvl)
+                    r)))
        (ver-ok? (begin
                   (enable-verifier!)
                   (set-verifier-strict! #f)

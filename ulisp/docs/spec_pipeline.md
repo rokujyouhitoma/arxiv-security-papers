@@ -339,7 +339,7 @@ flowchart LR
 - **Middle-End / LIR 層 (`L_mir_ssa` / `L_lir_mach` / `L_lir_core` 合流)**:
   - Scheme 経路: `L_lifted` (または `L-Residual-ANF`) $\xrightarrow{\text{Pass 130}}$ `L_lir_managed` $\xrightarrow{\text{Pass 131}}$ `L_lir_core` $\xrightarrow{\text{Pass 132}}$ `L_mir_ssa`（仮想レジスタ SSA）$\xrightarrow{\text{Pass 132b}}$ `L_lir_mach`（物理レジスタ機械 LIR、`L_lir_core` 互換サブセット）
   - 統一 Core LIR 最適化 (#981): **`L_lir_core`** $\xrightarrow{\text{run-lir-core-fixpoint-pipeline}}$ **`L_lir_core`**（検証には `verify-core-lir` / `validate-core-lir` を強制し、`L_lir_managed` 命令残存ゼロを保証）
-  - *注（レガシー互換スキーマ階層）*: `L_lir_raw` $\to$ `L_lir_canonical` は旧系統スキーマ定義（`lir/lir_lang.scm`）として `lir_verifier.scm` の汎用 Tier-1 構文検査（`L_lir_canonical?`）および内部 `define-pass` ルール用に残置されている（Pass Manager のパイプライン遷移互換判定からは除外）。
+  - *注（レガシースキーマ廃止・4 層方言統一 — Issue #1021）*: 旧 `L_lir_raw` $\to$ `L_lir_canonical` スキーマ定義は廃止され、すべての内部 `define-pass`・バリデータ・テストは現役 4 層方言（`L_lir_managed` / `L_lir_core` / `L_mir_ssa` / `L_lir_mach`）へ統一済み。
 - **Backend 層 (低水準・ターゲット命令表現)**:
   - `L_asm_x86` / `L_asm_aarch64` / Portable ANSI C99 (`backend/160_backend_c.scm`)
 

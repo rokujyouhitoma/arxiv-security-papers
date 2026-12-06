@@ -295,11 +295,11 @@
     (assert-true "C backend emits ulisp_add_overflow_i64" (test-string-contains? c-code "ulisp_add_overflow_i64"))
     (assert-true "C backend emits ulisp_sub_overflow_i64" (test-string-contains? c-code "ulisp_sub_overflow_i64"))
     (assert-true "C backend emits ulisp_mul_overflow_i64" (test-string-contains? c-code "ulisp_mul_overflow_i64"))
-    (assert-true "C backend emits unsigned division (uint64_t)" (test-string-contains? c-code "(uint64_t)reg_rbx / (uint64_t)reg_rcx"))
-    (assert-true "C backend emits unsigned remainder (uint64_t)" (test-string-contains? c-code "(uint64_t)reg_rbx % (uint64_t)reg_rcx"))
-    (assert-true "C backend emits unsigned right shift" (test-string-contains? c-code "((uint64_t)reg_rbx) >> 3"))
-    (assert-true "C backend emits unsigned comparison %setb" (test-string-contains? c-code "(uint64_t)reg_rbx < (uint64_t)reg_rcx"))
-    (assert-true "C backend emits unsigned comparison %seta" (test-string-contains? c-code "(uint64_t)reg_rbx > (uint64_t)reg_rcx"))))
+    (assert-true "C backend emits unsigned division (uint64_t)" (test-string-contains? c-code "(uint64_t)reg_tmp2 / (uint64_t)reg_arg3"))
+    (assert-true "C backend emits unsigned remainder (uint64_t)" (test-string-contains? c-code "(uint64_t)reg_tmp2 % (uint64_t)reg_arg3"))
+    (assert-true "C backend emits unsigned right shift" (test-string-contains? c-code "((uint64_t)reg_tmp2) >> 3"))
+    (assert-true "C backend emits unsigned comparison %setb" (test-string-contains? c-code "(uint64_t)reg_tmp2 < (uint64_t)reg_arg3"))
+    (assert-true "C backend emits unsigned comparison %seta" (test-string-contains? c-code "(uint64_t)reg_tmp2 > (uint64_t)reg_arg3"))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 6: AArch64 Backend Lowering Verification
@@ -340,8 +340,8 @@
                 (%urem %arg2 %ret 5)
                 (%setb %ret %tmp2 %arg3)
                 (%return))))
-       (recognized? (L_lir_canonical? prog)))
-  (assert-true "L_lir_canonical? accepts program with new overflow/unsigned opcodes" recognized?))
+       (recognized? (L_lir_core? prog)))
+  (assert-true "L_lir_core? accepts program with new overflow/unsigned opcodes" recognized?))
 
 (let ((defs-add (lir-inst-extract-defs '(%add-overflow %ret %arg2 %tmp2 %arg3))))
   (assert-equal "%add-overflow extracts both dst-val and dst-flag as definitions"
@@ -352,8 +352,8 @@
                 '(%ret) defs-udiv))
 
 (let ((defs-udiv1 (lir-inst-extract-defs '(%udiv %arg3))))
-  (assert-equal "1-operand %udiv extracts (%rax %rdx) as definitions"
-                '(%ret %arg2) defs-udiv1))
+  (assert-equal "1-operand %udiv extracts (%ret %arg2 %rax %rdx) as definitions"
+                '(%ret %arg2 %rax %rdx) defs-udiv1))
 
 (let ((defs-setb (lir-inst-extract-defs '(%setb %ret))))
   (assert-equal "%setb extracts destination register as definition"

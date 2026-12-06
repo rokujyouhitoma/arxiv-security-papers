@@ -221,7 +221,7 @@
                        (lambda (ln) (vector-set! box 0 (cons ln (vector-ref box 0))))
                        (lambda () (emit-x86-64 p 'none)))
                      (reverse (vector-ref box 0))))))
-    (sbi-assert-true "2.3e Typed LIR (L_lir_canonical) disk round-trip equal"
+    (sbi-assert-true "2.3e Typed LIR (L_lir_core) disk round-trip equal"
                      (sbi-equal? lir-prog lir-rt))
     (sbi-assert-true "2.3f x86-64 assembly emitted from deserialized .sbi LIR matches original 100%"
                      (sbi-equal? (cap-asm lir-prog) (cap-asm lir-rt)))
@@ -243,8 +243,8 @@
        (asm-lir-rt (sbi-deserialize (sbi-serialize asm-lir 'lir))))
   (sbi-assert-true "2.4a %inline-asm LIR program round-trips identically"
                    (sbi-equal? asm-lir asm-lir-rt))
-  (sbi-assert-true "2.4b Deserialized %inline-asm LIR passes L_lir_canonical? and validate-lir"
-                   (and (L_lir_canonical? asm-lir-rt)
+  (sbi-assert-true "2.4b Deserialized %inline-asm LIR passes L_lir_managed? and validate-lir"
+                   (and (L_lir_managed? asm-lir-rt)
                         (validate-lir asm-lir-rt)))
   (sbi-assert-equal "2.4c Deserialized %inline-asm LIR executes identically on VM (42)"
                     42

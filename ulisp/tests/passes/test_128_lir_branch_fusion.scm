@@ -95,7 +95,7 @@
         (set-booleans (filter (lambda (i) (and (pair? i) (eq? (car i) '%set-boolean))) main-body)))
     (assert-true "define-pass lir-fuse-branches emits %jump-cond" (pair? jump-conds))
     (assert-true "define-pass lir-fuse-branches eliminates %set-boolean" (null? set-booleans))
-    (assert-true "fused program satisfies L_lir_canonical schema" (L_lir_canonical? fused))))
+    (assert-true "fused program satisfies L_lir_core schema" (L_lir_core? fused))))
 
 ;; Test 4: C99 Pattern B1/B2/B3/B4 correctness and O(N) large Scheme body scaling (Issue #938)
 (let* ((c99-ir (list '%lir-program

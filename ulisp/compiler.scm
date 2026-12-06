@@ -1775,8 +1775,6 @@
     (unparse-L_mir_ssa . "unparse-L_mir_ssa")
     (parse-L_lir_mach . "parse-L_lir_mach")
     (unparse-L_lir_mach . "unparse-L_lir_mach")
-    (L_lir_raw . "L_lir_raw")
-    (L_lir_canonical . "L_lir_canonical")
     (L_asm_x86 . "L_asm_x86")
     (L_asm_aarch64 . "L_asm_aarch64")
     (L_x86_64 . "L_x86_64")
@@ -1844,8 +1842,6 @@
     (L_lir_managed? . "L_lir_managed?")
     (L_mir_ssa? . "L_mir_ssa?")
     (L_lir_mach? . "L_lir_mach?")
-    (L_lir_raw? . "L_lir_raw?")
-    (L_lir_canonical? . "L_lir_canonical?")
     (L_asm_x86? . "L_asm_x86?")
     (L_asm_aarch64? . "L_asm_aarch64?")
     (%program . "%program")
@@ -4274,7 +4270,7 @@
   (:writes 'none)
   (:clobbers 'none)
   (:mem-effect 'none)
-  (:summary "何もしない疑似命令（レガシー `L_lir_raw` 用）"))
+  (:summary "何もしない疑似命令（テスト用レガシー拡張）"))
 
 (define-lir-op %loc
   (:category 'misc)
@@ -16220,7 +16216,7 @@
   #f)
 
 (define (lir-tv-eligible-lang? lang)
-  (if (memq lang '(L_mir_ssa L_lir_core L_lir_mach L_lir_canonical)) #t #f))
+  (if (memq lang '(L_mir_ssa L_lir_core L_lir_mach)) #t #f))
 
 (define (pass-vm-tv-verify-step! pass-id src-ir tgt-ir)
   (let ((n (verify-each-pass-vm-vectors)))
@@ -26139,7 +26135,7 @@
 ;;;   2. Bounded ULEB128 / SLEB128 varint codecs & UTF-8 codecs
 ;;;   3. Topological Acyclic DAG IR Serializer / Deserializer (".sbi" v2)
 ;;;      covering CST, HIR (L_src/L_core), MIR (L_anf/L_lifted), Typed LIR
-;;;      (L_lir_core/L_lir_canonical including %inline-asm), <source-span>,
+;;;      (L_lir_core/L_lir_managed/L_lir_mach including %inline-asm), <source-span>,
 ;;;      and <binding> records
 ;;;   4. Precompiled Header (PCH) dependency SHA-256 cache validation
 ;;;   5. Multi-module LIR Link-Time Optimization (LTO) merger
@@ -41483,23 +41479,18 @@
         (sra-transform-expr program esc '() #f))))
 ;;; =======================================================================
 ;;; ULisp Compiler: Low-Level IR (LIR) Language Specifications
-;;; Active Pipeline Dialects: L_lir_managed -> L_lir_core (Issues #835, #979)
-;;; Legacy Schema Dialects:   L_lir_raw -> L_lir_canonical (Issue #593)
-;;; Conforms to DSN-33, DSN-38 Architecture Specifications & Issues #593, #753, #826, #835, #979
+;;; Active Pipeline Dialects: L_lir_managed -> L_lir_core -> L_mir_ssa -> L_lir_mach (Issues #835, #966, #979, #1017, #1021)
+;;; Conforms to DSN-33, DSN-38 Architecture Specifications & Issues #753, #826, #835, #966, #979, #1017, #1021
 ;;; =======================================================================
 ;;; Formal intermediate language definitions using Nanopass DSL (define-language):
 ;;; - L_lir_core:      Active Pure Core Machine LIR without GC, tagging, or managed
-;;;                    runtime opcodes. Target for C frontends and Pass 131 output,
-;;;                    and the common IR for Pass 132 / Pass 128 / Pass 133.
+;;;                    runtime opcodes or x86 physical register names. Target for C
+;;;                    frontends and Pass 131 output, and the common IR for Pass 132/128/133.
 ;;; - L_lir_managed:   Active Managed Runtime Dialect LIR extending L_lir_core with
 ;;;                    GC allocation (%alloc / %managed-alloc), boxing (%box-*),
 ;;;                    write barriers, and continuation opcodes (Pass 130 output -> Pass 131 input).
-;;; - L_lir_raw:       [Legacy / Deprecated] Pre-Issue #835 unseparated LIR grammar
-;;;                    retained only for legacy unit tests and as parent of L_lir_canonical;
-;;;                    excluded from Pass Manager pipeline compatibility (Issue #979).
-;;; - L_lir_canonical: [Legacy Schema Dialect] L_lir_raw minus (%nop), retained for
-;;;                    Tier-1 general LIR schema checks (L_lir_canonical? in lir_verifier.scm),
-;;;                    internal define-pass catamorphisms, and serialization tests.
+;;; - L_mir_ssa:       Virtual-Register Braun SSA Middle-End IR (Issue #966).
+;;; - L_lir_mach:      Physical-Register Machine LIR extending L_mir_ssa (Issues #966, #1017).
 ;;; =======================================================================
 
 ;;; -----------------------------------------------------------------------
@@ -41883,251 +41874,6 @@
        (%sar opnd %rcx))))
 
 ;;; -----------------------------------------------------------------------
-;;; 3. L_lir_raw: [Legacy / Deprecated] Unseparated Low-Level IR Schema
-;;;    Not used in active Pass Manager transitions (see L_lir_managed/L_lir_core).
-;;; -----------------------------------------------------------------------
-(define-language L_lir_raw
-  (entry Program)
-  (terminals
-    (symbol (x lbl var cond_op sp_lbl mty))
-    (integer (n offset shift frame_size tag si cnt bitmap line col al_val abi_info))
-    (string (str fn_name))
-    (boolean (bool_val)))
-  (Register (reg)
-    %ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
-    %tmp0 %tmp1 %tmp2 %tmp3
-    %hp %hlim %env %fp %sp %ret8
-    %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
-    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
-    %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
-    %r8  %r9  %r10 %r11 %r12 %r13 %r14 %r15 %al
-    %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
-    %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15
-    (%reg x)
-    (%reg mty x)
-    (%freg x))
-  (StackSlot (stk)
-    (%stack offset))
-  (MemRef (mem)
-    (%mem reg offset)
-    (%mem reg reg))
-  (LValue (lval)
-    reg
-    stk
-    mem)
-  (Operand (opnd)
-    lval
-    n
-    lbl)
-  (AsmOutSpec (asm_out)
-    (lval str)
-    (x str)
-    (x str lval))
-  (AsmInSpec (asm_in)
-    (opnd str)
-    (x str opnd))
-  (AsmClobber (asm_clob)
-    str
-    x)
-  (AsmClause (asm_clause)
-    (:outputs (asm_out ...))
-    (:inputs (asm_in ...))
-    (:clobbers (asm_clob ...))
-    (:volatile? bool_val))
-  (Inst (inst)
-    ;; Pseudo / Raw-Only Instructions
-    (%nop)
-
-    ;; Debug & Source Location
-    (%loc n line col)
-
-    ;; Control Flow
-    (%label lbl)
-    (%block lbl (x ...) inst ...)
-    (%jump lbl)
-    (%jump lbl (opnd ...))
-    (%jump-if-false reg lbl)
-    (%jump-if-false reg lbl (opnd ...))
-    (%jump-if reg lbl1 (opnd1 ...) lbl2 (opnd2 ...))
-    (%jump-cond cond_op lbl)
-    (%jump-cond str lbl)
-    (%jump-if-zero lbl)
-    (%direct-jump lbl)
-    (%switch opnd lbl (opnd ...) (sc ...))
-    (%switch opnd lbl (sc ...))
-    (%return)
-    (%return opnd)
-
-    ;; Calls & ABI
-    (%c-call fn_name shift)
-    (%c-call fn_name shift al_val)
-    (%c-call fn_name shift al_val abi_info)
-    (%c-call fn_name shift bool_val abi_info)
-    (%call-foreign fn_name shift)
-    (%call-foreign fn_name shift al_val)
-    (%call-foreign fn_name shift al_val abi_info)
-    (%call-foreign fn_name shift bool_val abi_info)
-    (%call-indirect reg shift)
-    (%call-indirect reg shift al_val)
-    (%call-indirect reg shift al_val abi_info)
-    (%call-indirect reg shift bool_val abi_info)
-    (%call-closure shift)
-    (%call-closure shift sp_lbl)
-    (%call-closure shift str)
-    (%direct-call lbl shift)
-    (%direct-call lbl shift sp_lbl)
-    (%direct-call lbl shift str)
-    (%direct-call lbl shift sp_lbl abi_info)
-    (%direct-call lbl shift str abi_info)
-    (%direct-call lbl shift bool_val abi_info)
-    (%dispatch-consumer si1 si2 shift)
-
-    ;; Memory & Data Transfer
-    (%mov lval opnd)
-    (%load reg1 reg2 offset)
-    (%store reg1 offset opnd)
-    (%load-byte-zx reg1 reg2 offset)
-    (%store-byte reg1 offset opnd)
-    (%push reg)
-    (%pop reg)
-    (%code-ref reg lbl)
-    (%code-ref reg str)
-    (%str-ref reg lbl)
-    (%str-ref reg str)
-    (%global-ref reg var)
-    (%global-addr reg var)
-    (%global-set! var reg)
-
-    ;; Arithmetic / Logic / Primitives
-    (%add opnd1 opnd2)
-    (%raw-add opnd1 opnd2)
-    (%sub opnd1 opnd2)
-    (%raw-sub opnd1 opnd2)
-    (%imul opnd1 opnd2)
-    (%raw-mul opnd1 opnd2)
-    (%neg opnd)
-    (%inc opnd)
-    (%cqo)
-    (%idiv opnd)
-    (%shl opnd shift)
-    (%shl opnd %arg3)
-    (%shr opnd shift)
-    (%shr opnd %arg3)
-    (%shr reg opnd shift)
-    (%shr reg opnd %arg3)
-    (%sar opnd shift)
-    (%sar opnd %arg3)
-    (%bit-and opnd1 opnd2)
-    (%bit-or opnd1 opnd2)
-    (%bit-xor opnd1 opnd2)
-    (%cmp opnd1 opnd2)
-    (%raw-cmp opnd1 opnd2)
-    (%set-boolean opnd cond_op)
-    (%box-fixnum opnd1 opnd2)
-    (%unbox-fixnum opnd1 opnd2)
-
-    ;; Overflow-Checked Arithmetic & Unsigned Operations (Issue #828)
-    (%add-overflow reg1 reg2 opnd1 opnd2)
-    (%sub-overflow reg1 reg2 opnd1 opnd2)
-    (%mul-overflow reg1 reg2 opnd1 opnd2)
-    (%udiv opnd)
-    (%udiv reg opnd1 opnd2)
-    (%urem opnd)
-    (%urem reg opnd1 opnd2)
-    (%setb reg)
-    (%setb reg opnd1 opnd2)
-    (%setbe reg)
-    (%setbe reg opnd1 opnd2)
-    (%seta reg)
-    (%seta reg opnd1 opnd2)
-    (%setae reg)
-    (%setae reg opnd1 opnd2)
-    (%load-typed mty reg1 reg2 offset)
-    (%store-typed mty reg1 offset opnd)
-    (%fmov reg1 reg2)
-    (%fadd opnd1 opnd2)
-    (%fsub opnd1 opnd2)
-    (%fmul opnd1 opnd2)
-    (%fdiv opnd1 opnd2)
-    (%fcmp opnd1 opnd2)
-    (%box-flonum opnd1 opnd2)
-    (%unbox-flonum opnd1 opnd2)
-    (%fneg mty reg1 opnd2)
-    (%fpext mty reg1 opnd2)
-    (%fptrunc mty reg1 opnd2)
-    (%sitofp reg1 opnd2)
-    (%uitofp reg1 opnd2)
-    (%fptosi reg1 opnd2)
-    (%fptoui reg1 opnd2)
-    (%bitcast-f64-to-i64 reg1 opnd2)
-    (%bitcast-i64-to-f64 reg1 opnd2)
-    (%fcmp-oeq reg1 opnd2 opnd3)
-    (%fcmp-une reg1 opnd2 opnd3)
-    (%fcmp-olt reg1 opnd2 opnd3)
-    (%fcmp-ole reg1 opnd2 opnd3)
-    (%fcmp-ogt reg1 opnd2 opnd3)
-    (%fcmp-oge reg1 opnd2 opnd3)
-    (%trunc mty reg1 opnd2)
-    (%zext mty reg1 opnd2)
-    (%sext mty reg1 opnd2)
-    (%syscall)
-    (%syscall si)
-    (%memory-fence)
-    (%safepoint-poll)
-    (%atomic-cas! reg1 reg2 reg3)
-    (%inline-asm str asm_clause ...)
-
-    ;; Runtime / GC / CC / Values
-    (%alloc opnd n tag)
-    (%alloc opnd n tag si)
-    (%alloc-stack opnd offset tag)
-    (%capture-cc lbl si)
-    (%push-handler lbl si1 si2)
-    (%pop-handler si)
-    (%raise)
-    (%set-values-count cnt)
-    (%store-values-buf si cnt))
-  (StringEntry (se)
-    (lbl str)
-    (lbl (bytes n ...))
-    (str1 str2))
-  (DataChunk (dc)
-    n
-    (zero n)
-    (reloc lbl offset))
-  (DataEntry (de)
-    (bss lbl al_val n)
-    (bytes lbl al_val dc ...))
-  (SafepointEntry (sm)
-    (lbl frame_size bitmap)
-    (str frame_size bitmap))
-  (SwitchCase (sc)
-    (opnd lbl)
-    (opnd lbl (opnd ...)))
-  (AliasEntry (ae)
-    (lbl1 lbl2 bool_val))
-  (MetaClause (mc)
-    (weak-fns (lbl ...))
-    (weak-data (lbl ...))
-    (aliases (ae ...))
-    (top-asm (str ...)))
-  (FunctionDecl (f)
-    (%lir-function lbl (params (x ...)) (frame-size frame_size) (body inst ...)))
-  (MainDecl (m)
-    (%lir-main (frame-size frame_size) (body inst ...)))
-  (Program (p)
-    (%lir-program (strings (se ...)) (stackmaps (sm ...)) (%lir-functions f ...) m mc ...)
-    (%lir-program (strings (se ...)) (data (de ...)) (stackmaps (sm ...)) (%lir-functions f ...) m mc ...)))
-
-;;; -----------------------------------------------------------------------
-;;; 4. L_lir_canonical: [Legacy Schema Dialect] Post-Peephole Schema (L_lir_raw - %nop)
-;;;    Retained for Tier-1 schema checks (L_lir_canonical?) and internal define-pass rules.
-;;; -----------------------------------------------------------------------
-(define-language L_lir_canonical
-  (extends L_lir_raw)
-  (entry Program)
-  (Inst (inst)
-    (- (%nop))))
 ;;; =======================================================================
 ;;; ULisp Compiler: Canonical LIR Specification Verifier & Boundary Validator
 ;;; Conforms to DSN-33 Architecture Specification & Issue #589
@@ -43799,9 +43545,11 @@
                             (f-loop (cdr fs)))))
                  (lir-valid-main? main-clause known-fn-set)
                  (if (and (>= (verifier-level) 3)
-                          (assq 'L_lir_canonical (nanopass-get-languages)))
-                     (if (not (nanopass-ast-valid? 'L_lir_canonical prog))
-                         (lir-report-error "Program violates L_lir_canonical schema invariants" prog)
+                          (assq 'L_lir_core (nanopass-get-languages)))
+                     (if (not (or (nanopass-ast-valid? 'L_lir_core prog)
+                                  (nanopass-ast-valid? 'L_lir_mach prog)
+                                  (nanopass-ast-valid? 'L_lir_managed prog)))
+                         (lir-report-error "Program violates L_lir_core/L_lir_mach/L_lir_managed schema invariants" prog)
                          #t)
                      #t)))))))))
 
@@ -46430,7 +46178,7 @@
 ;;; Nanopass DSL Pass: lir-fuse-branches (fuse-window-rules)
 ;;; -----------------------------------------------------------------------
 
-(define-pass %lir-fuse-branches-window : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass %lir-fuse-branches-window : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-fuse-cmp-branch-invert
     rule-lir-fuse-set-boolean-branch
@@ -61990,36 +61738,36 @@
      (cons (list '%store-typed ty '%sp off src)
            (cons i1 (cons (list '%bitcast-i64-to-f64 dst src) rest))))))
 
-(define-pass lir-peephole-window-pass-1 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-1 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-self-mov-elim
     rule-lir-self-fmov-elim
     rule-lir-roundtrip-mov-elim))
 
-(define-pass lir-peephole-window-pass-2 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-dead-reg-overwrite-elim
     rule-lir-store-load-forward))
 
-(define-pass lir-peephole-window-pass-2b : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2b : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-f64-store-load-forward))
 
-(define-pass lir-peephole-window-pass-2c : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2c : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-f64-to-int-bitcast-forward))
 
-(define-pass lir-peephole-window-pass-2d : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-2d : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-int-to-f64-bitcast-forward))
 
-(define-pass lir-peephole-window-pass-3 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-3 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-jump-next-label-elim
     rule-lir-identity-arith-elim
     rule-lir-identity-mul-elim))
 
-(define-pass lir-peephole-window-pass-4 : L_lir_canonical (ir) -> L_lir_canonical ()
+(define-pass lir-peephole-window-pass-4 : L_lir_core (ir) -> L_lir_core ()
   (fuse-window-rules
     rule-lir-box-unbox-elim
     rule-lir-redundant-loc-elim
@@ -63779,11 +63527,15 @@
 
 (define (lower-lir-reg r)
   (case r
-    ((%rax) 'rax) ((%rbx) 'rbx) ((%rcx) 'rcx) ((%rdx) 'rdx)
-    ((%rsi) 'rsi) ((%rdi) 'rdi) ((%rbp) 'rbp) ((%rsp) 'rsp)
-    ((%r8)  'r8)  ((%r9)  'r9)  ((%r10) 'r10) ((%r11) 'r11)
-    ((%r12) 'r12) ((%r13) 'r13) ((%r14) 'r14) ((%r15) 'r15)
-    ((%al)  'al)
+    ((%rax %ret)  'rax) ((%rbx %tmp2) 'rbx) ((%rcx %arg3) 'rcx) ((%rdx %arg2) 'rdx)
+    ((%rsi %arg1) 'rsi) ((%rdi %arg0) 'rdi) ((%rbp %fp)   'rbp) ((%rsp %sp)   'rsp)
+    ((%r8  %arg4) 'r8)  ((%r9  %arg5) 'r9)  ((%r10 %tmp0) 'r10) ((%r11 %tmp1) 'r11)
+    ((%r12 %hp)   'r12) ((%r13 %env)  'r13) ((%r14 %hlim) 'r14) ((%r15 %tmp3) 'r15)
+    ((%al  %ret8) 'al)
+    ((%f0)  'xmm0)  ((%f1)  'xmm1)  ((%f2)  'xmm2)  ((%f3)  'xmm3)
+    ((%f4)  'xmm4)  ((%f5)  'xmm5)  ((%f6)  'xmm6)  ((%f7)  'xmm7)
+    ((%f8)  'xmm8)  ((%f9)  'xmm9)  ((%f10) 'xmm10) ((%f11) 'xmm11)
+    ((%f12) 'xmm12) ((%f13) 'xmm13) ((%f14) 'xmm14) ((%f15) 'xmm15)
     (else r)))
 
 (define (lower-lir-opnd opnd)
@@ -63815,22 +63567,22 @@
 (define (lower-lir-reg8 r)
   (let ((sym (if (and (pair? r) (eq? (car r) '%reg)) (cadr r) r)))
     (case sym
-      ((%rax rax %al al) 'al)
-      ((%rbx rbx %bl bl) 'bl)
-      ((%rcx rcx %cl cl) 'cl)
-      ((%rdx rdx %dl dl) 'dl)
-      ((%rsi rsi %sil sil) 'sil)
-      ((%rdi rdi %dil dil) 'dil)
-      ((%rbp rbp %bpl bpl) 'bpl)
-      ((%rsp rsp %spl spl) 'spl)
-      ((%r8  r8  %r8b r8b) 'r8b)
-      ((%r9  r9  %r9b r9b) 'r9b)
-      ((%r10 r10 %r10b r10b) 'r10b)
-      ((%r11 r11 %r11b r11b) 'r11b)
-      ((%r12 r12 %r12b r12b) 'r12b)
-      ((%r13 r13 %r13b r13b) 'r13b)
-      ((%r14 r14 %r14b r14b) 'r14b)
-      ((%r15 r15 %r15b r15b) 'r15b)
+      ((%rax rax %al al %ret %ret8) 'al)
+      ((%rbx rbx %bl bl %tmp2)      'bl)
+      ((%rcx rcx %cl cl %arg3)      'cl)
+      ((%rdx rdx %dl dl %arg2)      'dl)
+      ((%rsi rsi %sil sil %arg1)    'sil)
+      ((%rdi rdi %dil dil %arg0)    'dil)
+      ((%rbp rbp %bpl bpl %fp)      'bpl)
+      ((%rsp rsp %spl spl %sp)      'spl)
+      ((%r8  r8  %r8b r8b %arg4)    'r8b)
+      ((%r9  r9  %r9b r9b %arg5)    'r9b)
+      ((%r10 r10 %r10b r10b %tmp0)  'r10b)
+      ((%r11 r11 %r11b r11b %tmp1)  'r11b)
+      ((%r12 r12 %r12b r12b %hp)    'r12b)
+      ((%r13 r13 %r13b r13b %env)   'r13b)
+      ((%r14 r14 %r14b r14b %hlim)  'r14b)
+      ((%r15 r15 %r15b r15b %tmp3)  'r15b)
       (else 'al))))
 
 (define (canonical-x86-set-cc cc)

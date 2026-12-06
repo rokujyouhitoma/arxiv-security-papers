@@ -129,8 +129,8 @@
         16)))
   (ia-assert-true "L_lir_core? accepts %inline-asm with +r / r / cc / :volatile?"
                   (L_lir_core? prog-basic))
-  (ia-assert-true "L_lir_canonical? accepts %inline-asm"
-                  (L_lir_canonical? prog-basic))
+  (ia-assert-true "L_lir_managed? accepts %inline-asm"
+                  (L_lir_managed? prog-basic))
   (ia-assert-true "validate-lir accepts valid %inline-asm program"
                   (validate-lir prog-basic)))
 
@@ -289,7 +289,7 @@
        (opt-res (lir-peephole-optimize prog-opt))
        (opt-body (cdr (assq 'body (cdr (assq '%lir-main (cdr opt-res)))))))
   (ia-assert-true "Pass 133 preserves volatile %inline-asm and blocks stale forwarding (=999)"
-                  (and (L_lir_canonical? opt-res)
+                  (and (L_lir_core? opt-res)
                        (let has-asm? ((is opt-body))
                          (and (pair? is)
                               (or (and (pair? (car is)) (eq? (caar is) '%inline-asm))
@@ -309,8 +309,8 @@
                (:inputs ((a "r") (b "r")))
                (:clobbers ("cc"))))))
        (generated (generate-lir src-prog)))
-  (ia-assert-true "generate-lir lowers %inline-asm to valid L_lir_canonical"
-                  (and (L_lir_canonical? generated)
+  (ia-assert-true "generate-lir lowers %inline-asm to valid L_lir_managed"
+                  (and (L_lir_managed? generated)
                        (validate-lir generated)))
   (ia-assert-equal "generate-lir lowered %inline-asm executes correctly on LIR VM (17+25=42)"
                    42

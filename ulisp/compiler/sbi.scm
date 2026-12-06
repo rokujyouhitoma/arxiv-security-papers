@@ -7,7 +7,7 @@
 ;;;   2. Bounded ULEB128 / SLEB128 varint codecs & UTF-8 codecs
 ;;;   3. Topological Acyclic DAG IR Serializer / Deserializer (".sbi" v2)
 ;;;      covering CST, HIR (L_src/L_core), MIR (L_anf/L_lifted), Typed LIR
-;;;      (L_lir_core/L_lir_canonical including %inline-asm), <source-span>,
+;;;      (L_lir_core/L_lir_managed/L_lir_mach including %inline-asm), <source-span>,
 ;;;      and <binding> records
 ;;;   4. Precompiled Header (PCH) dependency SHA-256 cache validation
 ;;;   5. Multi-module LIR Link-Time Optimization (LTO) merger

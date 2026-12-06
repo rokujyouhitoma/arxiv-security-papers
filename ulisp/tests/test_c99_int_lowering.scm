@@ -312,7 +312,7 @@ int main(void) {
        (lir (c99-compile-string-to-lir src "call_order.c"))
        (opt (lir-peephole-optimize lir))
        (vm (make-lir-vm)))
-  (assert-true "6.3a call order program satisfies L_lir_canonical?" (L_lir_canonical? opt))
+  (assert-true "6.3a call order program satisfies L_lir_core?" (L_lir_core? opt))
   (lir-vm-load! vm opt)
   (lir-vm-run! vm)
   ;; bump(1)->1 (g_log=1); x->2; x+=3->5; bump(4)->14
@@ -363,7 +363,7 @@ int main(void) {
                     (string=? (substring s 0 7) ".L_sh_s"))))
             ((pair? x) (or (scan (car x)) (scan (cdr x))))
             (else #f)))))
-  (assert-true "6.4a variable shift program satisfies L_lir_canonical?" (L_lir_canonical? opt))
+  (assert-true "6.4a variable shift program satisfies L_lir_core?" (L_lir_core? opt))
   (assert-false "6.4b variable shifts emit zero barrel-shifter sh_skip labels" has-sh-skip?)
   (lir-vm-load! vm opt)
   (lir-vm-run! vm)

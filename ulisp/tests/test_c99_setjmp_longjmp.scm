@@ -386,7 +386,7 @@ int main(void) {
   (assert-true "4.5 LIR verifier validates builtin __ulisp_setjmp / __ulisp_longjmp %inline-asm & peephole preserves barrier"
                (and (L_lir_core? lir-prog)
                     (validate-core-lir lir-prog)
-                    (L_lir_canonical? opt-lir)
+                    (L_lir_core? opt-lir)
                     (validate-core-lir opt-lir)))
   (assert-equal "4.6 Non-volatile locals survive longjmp across Braun SSA, Pass 133 peephole & VM execution (55+4+5=64)"
                 64

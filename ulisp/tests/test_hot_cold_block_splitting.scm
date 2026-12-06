@@ -85,8 +85,8 @@
                no-hot-after-ret?)
   (assert-equal "1.4 hot path has 0 unconditional jumps to *_done" 0 hot-jump-done)
   (assert-equal "1.5 hot path has 0 unconditional jumps to *_cont" 0 hot-jump-cont)
-  (assert-true "1.6 L_lir_canonical? holds after splitting"
-               (L_lir_canonical? lir))
+  (assert-true "1.6 L_lir_managed? holds after splitting"
+               (L_lir_managed? lir))
   (assert-true "1.7 lir-split-hot-cold-blocks is idempotent (eq?)"
                (eq? (lir-split-hot-cold-blocks lir) lir))
   (assert-equal "1.8 calc evaluates correctly on LIR VM (tagged 4*(38+22)=240? let's check)"

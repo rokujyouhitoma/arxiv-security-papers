@@ -1312,7 +1312,7 @@
   #f)
 
 (define (lir-tv-eligible-lang? lang)
-  (if (memq lang '(L_mir_ssa L_lir_core L_lir_mach L_lir_canonical)) #t #f))
+  (if (memq lang '(L_mir_ssa L_lir_core L_lir_mach)) #t #f))
 
 (define (pass-vm-tv-verify-step! pass-id src-ir tgt-ir)
   (let ((n (verify-each-pass-vm-vectors)))

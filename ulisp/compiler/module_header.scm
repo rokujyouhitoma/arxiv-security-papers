@@ -132,8 +132,6 @@
   unparse-L_mir_ssa
   parse-L_lir_mach
   unparse-L_lir_mach
-  L_lir_raw
-  L_lir_canonical
   L_asm_x86
   L_asm_aarch64
   L_x86_64
@@ -157,8 +155,6 @@
   lir-abstract-reg->x86
   lir-lower-abstract-regs-to-x86
   lir-verify-no-x86-physical-regs
-  L_lir_raw?
-  L_lir_canonical?
   L_asm_x86?
   L_asm_aarch64?
   string-append2

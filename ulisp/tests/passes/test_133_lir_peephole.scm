@@ -79,7 +79,7 @@
                 '((%label L1) (%return))
                 out))
 
-;; 9. Full define-pass integration with L_lir_canonical schema validation
+;; 9. Full define-pass integration with L_lir_core schema validation
 (let* ((orig (make-test-program '((%mov %ret %ret)
                                   (%add %ret 0)
                                   (%jump L1)
@@ -91,8 +91,8 @@
   (assert-equal "full pass optimizes main body"
                 '((%label L1) (%return))
                 body)
-  (assert-true "optimized program satisfies L_lir_canonical schema"
-               (L_lir_canonical? opt)))
+  (assert-true "optimized program satisfies L_lir_core schema"
+               (L_lir_core? opt)))
 
 ;; 10. Verification of peephole optimization on functions
 (let* ((fn (list '%lir-function
@@ -113,8 +113,8 @@
   (assert-equal "function body optimized with peephole"
                 '((%return))
                 fn-body)
-  (assert-true "function optimization satisfies L_lir_canonical schema"
-               (L_lir_canonical? opt)))
+  (assert-true "function optimization satisfies L_lir_core schema"
+               (L_lir_core? opt)))
 
 ;; 11. Distance-independent Store-Reload forwarding (distance = 2 instructions in between)
 (let* ((in-insts '((%store %sp 8 %ret)
@@ -397,8 +397,8 @@
   (assert-equal "call barrier invalidates extension state conservatively"
                 in-call
                 (optimize-peephole-fixpoint in-call))
-  (assert-true "program with (%shr %rax %rcx) satisfies L_lir_canonical?"
-               (L_lir_canonical? (lir-peephole-optimize rcx-prog))))
+  (assert-true "program with (%shr %ret %arg3) satisfies L_lir_core?"
+               (L_lir_core? (lir-peephole-optimize rcx-prog))))
 
 ;; 23. Issue #961: Arbitrary-distance forwarding, CFG-DSE across <=6-arg calls, and call-free linear scan
 (let* ((prog-cons-like
@@ -439,8 +439,8 @@
        (opt-cfg-sp (cadr (assq 'stackmaps (cdr opt-cfg)))))
   (assert-false "linear scan eliminates [rsp -8] store & reload across lowered alloc"
                 has-rsp-mem?)
-  (assert-true "linear scan output satisfies L_lir_canonical?"
-               (L_lir_canonical? opt-cons))
+  (assert-true "linear scan output satisfies L_lir_core?"
+               (L_lir_core? opt-cons))
   (assert-equal "CFG-DSE drops unread -24 spill before <=6-arg call & prunes dead stackmap bit"
                 '((%mov %ret 0) (%direct-call foo 32 sp_dead) (%mov %ret 4) (%return %ret))
                 opt-cfg-body)
