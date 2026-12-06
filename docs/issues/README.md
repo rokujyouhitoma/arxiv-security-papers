@@ -8,11 +8,20 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
+| **1030** | ULisp VM 呼び出しフレームのフラット配列・ゼロアロケーション化 | Feature | In Progress | [1030-zero-alloc-call-frames-for-ulisp-vm-bytecode-interpreter.md](1030-zero-alloc-call-frames-for-ulisp-vm-bytecode-interpreter.md) |
+| **1031** | 真の階層型 JIT（Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブ昇格）実装 | Feature | New | [1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md](1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md) |
+| **1032** | ULisp CNG モードの R7RS 適合率向上（610/923 → 730+/923） | Feature | New | [1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md](1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md) |
+| **1033** | `ulisp-jit --no-jit`（`eval-core-anf`）長時間ループ耐性強化と TCO 環境フレーム再利用 | Feature | New | [1033-eliminate-no-jit-eval-core-anf-loop-timeout-and-add-tco-reuse.md](1033-eliminate-no-jit-eval-core-anf-loop-timeout-and-add-tco-reuse.md) |
+| **1034** | R7RS Phase R1: 既存 stdlib 手続きの `eval` / `eval-core-anf` 環境バインディング一括補完＆省略可能引数対応 | Feature | In Progress | [1034-export-r7rs-stdlib-bindings-and-optional-args-to-eval-core-anf.md](1034-export-r7rs-stdlib-bindings-and-optional-args-to-eval-core-anf.md) |
+| **1035** | R7RS Phase R2: R7RS Reader（`#true`/`#false` 境界・datum ラベル）＆ Unicode 文字・文字列ケース折りたたみ強化 | Feature | In Progress | [1035-enhance-r7rs-reader-datum-labels-and-unicode-char-string-folding.md](1035-enhance-r7rs-reader-datum-labels-and-unicode-char-string-folding.md) |
+| **1036** | R7RS Phase R3: 局所マクロ（`let-syntax` / `letrec-syntax`）および動的 `define-record-type` の展開接続 | Feature | New | [1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md](1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md) |
+| **1037** | R7RS Phase R4: 数値塔述語・例外ハンドラ／型述語・`delay`/`force`・循環 `list?` のエッジケース修正 | Feature | New | [1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md](1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1029** | ULisp CNG (JIT) の初回起動・初期化固定コスト削減（~35ms → <8ms） | Feature | 2026-12-06 | [1029-reduce-ulisp-cng-cold-startup-overhead-below-8ms.md](closed/1029-reduce-ulisp-cng-cold-startup-overhead-below-8ms.md) |
 | **1028** | 統合ネイティブ実行系（`ulisp-jit` ⇄ `ulisp-cng` 統合）および JIT 着脱オプション実装 | Feature | 2026-12-06 | [1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md](closed/1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md) |
 | **1027** | `lib/eval.scm` および `bin/ulisp-jit`（`mini-eval` 廃止）の共通フロントエンド＋Core ANF 意味論 SSOT への移植（SSOT Phase 3） | Feature | 2026-12-06 | [1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md](closed/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md) |
 | **1026** | Core ANF ステージ多相評価器（意味論 SSOT）の確立と第 1・第 2・第 3 二村射影の統合（SSOT Phase 2） | Feature | 2026-12-06 | [1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md](closed/1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md) |

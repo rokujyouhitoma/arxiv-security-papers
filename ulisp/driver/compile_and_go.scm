@@ -27,9 +27,13 @@
   (set-car! *cng-host-export-map* sym-map)
   (if sym-map
       (set-host-extern-symbol-pred!
-       (lambda (sym)
-         (and (symbol? sym)
-              (symbol-map-contains? sym-map (mangle-gvar-label sym)))))
+       (if (procedure? sym-map)
+           (lambda (sym)
+             (and (symbol? sym)
+                  (if (sym-map (mangle-gvar-label sym)) #t #f)))
+           (lambda (sym)
+             (and (symbol? sym)
+                  (symbol-map-contains? sym-map (mangle-gvar-label sym))))))
       (set-host-extern-symbol-pred! #f)))
 
 (define (cng-set-host-heap-hooks! hooks)
@@ -248,69 +252,96 @@
                             (or changed? (not (eq? expanded next-needed)))))
                     (loop (cdr bs) next-needed changed?))))))))
 
+(define *cng-io-flush-syms*
+  '(display write write-simple write-shared newline write-char write-u8
+    write-string write-bytevector flush-output-port
+    port-display port-write port-write-simple port-write-shared
+    port-newline port-write-char port-write-u8 port-write-string
+    port-write-bytevector port-write-bytevector-range port-flush-output
+    sys-write sys-flush))
+
+(define (%cng-expr-may-output? x)
+  (cond
+    ((symbol? x) (if (memq x *cng-io-flush-syms*) #t #f))
+    ((pair? x) (or (%cng-expr-may-output? (car x)) (%cng-expr-may-output? (cdr x))))
+    (else #f)))
+
 (define (%cng-compile-native-slab-with-fenv expr env-alist fenv)
   (let* ((filtered-env (%cng-filter-env-alist expr env-alist))
          (wrapped (if (null? filtered-env)
                       expr
                       (case-a-wrap-env-bindings expr filtered-env)))
-         (flushed (list 'let (list (list '__cng_r wrapped))
-                        '(flush-output-port)
-                        '__cng_r))
+         (needs-flush? (or (pair? filtered-env) (%cng-expr-may-output? wrapped)))
+         (flushed (if needs-flush?
+                      (list 'let (list (list '__cng_r wrapped))
+                            '(flush-output-port)
+                            '__cng_r)
+                      wrapped))
          (comp (%cng-compile-to-asm-lines-with-fenv flushed 'none fenv))
          (asm-lines (cadr comp))
-         (probe (assemble-x86-lines-at-base asm-lines 'measure))
-         (rx-len (list-ref probe 5))
-         (rw-len (list-ref probe 6))
-         (total-len (+ rx-len rw-len)))
-    (if (or (<= rx-len 0) (> rx-len *cng-max-code-bytes*)
-            (<= total-len 0) (> total-len *cng-max-slab-bytes*))
-        (list '%cng-error
-              (make-case-a-error 'cng-code-limit
-                                 "CWE-400: Compile-and-Go slab size exceeds bound"
-                                 total-len))
-        (let* ((slab-ptr (sys-mmap-32bit total-len))
-               (slab-addr (%to-fixnum slab-ptr)))
-          (if (<= slab-addr 0)
-              (list '%cng-error
-                    (make-case-a-error 'cng-mmap-error
-                                       "sys-mmap-32bit failed for JIT slab"
-                                       slab-addr))
-              (let ((asm-res (assemble-x86-lines-at-base-with-externs
-                              asm-lines slab-addr (car *cng-host-export-map*))))
-                (if (and (pair? asm-res)
-                         (memq (car asm-res) '(%asm-unresolved-symbol %asm-reloc-overflow)))
-                    (begin
-                      (sys-munmap slab-ptr total-len)
+         (slab-box (cons #f '()))
+         (len-box (cons 0 '()))
+         (alloc-cb
+          (lambda (rx-len rw-len total-len)
+            (if (or (<= rx-len 0) (> rx-len *cng-max-code-bytes*)
+                    (<= total-len 0) (> total-len *cng-max-slab-bytes*))
+                (list '%cng-error
+                      (make-case-a-error 'cng-code-limit
+                                         "CWE-400: Compile-and-Go slab size exceeds bound"
+                                         total-len))
+                (let* ((slab-ptr (sys-mmap-32bit total-len))
+                       (slab-addr (%to-fixnum slab-ptr)))
+                  (if (<= slab-addr 0)
                       (list '%cng-error
-                            (make-case-a-error 'cng-reloc-error
-                                               (if (eq? (car asm-res) '%asm-unresolved-symbol)
-                                                   "CWE-829: Unresolved external symbol in JIT slab"
-                                                   "JIT slab 32-bit relocation overflow")
-                                               (cadr asm-res))))
-                    (let* ((text-bv (list-ref asm-res 0))
-                           (rodata-bv (list-ref asm-res 1))
-                           (data-bv (list-ref asm-res 2))
-                           (entry-off (list-ref asm-res 4))
-                           (heap-limit-off (list-ref asm-res 7))
-                           (final-r12-off (list-ref asm-res 8)))
-                      (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
-                      (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
-                      (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
-                      (let ((mret (sys-mprotect slab-ptr rx-len 5)))
-                        (if (not (= mret 0))
-                            (begin
-                              (sys-munmap slab-ptr total-len)
-                              (list '%cng-error
-                                    (make-case-a-error 'cng-mprotect-error
-                                                       "sys-mprotect(RX) failed for JIT slab"
-                                                       mret)))
-                            (list '%cng-native-compiled
-                                  slab-ptr
-                                  total-len
-                                  entry-off
-                                  text-bv
-                                  heap-limit-off
-                                  final-r12-off)))))))))))
+                            (make-case-a-error 'cng-mmap-error
+                                               "sys-mmap-32bit failed for JIT slab"
+                                               slab-addr))
+                      (begin
+                        (set-car! slab-box slab-ptr)
+                        (set-car! len-box total-len)
+                        (list '%cng-slab slab-ptr slab-addr)))))))
+         (asm-res (assemble-x86-lines-at-base-with-externs
+                   asm-lines alloc-cb (car *cng-host-export-map*))))
+    (if (and (pair? asm-res)
+             (memq (car asm-res) '(%cng-error %asm-unresolved-symbol %asm-reloc-overflow)))
+        (begin
+          (if (and (car slab-box) (> (car len-box) 0))
+              (sys-munmap (car slab-box) (car len-box)))
+          (if (eq? (car asm-res) '%cng-error)
+              asm-res
+              (list '%cng-error
+                    (make-case-a-error 'cng-reloc-error
+                                       (if (eq? (car asm-res) '%asm-unresolved-symbol)
+                                           "CWE-829: Unresolved external symbol in JIT slab"
+                                           "JIT slab 32-bit relocation overflow")
+                                       (cadr asm-res)))))
+        (let* ((slab-ptr (car slab-box))
+               (total-len (car len-box))
+               (text-bv (list-ref asm-res 0))
+               (rodata-bv (list-ref asm-res 1))
+               (data-bv (list-ref asm-res 2))
+               (entry-off (list-ref asm-res 4))
+               (rx-len (list-ref asm-res 5))
+               (heap-limit-off (list-ref asm-res 7))
+               (final-r12-off (list-ref asm-res 8)))
+          (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
+          (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
+          (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
+          (let ((mret (sys-mprotect slab-ptr rx-len 5)))
+            (if (not (= mret 0))
+                (begin
+                  (sys-munmap slab-ptr total-len)
+                  (list '%cng-error
+                        (make-case-a-error 'cng-mprotect-error
+                                           "sys-mprotect(RX) failed for JIT slab"
+                                           mret)))
+                (list '%cng-native-compiled
+                      slab-ptr
+                      total-len
+                      entry-off
+                      text-bv
+                      heap-limit-off
+                      final-r12-off)))))))
 
 (define (%cng-compile-native-slab expr env-alist)
   (%cng-compile-native-slab-with-fenv expr env-alist #f))

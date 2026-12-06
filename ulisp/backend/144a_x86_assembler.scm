@@ -2515,14 +2515,28 @@
                     rx-len rw-len
                     (slab-offset-for "ulisp_heap_limit")
                     (slab-offset-for "ulisp_final_r12"))
-              (let ((text-bv (make-bytevector text-len 0))
-                    (rodata-bv (make-bytevector rodata-len 0))
-                    (data-bv (make-bytevector data-len 0))
-                    ;; Virtual Addresses
-                    (vaddr-text-base (if slab-base slab-base (+ 4194304 176)))
-                    (vaddr-rodata-base (if slab-base (+ slab-base rodata-off) (+ (+ 4194304 176) text-len)))
-                    (vaddr-data-base (if slab-base (+ slab-base rx-len) 6291456))
-                    (vaddr-bss-base (if slab-base (+ (+ slab-base rx-len) bss-off) (+ 6291456 data-len))))
+              (let* ((slab-alloc (if (procedure? slab-base)
+                                     (slab-base rx-len rw-len (+ rx-len rw-len))
+                                     #f))
+                     (alloc-err? (and (pair? slab-alloc) (eq? (car slab-alloc) '%cng-error)))
+                     (eff-ptr (if (and (pair? slab-alloc) (eq? (car slab-alloc) '%cng-slab))
+                                  (cadr slab-alloc)
+                                  #f))
+                     (eff-base (cond
+                                 ((and (pair? slab-alloc) (eq? (car slab-alloc) '%cng-slab))
+                                  (caddr slab-alloc))
+                                 ((procedure? slab-base) #f)
+                                 (else slab-base))))
+                (if alloc-err?
+                    slab-alloc
+                    (let ((text-bv (make-bytevector text-len 0))
+                          (rodata-bv (make-bytevector rodata-len 0))
+                          (data-bv (make-bytevector data-len 0))
+                          ;; Virtual Addresses
+                          (vaddr-text-base (if eff-base eff-base (+ 4194304 176)))
+                          (vaddr-rodata-base (if eff-base (+ eff-base rodata-off) (+ (+ 4194304 176) text-len)))
+                          (vaddr-data-base (if eff-base (+ eff-base rx-len) 6291456))
+                          (vaddr-bss-base (if eff-base (+ (+ eff-base rx-len) bss-off) (+ 6291456 data-len))))
 
           ;; Copy text bytes
           (let loop ((ops (reverse text-ops)) (off 0))
@@ -2603,11 +2617,13 @@
                                     (adj (if (pair? (cdr (cddddr rel))) (cadr (cddddr rel)) 0))
                                     (local-entry (symbol-map-get sym-map sym))
                                     (ext-entry (if (and (not local-entry) ext-sym-map)
-                                                   (symbol-map-get ext-sym-map sym)
+                                                   (if (procedure? ext-sym-map)
+                                                       (ext-sym-map sym)
+                                                       (symbol-map-get ext-sym-map sym))
                                                    #f))
                                     (unresolved-nonweak? (and (not local-entry)
                                                               (not ext-entry)
-                                                              (integer? slab-base)
+                                                              (integer? eff-base)
                                                               (not (member sym (car weak-box))))))
                                (if unresolved-nonweak?
                                    (list '%asm-unresolved-symbol sym)
@@ -2631,7 +2647,7 @@
                                               (let* ((patch-vaddr (+ vaddr-text-base patch-off))
                                                      (next-ip (+ patch-vaddr 4))
                                                      (diff (- target-vaddr next-ip)))
-                                                (if (and (integer? slab-base)
+                                                (if (and (integer? eff-base)
                                                          (or (< diff -2147483648) (> diff 2147483647)))
                                                     (list '%asm-reloc-overflow sym diff)
                                                     (begin
@@ -2644,7 +2660,7 @@
                                                      (diff (if (= sym-vaddr 0)
                                                                (- 0 next-ip)
                                                                (- target-vaddr next-ip))))
-                                                (if (and (integer? slab-base)
+                                                (if (and (integer? eff-base)
                                                          (or (< diff -2147483648) (> diff 2147483647)))
                                                     (list '%asm-reloc-overflow sym diff)
                                                     (begin
@@ -2675,19 +2691,20 @@
             ;; Return tuple
             (if (pair? reloc-res)
                 reloc-res
-                (if slab-base
+                (if eff-base
                     (list text-bv rodata-bv data-bv bss-len
                           (or (slab-offset-for "scheme_entry") 0)
                           rx-len rw-len
                           (slab-offset-for "ulisp_heap_limit")
-                          (slab-offset-for "ulisp_final_r12"))
+                          (slab-offset-for "ulisp_final_r12")
+                          eff-ptr)
                     (list text-bv rodata-bv data-bv bss-len (if (= entry-off -1) 0 entry-off)
                           (reverse (car file-table-box))
                           (reverse (car line-table-box))
                           sym-table
                           (reverse (car globl-box))
                           (reverse (car weak-box))
-                          (reverse (car types-box)))))))))))))
+                          (reverse (car types-box)))))))))))))))
 
 (define (assemble-x86-lines-core raw-lines slab-base)
   (assemble-x86-lines-core-with-externs raw-lines slab-base #f))
