@@ -243,6 +243,7 @@
   set-lir-core-fixpoint-max-iterations!
   lir-core-fixpoint-pass-id?
   run-lir-core-fixpoint-pipeline
+  run-registered-pass
   lvn-all
   anf-all
   reset-last-resolved-scope-tree!

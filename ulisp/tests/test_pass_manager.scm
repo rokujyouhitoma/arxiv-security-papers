@@ -1044,4 +1044,66 @@
   (assert-false "14.26 build-pipeline -O0 excludes -O2 MIR SSA opts"
                 (memq 'pass-132a-mir-sccp o0-ids)))
 
+;; 14.27..14.29 Issue #1020: C99 -O2 passes (133h..133m) registered in Pass Manager
+(let* ((c99-ids '(pass-133h-c99-local-addr-fold
+                  pass-133i-c99-static-inline
+                  pass-133j-c99-diamond-slot-joins
+                  pass-133k-c99-ebb-heap-cse
+                  pass-133l-c99-stack-slot-coloring
+                  pass-133m-c99-stack-slot-forward))
+       (o2-ids (map pass-id (build-pipeline 2 '()))))
+  (assert-true "14.27 C99 -O2 passes (133h..133m) registered with category c99-opt, opt 2, L_lir_core->L_lir_core"
+               (let loop ((ids c99-ids))
+                 (if (null? ids)
+                     #t
+                     (let ((d (lookup-pass (car ids))))
+                       (and d
+                            (eq? (pass-category d) 'c99-opt)
+                            (= (pass-opt-level d) 2)
+                            (eq? (pass-in-lang d) 'L_lir_core)
+                            (eq? (pass-out-lang d) 'L_lir_core)
+                            (not (memq (car ids) o2-ids))
+                            (loop (cdr ids))))))))
+
+(let ((sample-ir '(%lir-program
+                   (strings ())
+                   (stackmaps ())
+                   (%lir-functions)
+                   (%lir-main
+                    (frame-size 16)
+                    (body
+                     (%mov %ret 1)
+                     (%mov %tmp2 %ret)
+                     (%cmp %tmp2 1)
+                     (%jump-cond je .L_then_1020)
+                     (%mov %ret 0)
+                     (%return %ret)
+                     (%label .L_then_1020)
+                     (%mov %ret 42)
+                     (%return %ret))))))
+  (reset-pipeline-options!)
+  (disable-pass! 'pass-133l-c99-stack-slot-coloring)
+  (assert-true "14.28 run-registered-pass respects disable-pass! and preserves input identity"
+               (eq? sample-ir (run-registered-pass 'pass-133l-c99-stack-slot-coloring sample-ir)))
+  (reset-pipeline-options!)
+  (reset-pass-timings!)
+  (enable-pipeline-time-passes!)
+  (let* ((out (run-c99-o2-fixpoint-pipeline sample-ir))
+         (timed-ids (map pass-timing-id (get-pass-timings)))
+         (stats (analysis-cache-stats))
+         (recomps (cdr (assq 'recomputations stats)))
+         (invs (cdr (assq 'invalidations stats))))
+    (assert-true "14.29 run-c99-o2-fixpoint-pipeline records timings for 133h..133m and analysis stats"
+                 (and (pair? out)
+                      (memq 'pass-133h-c99-local-addr-fold timed-ids)
+                      (memq 'pass-133i-c99-static-inline timed-ids)
+                      (memq 'pass-133j-c99-diamond-slot-joins timed-ids)
+                      (memq 'pass-133k-c99-ebb-heap-cse timed-ids)
+                      (memq 'pass-133l-c99-stack-slot-coloring timed-ids)
+                      (memq 'pass-133m-c99-stack-slot-forward timed-ids)
+                      (> recomps 0)
+                      (> invs 0))))
+  (reset-pipeline-options!)
+  (reset-pass-timings!))
+
 (test-end "Unified Pass Manager")

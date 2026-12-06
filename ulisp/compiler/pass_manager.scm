@@ -2368,6 +2368,37 @@
       (lambda (lir) (lir-pass-133g-reg-coalesce lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
       (list ':preserves '(cfg-dominators loop-info)
             ':invalidates '(variable-liveness))))
+  ;; C99 -O2 Post-Inline / EBB / Stack-Slot Optimization Passes (Issue #1020)
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133h-c99-local-addr-fold "C99 LIR Local Stack Address Deref Folding" 'c99-opt 2
+      (lambda (lir) (lir-fold-local-stack-addr-derefs lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':invalidates '(variable-liveness alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133i-c99-static-inline "C99 LIR Intra-TU Static Function Inlining" 'c99-opt 2
+      (lambda (lir) (lir-inline-static-c99-functions lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':invalidates '(cfg-dominators loop-info variable-liveness reaching-defs alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133j-c99-diamond-slot-joins "C99 LIR Diamond Stack-Slot Join Elimination" 'c99-opt 2
+      (lambda (lir) (lir-elim-diamond-slot-joins lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':requires '(cfg-dominators)
+            ':invalidates '(cfg-dominators loop-info variable-liveness reaching-defs alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133k-c99-ebb-heap-cse "C99 LIR EBB Heap Load CSE" 'c99-opt 2
+      (lambda (lir) (lir-ebb-heap-cse lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':requires '(alias-sets)
+            ':preserves '(cfg-dominators)
+            ':invalidates '(variable-liveness))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133l-c99-stack-slot-coloring "C99 LIR Global Stack-Slot Coloring" 'c99-opt 2
+      (lambda (lir) (lir-color-stack-slots-in-ir lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':requires '(variable-liveness)
+            ':preserves '(cfg-dominators)
+            ':invalidates '(variable-liveness alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-133m-c99-stack-slot-forward "C99 LIR Post-Coloring Stack-Slot Forwarding" 'c99-opt 2
+      (lambda (lir) (lir-forward-stack-slots-in-ir lir)) 'core-lir 'L_lir_core 'L_lir_core '(pass-130-lir) #f
+      (list ':preserves '(cfg-dominators)
+            ':invalidates '(variable-liveness alias-sets))))
   ;; Execute external pluggable pass initialization hooks (e.g. Synapse Reduction Safepoints)
   (let loop ((hooks (car *pass-registry-init-hooks*)))
     (if (not (null? hooks))
@@ -2377,22 +2408,40 @@
   (init-default-pipeline-registry!)
   #t)
 
+(define (run-registered-pass id ast)
+  (if (null? (car *pass-registry*))
+      (init-default-pass-registry!))
+  (if (null? (car *analysis-property-registry*))
+      (init-default-analysis-properties!))
+  (if (memq id (pipeline-disabled-passes))
+      ast
+      (let ((desc (lookup-pass id)))
+        (if (not desc)
+            (error "run-registered-pass: unknown pass id" id)
+            (run-single-pass desc ast #f #f)))))
+
 (define (run-c99-o2-fixpoint-pipeline lir)
-  (let* ((pre-fold (lir-fold-local-stack-addr-derefs lir))
-         (inlined (lir-fold-local-stack-addr-derefs (lir-inline-static-c99-functions pre-fold)))
+  (let* ((post-ebb-cleanup
+          (lambda (cur base)
+            (if (eq? cur base)
+                base
+                (let* ((c1 (run-registered-pass 'pass-133c-lir-ext-fold cur))
+                       (c2 (run-registered-pass 'pass-133g-lir-reg-coalesce c1)))
+                  (if (memq 'pass-133e-lir-dse (pipeline-disabled-passes))
+                      c2
+                      (lir-eliminate-dead-stack-stores-in-ir c2))))))
+         (pre-fold (run-registered-pass 'pass-133h-c99-local-addr-fold lir))
+         (inlined-raw (run-registered-pass 'pass-133i-c99-static-inline pre-fold))
+         (inlined (run-registered-pass 'pass-133h-c99-local-addr-fold inlined-raw))
          (opt0 (run-lir-core-fixpoint-pipeline inlined #t))
-         (opt-ebb (lir-ebb-heap-cse (lir-elim-diamond-slot-joins opt0)))
-         (opt-lir (if (eq? opt-ebb opt0)
-                      opt0
-                      (lir-eliminate-dead-stack-stores-in-ir (lir-pass-133g-reg-coalesce (lir-fold-redundant-extensions-in-ir opt-ebb)))))
-         (colored (lir-color-stack-slots-in-ir opt-lir)))
-    (if (verify-each-pass-vm-vectors)
-        (pass-vm-tv-verify-step! 'pass-133h-stack-slot-coloring opt-lir colored))
-    (let* ((post1 (lir-ebb-heap-cse (lir-elim-diamond-slot-joins (lir-forward-stack-slots-in-ir colored))))
-           (post2 (if (eq? post1 colored)
-                      colored
-                      (lir-eliminate-dead-stack-stores-in-ir (lir-pass-133g-reg-coalesce (lir-fold-redundant-extensions-in-ir post1))))))
-      post2)))
+         (opt-diam (run-registered-pass 'pass-133j-c99-diamond-slot-joins opt0))
+         (opt-ebb (run-registered-pass 'pass-133k-c99-ebb-heap-cse opt-diam))
+         (opt-lir (post-ebb-cleanup opt-ebb opt0))
+         (colored (run-registered-pass 'pass-133l-c99-stack-slot-coloring opt-lir))
+         (fwd (run-registered-pass 'pass-133m-c99-stack-slot-forward colored))
+         (post-diam (run-registered-pass 'pass-133j-c99-diamond-slot-joins fwd))
+         (post1 (run-registered-pass 'pass-133k-c99-ebb-heap-cse post-diam)))
+    (post-ebb-cleanup post1 colored)))
 
 ;;; -----------------------------------------------------------------------
 ;;; 10. Rule-level Auto-Bisect (Delta Debugging) Engine (DSN-33-01 T6.2)

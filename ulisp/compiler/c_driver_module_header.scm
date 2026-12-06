@@ -2698,6 +2698,7 @@
   *static-check-pipeline-passes*
   init-default-pipeline-registry!
   init-default-pass-registry!
+  run-registered-pass
   run-c99-o2-fixpoint-pipeline
   picopass-split-list
   *sbi-magic-0*
