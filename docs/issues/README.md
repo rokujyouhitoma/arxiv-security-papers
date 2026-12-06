@@ -6,10 +6,8 @@
 
 | Issue ID | タイトル | 種別 | ステータス | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
-| **974** | エスケープ解析の関数間要約・TBAA 責務分離および構造体・非エスケープオブジェクトのスカラー置換（SRA）実装 | Feature | New | [974-refactor-alias-escape-and-implement-scalar-replacement-of-aggregates.md](974-refactor-alias-escape-and-implement-scalar-replacement-of-aggregates.md) |
-| **975** | 継続化（Contification）の相互再帰・複数束縛 letrec 拡張および Flonum 関数間アンボックス化強化 | Feature | New | [975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md](975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md) |
-| **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
-| **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
+| **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | In Progress | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
+| **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | In Progress | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1006** | DSN-33-43 Phase I4-1: ステージ多相・FrameDescriptor 対応 Scheme サブセット評価器および S式 PEG 文法の整備 | Feature | New | [1006-implement-scheme-subset-interpreter-and-peg-grammar.md](1006-implement-scheme-subset-interpreter-and-peg-grammar.md) |
 | **1007** | DSN-33-43 Phase I4-2: ケースA コンパイラ∘VM 合成評価器（case-a-compositional-eval）および R7RS eval・.sbi v2 連携統合 | Feature | New | [1007-integrate-case-a-compositional-scheme-interpreter.md](1007-integrate-case-a-compositional-scheme-interpreter.md) |
@@ -31,6 +29,8 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **974** | エスケープ解析の関数間要約・TBAA 責務分離および構造体・非エスケープオブジェクトのスカラー置換（SRA）実装 | Feature | 2026-12-06 | [974-refactor-alias-escape-and-implement-scalar-replacement-of-aggregates.md](closed/974-refactor-alias-escape-and-implement-scalar-replacement-of-aggregates.md) |
+| **975** | 継続化（Contification）の相互再帰・複数束縛 letrec 拡張および Flonum 関数間アンボックス化強化 | Feature | 2026-12-06 | [975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md](closed/975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md) |
 | **1012** | DSN-33 系設計書群の 4 層責務分離・再編および表現統一リファクタリング | Feature | 2026-12-06 | [1012-reorganize-dsn-33-design-docs-into-four-layers.md](closed/1012-reorganize-dsn-33-design-docs-into-four-layers.md) |
 | **1004** | AI 向け ULisp 開発クイックリファレンス（ulisp/docs/dev_cheatsheet.md）の整備 | Docs | 2026-12-06 | [1004-create-ulisp-ai-developer-cheatsheet.md](closed/1004-create-ulisp-ai-developer-cheatsheet.md) |
 | **1003** | コンパイラ標準診断・バイセクトオプション（--dump-after / --fn / --disable-pass）の実装 | Feature | 2026-12-06 | [1003-add-compiler-pass-dump-and-disable-bisect-flags.md](closed/1003-add-compiler-pass-dump-and-disable-bisect-flags.md) |

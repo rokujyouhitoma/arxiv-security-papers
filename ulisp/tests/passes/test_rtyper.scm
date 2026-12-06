@@ -138,4 +138,31 @@
                    ((eq? (car e) 'string-length) #t)
                    (else (or (rec (car e)) (rec (cdr e))))))))
 
+;; Test 9: Flonum Type Lattice & Nested f64 Unboxing Cancellation (Issue #975)
+(reset-type-annotations!)
+(assert-equal "abstract-eval-expr infers flonum for inexact literal"
+              'flonum
+              (abstract-eval-expr 1.5 '()))
+(assert-equal "abstract-eval-prim infers flonum for fl+"
+              'flonum
+              (abstract-eval-prim 'fl+ '(flonum flonum)))
+(assert-equal "abstract-eval-prim infers flonum for mixed + with flonum"
+              'flonum
+              (abstract-eval-prim '+ '(flonum fixnum)))
+
+(let* ((nested-fl '(fl+ (fl* a b) c))
+       (lowered (rtyper-expr nested-fl '())))
+  (assert-equal "nested fl+/fl* cancels intermediate %box-flonum/%unbox-flonum"
+                '(%box-flonum (%fadd (%fmul (%unbox-flonum a) (%unbox-flonum b)) (%unbox-flonum c)))
+                lowered))
+
+(let* ((prog '(%program ((define fl-dot (lambda (x y acc) (fl+ acc (fl* x y)))))
+                        (fl-dot 1.5 2.0 0.5)))
+       (res (rtyper-all prog)))
+  (assert-true "pure flonum function registered in unboxed-flonum-functions"
+               (unboxed-flonum-fn? 'fl-dot))
+  (assert-true "lowered fl-dot contains %fadd and %fmul"
+               (and (occurs-in? '%fadd res)
+                    (occurs-in? '%fmul res))))
+
 (test-end "Pass 090 (S-RTyper Lowering)")

@@ -581,6 +581,15 @@
   (list (cons 'femto (femto-cache-stats))
         (cons 'hash-cons-entries (length (car *nanopass-hash-cons-table*)))))
 
+(define (pm-compute-tbaa-alias ast)
+  (list (cons 'tbaa-classes '(pair closure vector bytevector raw))
+        (cons 'ast-tag (if (pair? ast) (car ast) 'atom))))
+
+(define (pm-compute-escape-summary ast)
+  (if (and (pair? ast) (eq? (car ast) '%program))
+      (compute-interprocedural-escape-summary ast)
+      '()))
+
 (define (init-default-analysis-properties!)
   (register-analysis-property! 'cfg-dominators pm-compute-cfg-dominators '()
                                "Control-flow graph dominator sets")
@@ -592,6 +601,10 @@
                                "Reaching variable definitions across AST/CFG bindings")
   (register-analysis-property! 'alias-sets pm-compute-alias-sets '(reaching-defs)
                                "Pointer/alias sets derived from reaching definitions")
+  (register-analysis-property! 'tbaa-alias pm-compute-tbaa-alias '()
+                               "Type-based alias non-interference classes (Issue #974)")
+  (register-analysis-property! 'escape-summary pm-compute-escape-summary '()
+                               "Interprocedural callee parameter escape summary (Issue #974)")
   (register-analysis-property! 'free-vars pm-compute-free-vars '()
                                "Lexical free variables in AST")
   (register-analysis-property! 'use-counts pm-ast-use-counts '()
@@ -1174,6 +1187,7 @@
     (pass-100-contify . "pass-100-contify")
     (pass-110-closure-convert . "pass-110-closure-convert")
     (pass-120-alias-escape . "pass-120-alias-escape")
+    (pass-121-sra . "pass-121-sra")
     (pass-130-lir . "pass-130-lir")
     (pass-128-lir-branch-fusion . "pass-128-lir-branch-fusion")
     (pass-133-lir-peephole . "pass-133-lir-peephole")
@@ -2093,6 +2107,7 @@
     pass-100-contify
     pass-110-closure-convert
     pass-120-alias-escape
+    pass-121-sra
     pass-130-lir
     pass-131-lower-managed-dialect
     pass-132-mir-ssa
@@ -2229,8 +2244,16 @@
     (make-pass-descriptor 'pass-110-closure-convert "Closure Conversion" 'frontend 0
       (lambda (forms) (closure-convert forms)) 'closure 'L_anf 'L_lifted '(pass-070-anf) #t))
   (register-pass!
-    (make-pass-descriptor 'pass-120-alias-escape "TBAA and Escape Analysis" 'frontend 2
-      (lambda (forms) (alias-escape-all forms)) #f 'L_lifted 'L_lifted '(pass-110-closure-convert) #f))
+    (make-pass-descriptor-with-opts 'pass-120-alias-escape "TBAA and Escape Analysis" 'frontend 2
+      (lambda (forms) (alias-escape-all forms)) #f 'L_lifted 'L_lifted '(pass-110-closure-convert) #f
+      (list ':requires '(escape-summary tbaa-alias)
+            ':preserves '(escape-summary tbaa-alias)
+            ':invalidates '(variable-liveness alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-121-sra "Scalar Replacement of Aggregates (SRA)" 'frontend 2
+      (lambda (forms) (sra-all forms)) #f 'L_lifted 'L_lifted '(pass-120-alias-escape) #f
+      (list ':requires '(escape-summary)
+            ':invalidates '(variable-liveness alias-sets))))
   ;; Middle-End / LIR Passes
   (register-pass!
     (make-pass-descriptor 'pass-130-lir "LIR Lowering and Generation" 'middle 0

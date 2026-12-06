@@ -9,6 +9,7 @@
 
 (define *unboxed-functions* (cons '() '()))
 (define *unboxed-ret-functions* (cons '() '()))
+(define *unboxed-flonum-functions* (cons '() '()))
 (define *rtyper-fact-bucket-count* 256)
 (define *rtyper-facts* (make-vector 256 '()))
 
@@ -18,6 +19,7 @@
 (define (reset-rtyper!)
   (set-car! *unboxed-functions* '())
   (set-car! *unboxed-ret-functions* '())
+  (set-car! *unboxed-flonum-functions* '())
   (let loop ((i 0))
     (if (< i *rtyper-fact-bucket-count*)
         (begin
@@ -57,6 +59,94 @@
 
 (define (unboxed-ret-fn? name)
   (memq name (car *unboxed-ret-functions*)))
+
+(define (record-unboxed-flonum-fn! name)
+  (if (not (memq name (car *unboxed-flonum-functions*)))
+      (set-car! *unboxed-flonum-functions* (cons name (car *unboxed-flonum-functions*)))))
+
+(define (unboxed-flonum-fn? name)
+  (if (memq name (car *unboxed-flonum-functions*)) #t #f))
+
+(define (rtyper-wrap-box-flonum expr)
+  (if (and (pair? expr) (eq? (car expr) '%unbox-flonum) (pair? (cdr expr)))
+      (cadr expr)
+      (list '%box-flonum expr)))
+
+(define (rtyper-wrap-unbox-flonum expr)
+  (if (and (pair? expr) (eq? (car expr) '%box-flonum) (pair? (cdr expr)))
+      (cadr expr)
+      (list '%unbox-flonum expr)))
+
+(define (rtyper-raw-flonum-expr? expr)
+  (and (pair? expr)
+       (memq (car expr) '(%fadd %fsub %fmul %fdiv %unbox-flonum))
+       #t))
+
+(define (rtyper-flonum-op->raw op)
+  (case op
+    ((fl+) '%fadd)
+    ((fl-) '%fsub)
+    ((fl*) '%fmul)
+    ((fl/) '%fdiv)
+    (else #f)))
+
+(define (rtyper-flonum-binop op e1 e2)
+  (let ((raw-op (rtyper-flonum-op->raw op)))
+    (if raw-op
+        (rtyper-wrap-box-flonum
+          (list raw-op
+                (rtyper-wrap-unbox-flonum e1)
+                (rtyper-wrap-unbox-flonum e2)))
+        (list op e1 e2))))
+
+(define (rtyper-pure-flonum-expr? expr allowed-fns depth)
+  (cond
+    ((> depth 32) #f)
+    ((and (number? expr) (inexact? expr)) #t)
+    ((symbol? expr) #t)
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'if)
+     (and (= (length expr) 4)
+          (rtyper-pure-flonum-expr? (caddr expr) allowed-fns (+ depth 1))
+          (rtyper-pure-flonum-expr? (cadddr expr) allowed-fns (+ depth 1))))
+    ((eq? (car expr) 'let)
+     (and (list? (cadr expr))
+          (let loop ((bs (cadr expr)))
+            (or (null? bs)
+                (and (rtyper-pure-flonum-expr? (cadr (car bs)) allowed-fns (+ depth 1))
+                     (loop (cdr bs)))))
+          (rtyper-pure-flonum-expr? (caddr expr) allowed-fns (+ depth 1))))
+    ((memq (car expr) '(fl+ fl- fl* fl/ %fadd %fsub %fmul %fdiv %box-flonum %unbox-flonum))
+     (let loop ((as (cdr expr)))
+       (or (null? as)
+           (and (rtyper-pure-flonum-expr? (car as) allowed-fns (+ depth 1))
+                (loop (cdr as))))))
+    ((memq (car expr) allowed-fns)
+     (let loop ((as (cdr expr)))
+       (or (null? as)
+           (and (rtyper-pure-flonum-expr? (car as) allowed-fns (+ depth 1))
+                (loop (cdr as))))))
+    (else #f)))
+
+(define (rtyper-has-flonum-op? expr)
+  (cond
+    ((not (pair? expr)) #f)
+    ((memq (car expr) '(fl+ fl- fl* fl/ %fadd %fsub %fmul %fdiv)) #t)
+    (else (or (rtyper-has-flonum-op? (car expr))
+              (rtyper-has-flonum-op? (cdr expr))))))
+
+(define (find-pure-flonum-fns candidate-defs)
+  (let* ((cand-names (map car* candidate-defs)))
+    (let loop ((cs candidate-defs) (acc '()))
+      (if (null? cs)
+          (reverse acc)
+          (let* ((c (car cs))
+                 (fn-name (car c))
+                 (lbody (caddr c)))
+            (if (and (rtyper-has-flonum-op? lbody)
+                     (rtyper-pure-flonum-expr? lbody cand-names 0))
+                (loop (cdr cs) (cons fn-name acc))
+                (loop (cdr cs) acc)))))))
 
 (define (unboxed-box-ret-call? op unboxed-fns)
   (let loop ((fs unboxed-fns))
@@ -1043,7 +1133,13 @@
                       (unboxed-names
                        (if (null? cand-defs)
                            '()
-                           (find-pure-int-fns cand-defs (list body) unboxed-fns))))
+                           (find-pure-int-fns cand-defs (list body) unboxed-fns)))
+                      (flonum-names
+                       (if (null? cand-defs)
+                           '()
+                           (find-pure-flonum-fns cand-defs))))
+                 (if (pair? flonum-names)
+                     (for-each record-unboxed-flonum-fn! flonum-names))
                  (if (pair? unboxed-names)
                      (let* ((raw-ctx? (memq '%raw-return-ctx unboxed-fns))
                             (inner-unboxed-fns (append unboxed-names unboxed-fns))
@@ -1112,6 +1208,21 @@
                                     (list 'if t-lt
                                           u-call
                                           '(raise (quote bounds-error)))))))))
+         ((eq? op 'annotate)
+          (let ((ann-ty (cadr expr))
+                (inner (caddr expr)))
+            (if (and (eq? ann-ty 'flonum)
+                     (pair? inner)
+                     (rtyper-flonum-op->raw (car inner))
+                     (= (length (cdr inner)) 2))
+                (rtyper-flonum-binop (car inner)
+                                     (rtyper-expr-scoped (cadr inner) raw-env unboxed-fns)
+                                     (rtyper-expr-scoped (caddr inner) raw-env unboxed-fns))
+                (list 'annotate ann-ty (rtyper-expr-scoped inner raw-env unboxed-fns)))))
+         ((and (rtyper-flonum-op->raw op) (= (length (cdr expr)) 2))
+          (rtyper-flonum-binop op
+                               (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns)
+                               (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns)))
          ((binop-prim? op)
           (rtyper-binop op (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns) raw-env))
          ((unboxed-box-ret-call? op unboxed-fns)
@@ -1139,7 +1250,8 @@
           ;; General procedure call or primitive: ensure any raw values passed to tagged callees are boxed
           (let ((compiled-args (map (lambda (e) (rtyper-expr-scoped e raw-env unboxed-fns)) (cdr expr))))
             (cond
-              ((memq op '(%box-fixnum %unbox-fixnum %raw-add %raw-sub %raw-mul %direct-call))
+              ((memq op '(%box-fixnum %unbox-fixnum %raw-add %raw-sub %raw-mul
+                          %box-flonum %unbox-flonum %fadd %fsub %fmul %fdiv %direct-call))
                (cons op compiled-args))
               ((and (memq op '(vector-ref string-ref bytevector-u8-ref))
                     (pair? compiled-args)
@@ -1179,8 +1291,13 @@
             (top-pure-int-fns
              (if (or (module-mode?) (allow-extern-symbols?))
                  '()
-                 (find-pure-int-fns top-fn-defs (cons main defs) '()))))
+                 (find-pure-int-fns top-fn-defs (cons main defs) '())))
+            (top-pure-flonum-fns
+             (if (or (module-mode?) (allow-extern-symbols?))
+                 '()
+                 (find-pure-flonum-fns top-fn-defs))))
        ;; 3. Register unboxed top-level functions
+       (for-each record-unboxed-flonum-fn! top-pure-flonum-fns)
        (for-each (lambda (fn-name)
                    (record-unboxed-fn! fn-name)
                    (record-unboxed-ret-fn! fn-name))

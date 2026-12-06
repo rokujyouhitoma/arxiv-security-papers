@@ -14,6 +14,7 @@
 (define (type-top) 'top)
 (define (type-fixnum) 'fixnum)
 (define (type-fixnum-range min-val max-val) (list 'fixnum min-val max-val))
+(define (type-flonum) 'flonum)
 (define (type-boolean) 'boolean)
 (define (type-pair car-t cdr-t) (list 'pair car-t cdr-t))
 (define (type-null) 'null)
@@ -29,6 +30,7 @@
       (and (pair? t) (eq? (car t) 'fixnum))))
 (define (type-has-range? t)
   (and (pair? t) (eq? (car t) 'fixnum) (= (length t) 3)))
+(define (type-flonum? t) (eq? t 'flonum))
 (define (type-range-min t) (cadr t))
 (define (type-range-max t) (caddr t))
 
@@ -310,28 +312,36 @@
 
 ;;; Arithmetic abstract transfer functions
 (define (abstract-eval-arith op t1 t2)
-  (if (and (type-fixnum? t1) (type-fixnum? t2))
-      (if (and (type-has-range? t1) (type-has-range? t2))
-          (let ((min1 (type-range-min t1))
-                (max1 (type-range-max t1))
-                (min2 (type-range-min t2))
-                (max2 (type-range-max t2)))
-            (if (and (integer? min1) (<= min1 536870911) (>= min1 -536870911)
-                     (integer? max1) (<= max1 536870911) (>= max1 -536870911)
-                     (integer? min2) (<= min2 536870911) (>= min2 -536870911)
-                     (integer? max2) (<= max2 536870911) (>= max2 -536870911))
-                (case op
-                  ((+) (type-fixnum-range (+ min1 min2) (+ max1 max2)))
-                  ((-) (type-fixnum-range (- min1 max2) (- max1 min2)))
-                  ((*) (type-fixnum))
-                  (else (type-fixnum)))
-                (type-fixnum)))
-          (type-fixnum))
-      (type-fixnum)))
+  (cond
+    ((or (type-flonum? t1) (type-flonum? t2))
+     (type-flonum))
+    ((and (type-fixnum? t1) (type-fixnum? t2))
+     (if (and (type-has-range? t1) (type-has-range? t2))
+         (let ((min1 (type-range-min t1))
+               (max1 (type-range-max t1))
+               (min2 (type-range-min t2))
+               (max2 (type-range-max t2)))
+           (if (and (integer? min1) (<= min1 536870911) (>= min1 -536870911)
+                    (integer? max1) (<= max1 536870911) (>= max1 -536870911)
+                    (integer? min2) (<= min2 536870911) (>= min2 -536870911)
+                    (integer? max2) (<= max2 536870911) (>= max2 -536870911))
+               (case op
+                 ((+) (type-fixnum-range (+ min1 min2) (+ max1 max2)))
+                 ((-) (type-fixnum-range (- min1 max2) (- max1 min2)))
+                 ((*) (type-fixnum))
+                 (else (type-fixnum)))
+               (type-fixnum)))
+         (type-fixnum)))
+    (else (type-fixnum))))
 
 ;;; Primitive procedure abstract evaluation
 (define (abstract-eval-prim op arg-types)
   (cond
+    ;; Flonum arithmetic & conversions
+    ((memq op '(fl+ fl- fl* fl/ flabs flsqrt flsin flcos fltan flexp fllog
+                flfloor flceiling fltruncate flround inexact exact->inexact
+                %box-flonum %fadd %fsub %fmul %fdiv))
+     (type-flonum))
     ;; Arithmetic
     ((memq op '(+ - * modulo quotient / bitwise-and bitwise-ior bitwise-arithmetic-shift))
      (let ((t1 (if (pair? arg-types) (car arg-types) (type-top)))
@@ -340,7 +350,8 @@
     ((memq op '(fxadd1 fxsub1 %to-raw %to-fixnum))
      (type-fixnum))
     ;; Predicates -> Boolean
-    ((memq op '(= < <= > >= eq? eqv? char=? boolean=? symbol=? zero? fixnum? integer? number? exact? exact-integer? inexact? real? rational? complex? boolean? char? null? not symbol? pair? procedure? string? list? eof-object?))
+    ((memq op '(= < <= > >= fl=? fl<? fl<=? fl>? fl>=? flonum?
+                eq? eqv? char=? boolean=? symbol=? zero? fixnum? integer? number? exact? exact-integer? inexact? real? rational? complex? boolean? char? null? not symbol? pair? procedure? string? list? eof-object?))
      (type-boolean))
     ;; Data structure primitives
     ((eq? op 'cons)
@@ -374,11 +385,13 @@
 ;;; Abstract evaluation of arbitrary ANF expression
 (define (abstract-eval-expr expr env)
   (cond
-    ;; Integer literal
+    ;; Numeric literal (fixnum or flonum)
     ((number? expr)
      (if (%annot-exact-fixnum? expr)
          (type-fixnum-range expr expr)
-         (type-top)))
+         (if (inexact? expr)
+             (type-flonum)
+             (type-top))))
     ;; Boolean literal
     ((boolean? expr)
      (type-boolean))
@@ -401,7 +414,9 @@
          ((number? datum)
           (if (%annot-exact-fixnum? datum)
               (type-fixnum-range datum datum)
-              (type-top)))
+              (if (inexact? datum)
+                  (type-flonum)
+                  (type-top))))
          ((boolean? datum) (type-boolean))
          ((char? datum) (type-char))
          ((string? datum) (type-string))

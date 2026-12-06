@@ -14366,6 +14366,15 @@
   (list (cons 'femto (femto-cache-stats))
         (cons 'hash-cons-entries (length (car *nanopass-hash-cons-table*)))))
 
+(define (pm-compute-tbaa-alias ast)
+  (list (cons 'tbaa-classes '(pair closure vector bytevector raw))
+        (cons 'ast-tag (if (pair? ast) (car ast) 'atom))))
+
+(define (pm-compute-escape-summary ast)
+  (if (and (pair? ast) (eq? (car ast) '%program))
+      (compute-interprocedural-escape-summary ast)
+      '()))
+
 (define (init-default-analysis-properties!)
   (register-analysis-property! 'cfg-dominators pm-compute-cfg-dominators '()
                                "Control-flow graph dominator sets")
@@ -14377,6 +14386,10 @@
                                "Reaching variable definitions across AST/CFG bindings")
   (register-analysis-property! 'alias-sets pm-compute-alias-sets '(reaching-defs)
                                "Pointer/alias sets derived from reaching definitions")
+  (register-analysis-property! 'tbaa-alias pm-compute-tbaa-alias '()
+                               "Type-based alias non-interference classes (Issue #974)")
+  (register-analysis-property! 'escape-summary pm-compute-escape-summary '()
+                               "Interprocedural callee parameter escape summary (Issue #974)")
   (register-analysis-property! 'free-vars pm-compute-free-vars '()
                                "Lexical free variables in AST")
   (register-analysis-property! 'use-counts pm-ast-use-counts '()
@@ -14959,6 +14972,7 @@
     (pass-100-contify . "pass-100-contify")
     (pass-110-closure-convert . "pass-110-closure-convert")
     (pass-120-alias-escape . "pass-120-alias-escape")
+    (pass-121-sra . "pass-121-sra")
     (pass-130-lir . "pass-130-lir")
     (pass-128-lir-branch-fusion . "pass-128-lir-branch-fusion")
     (pass-133-lir-peephole . "pass-133-lir-peephole")
@@ -15878,6 +15892,7 @@
     pass-100-contify
     pass-110-closure-convert
     pass-120-alias-escape
+    pass-121-sra
     pass-130-lir
     pass-131-lower-managed-dialect
     pass-132-mir-ssa
@@ -16014,8 +16029,16 @@
     (make-pass-descriptor 'pass-110-closure-convert "Closure Conversion" 'frontend 0
       (lambda (forms) (closure-convert forms)) 'closure 'L_anf 'L_lifted '(pass-070-anf) #t))
   (register-pass!
-    (make-pass-descriptor 'pass-120-alias-escape "TBAA and Escape Analysis" 'frontend 2
-      (lambda (forms) (alias-escape-all forms)) #f 'L_lifted 'L_lifted '(pass-110-closure-convert) #f))
+    (make-pass-descriptor-with-opts 'pass-120-alias-escape "TBAA and Escape Analysis" 'frontend 2
+      (lambda (forms) (alias-escape-all forms)) #f 'L_lifted 'L_lifted '(pass-110-closure-convert) #f
+      (list ':requires '(escape-summary tbaa-alias)
+            ':preserves '(escape-summary tbaa-alias)
+            ':invalidates '(variable-liveness alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-121-sra "Scalar Replacement of Aggregates (SRA)" 'frontend 2
+      (lambda (forms) (sra-all forms)) #f 'L_lifted 'L_lifted '(pass-120-alias-escape) #f
+      (list ':requires '(escape-summary)
+            ':invalidates '(variable-liveness alias-sets))))
   ;; Middle-End / LIR Passes
   (register-pass!
     (make-pass-descriptor 'pass-130-lir "LIR Lowering and Generation" 'middle 0
@@ -33014,6 +33037,7 @@
 (define (type-top) 'top)
 (define (type-fixnum) 'fixnum)
 (define (type-fixnum-range min-val max-val) (list 'fixnum min-val max-val))
+(define (type-flonum) 'flonum)
 (define (type-boolean) 'boolean)
 (define (type-pair car-t cdr-t) (list 'pair car-t cdr-t))
 (define (type-null) 'null)
@@ -33029,6 +33053,7 @@
       (and (pair? t) (eq? (car t) 'fixnum))))
 (define (type-has-range? t)
   (and (pair? t) (eq? (car t) 'fixnum) (= (length t) 3)))
+(define (type-flonum? t) (eq? t 'flonum))
 (define (type-range-min t) (cadr t))
 (define (type-range-max t) (caddr t))
 
@@ -33310,28 +33335,36 @@
 
 ;;; Arithmetic abstract transfer functions
 (define (abstract-eval-arith op t1 t2)
-  (if (and (type-fixnum? t1) (type-fixnum? t2))
-      (if (and (type-has-range? t1) (type-has-range? t2))
-          (let ((min1 (type-range-min t1))
-                (max1 (type-range-max t1))
-                (min2 (type-range-min t2))
-                (max2 (type-range-max t2)))
-            (if (and (integer? min1) (<= min1 536870911) (>= min1 -536870911)
-                     (integer? max1) (<= max1 536870911) (>= max1 -536870911)
-                     (integer? min2) (<= min2 536870911) (>= min2 -536870911)
-                     (integer? max2) (<= max2 536870911) (>= max2 -536870911))
-                (case op
-                  ((+) (type-fixnum-range (+ min1 min2) (+ max1 max2)))
-                  ((-) (type-fixnum-range (- min1 max2) (- max1 min2)))
-                  ((*) (type-fixnum))
-                  (else (type-fixnum)))
-                (type-fixnum)))
-          (type-fixnum))
-      (type-fixnum)))
+  (cond
+    ((or (type-flonum? t1) (type-flonum? t2))
+     (type-flonum))
+    ((and (type-fixnum? t1) (type-fixnum? t2))
+     (if (and (type-has-range? t1) (type-has-range? t2))
+         (let ((min1 (type-range-min t1))
+               (max1 (type-range-max t1))
+               (min2 (type-range-min t2))
+               (max2 (type-range-max t2)))
+           (if (and (integer? min1) (<= min1 536870911) (>= min1 -536870911)
+                    (integer? max1) (<= max1 536870911) (>= max1 -536870911)
+                    (integer? min2) (<= min2 536870911) (>= min2 -536870911)
+                    (integer? max2) (<= max2 536870911) (>= max2 -536870911))
+               (case op
+                 ((+) (type-fixnum-range (+ min1 min2) (+ max1 max2)))
+                 ((-) (type-fixnum-range (- min1 max2) (- max1 min2)))
+                 ((*) (type-fixnum))
+                 (else (type-fixnum)))
+               (type-fixnum)))
+         (type-fixnum)))
+    (else (type-fixnum))))
 
 ;;; Primitive procedure abstract evaluation
 (define (abstract-eval-prim op arg-types)
   (cond
+    ;; Flonum arithmetic & conversions
+    ((memq op '(fl+ fl- fl* fl/ flabs flsqrt flsin flcos fltan flexp fllog
+                flfloor flceiling fltruncate flround inexact exact->inexact
+                %box-flonum %fadd %fsub %fmul %fdiv))
+     (type-flonum))
     ;; Arithmetic
     ((memq op '(+ - * modulo quotient / bitwise-and bitwise-ior bitwise-arithmetic-shift))
      (let ((t1 (if (pair? arg-types) (car arg-types) (type-top)))
@@ -33340,7 +33373,8 @@
     ((memq op '(fxadd1 fxsub1 %to-raw %to-fixnum))
      (type-fixnum))
     ;; Predicates -> Boolean
-    ((memq op '(= < <= > >= eq? eqv? char=? boolean=? symbol=? zero? fixnum? integer? number? exact? exact-integer? inexact? real? rational? complex? boolean? char? null? not symbol? pair? procedure? string? list? eof-object?))
+    ((memq op '(= < <= > >= fl=? fl<? fl<=? fl>? fl>=? flonum?
+                eq? eqv? char=? boolean=? symbol=? zero? fixnum? integer? number? exact? exact-integer? inexact? real? rational? complex? boolean? char? null? not symbol? pair? procedure? string? list? eof-object?))
      (type-boolean))
     ;; Data structure primitives
     ((eq? op 'cons)
@@ -33374,11 +33408,13 @@
 ;;; Abstract evaluation of arbitrary ANF expression
 (define (abstract-eval-expr expr env)
   (cond
-    ;; Integer literal
+    ;; Numeric literal (fixnum or flonum)
     ((number? expr)
      (if (%annot-exact-fixnum? expr)
          (type-fixnum-range expr expr)
-         (type-top)))
+         (if (inexact? expr)
+             (type-flonum)
+             (type-top))))
     ;; Boolean literal
     ((boolean? expr)
      (type-boolean))
@@ -33401,7 +33437,9 @@
          ((number? datum)
           (if (%annot-exact-fixnum? datum)
               (type-fixnum-range datum datum)
-              (type-top)))
+              (if (inexact? datum)
+                  (type-flonum)
+                  (type-top))))
          ((boolean? datum) (type-boolean))
          ((char? datum) (type-char))
          ((string? datum) (type-string))
@@ -34881,6 +34919,7 @@
 
 (define *unboxed-functions* (cons '() '()))
 (define *unboxed-ret-functions* (cons '() '()))
+(define *unboxed-flonum-functions* (cons '() '()))
 (define *rtyper-fact-bucket-count* 256)
 (define *rtyper-facts* (make-vector 256 '()))
 
@@ -34890,6 +34929,7 @@
 (define (reset-rtyper!)
   (set-car! *unboxed-functions* '())
   (set-car! *unboxed-ret-functions* '())
+  (set-car! *unboxed-flonum-functions* '())
   (let loop ((i 0))
     (if (< i *rtyper-fact-bucket-count*)
         (begin
@@ -34929,6 +34969,94 @@
 
 (define (unboxed-ret-fn? name)
   (memq name (car *unboxed-ret-functions*)))
+
+(define (record-unboxed-flonum-fn! name)
+  (if (not (memq name (car *unboxed-flonum-functions*)))
+      (set-car! *unboxed-flonum-functions* (cons name (car *unboxed-flonum-functions*)))))
+
+(define (unboxed-flonum-fn? name)
+  (if (memq name (car *unboxed-flonum-functions*)) #t #f))
+
+(define (rtyper-wrap-box-flonum expr)
+  (if (and (pair? expr) (eq? (car expr) '%unbox-flonum) (pair? (cdr expr)))
+      (cadr expr)
+      (list '%box-flonum expr)))
+
+(define (rtyper-wrap-unbox-flonum expr)
+  (if (and (pair? expr) (eq? (car expr) '%box-flonum) (pair? (cdr expr)))
+      (cadr expr)
+      (list '%unbox-flonum expr)))
+
+(define (rtyper-raw-flonum-expr? expr)
+  (and (pair? expr)
+       (memq (car expr) '(%fadd %fsub %fmul %fdiv %unbox-flonum))
+       #t))
+
+(define (rtyper-flonum-op->raw op)
+  (case op
+    ((fl+) '%fadd)
+    ((fl-) '%fsub)
+    ((fl*) '%fmul)
+    ((fl/) '%fdiv)
+    (else #f)))
+
+(define (rtyper-flonum-binop op e1 e2)
+  (let ((raw-op (rtyper-flonum-op->raw op)))
+    (if raw-op
+        (rtyper-wrap-box-flonum
+          (list raw-op
+                (rtyper-wrap-unbox-flonum e1)
+                (rtyper-wrap-unbox-flonum e2)))
+        (list op e1 e2))))
+
+(define (rtyper-pure-flonum-expr? expr allowed-fns depth)
+  (cond
+    ((> depth 32) #f)
+    ((and (number? expr) (inexact? expr)) #t)
+    ((symbol? expr) #t)
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'if)
+     (and (= (length expr) 4)
+          (rtyper-pure-flonum-expr? (caddr expr) allowed-fns (+ depth 1))
+          (rtyper-pure-flonum-expr? (cadddr expr) allowed-fns (+ depth 1))))
+    ((eq? (car expr) 'let)
+     (and (list? (cadr expr))
+          (let loop ((bs (cadr expr)))
+            (or (null? bs)
+                (and (rtyper-pure-flonum-expr? (cadr (car bs)) allowed-fns (+ depth 1))
+                     (loop (cdr bs)))))
+          (rtyper-pure-flonum-expr? (caddr expr) allowed-fns (+ depth 1))))
+    ((memq (car expr) '(fl+ fl- fl* fl/ %fadd %fsub %fmul %fdiv %box-flonum %unbox-flonum))
+     (let loop ((as (cdr expr)))
+       (or (null? as)
+           (and (rtyper-pure-flonum-expr? (car as) allowed-fns (+ depth 1))
+                (loop (cdr as))))))
+    ((memq (car expr) allowed-fns)
+     (let loop ((as (cdr expr)))
+       (or (null? as)
+           (and (rtyper-pure-flonum-expr? (car as) allowed-fns (+ depth 1))
+                (loop (cdr as))))))
+    (else #f)))
+
+(define (rtyper-has-flonum-op? expr)
+  (cond
+    ((not (pair? expr)) #f)
+    ((memq (car expr) '(fl+ fl- fl* fl/ %fadd %fsub %fmul %fdiv)) #t)
+    (else (or (rtyper-has-flonum-op? (car expr))
+              (rtyper-has-flonum-op? (cdr expr))))))
+
+(define (find-pure-flonum-fns candidate-defs)
+  (let* ((cand-names (map car* candidate-defs)))
+    (let loop ((cs candidate-defs) (acc '()))
+      (if (null? cs)
+          (reverse acc)
+          (let* ((c (car cs))
+                 (fn-name (car c))
+                 (lbody (caddr c)))
+            (if (and (rtyper-has-flonum-op? lbody)
+                     (rtyper-pure-flonum-expr? lbody cand-names 0))
+                (loop (cdr cs) (cons fn-name acc))
+                (loop (cdr cs) acc)))))))
 
 (define (unboxed-box-ret-call? op unboxed-fns)
   (let loop ((fs unboxed-fns))
@@ -35915,7 +36043,13 @@
                       (unboxed-names
                        (if (null? cand-defs)
                            '()
-                           (find-pure-int-fns cand-defs (list body) unboxed-fns))))
+                           (find-pure-int-fns cand-defs (list body) unboxed-fns)))
+                      (flonum-names
+                       (if (null? cand-defs)
+                           '()
+                           (find-pure-flonum-fns cand-defs))))
+                 (if (pair? flonum-names)
+                     (for-each record-unboxed-flonum-fn! flonum-names))
                  (if (pair? unboxed-names)
                      (let* ((raw-ctx? (memq '%raw-return-ctx unboxed-fns))
                             (inner-unboxed-fns (append unboxed-names unboxed-fns))
@@ -35984,6 +36118,21 @@
                                     (list 'if t-lt
                                           u-call
                                           '(raise (quote bounds-error)))))))))
+         ((eq? op 'annotate)
+          (let ((ann-ty (cadr expr))
+                (inner (caddr expr)))
+            (if (and (eq? ann-ty 'flonum)
+                     (pair? inner)
+                     (rtyper-flonum-op->raw (car inner))
+                     (= (length (cdr inner)) 2))
+                (rtyper-flonum-binop (car inner)
+                                     (rtyper-expr-scoped (cadr inner) raw-env unboxed-fns)
+                                     (rtyper-expr-scoped (caddr inner) raw-env unboxed-fns))
+                (list 'annotate ann-ty (rtyper-expr-scoped inner raw-env unboxed-fns)))))
+         ((and (rtyper-flonum-op->raw op) (= (length (cdr expr)) 2))
+          (rtyper-flonum-binop op
+                               (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns)
+                               (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns)))
          ((binop-prim? op)
           (rtyper-binop op (rtyper-expr-scoped (cadr expr) raw-env unboxed-fns) (rtyper-expr-scoped (caddr expr) raw-env unboxed-fns) raw-env))
          ((unboxed-box-ret-call? op unboxed-fns)
@@ -36011,7 +36160,8 @@
           ;; General procedure call or primitive: ensure any raw values passed to tagged callees are boxed
           (let ((compiled-args (map (lambda (e) (rtyper-expr-scoped e raw-env unboxed-fns)) (cdr expr))))
             (cond
-              ((memq op '(%box-fixnum %unbox-fixnum %raw-add %raw-sub %raw-mul %direct-call))
+              ((memq op '(%box-fixnum %unbox-fixnum %raw-add %raw-sub %raw-mul
+                          %box-flonum %unbox-flonum %fadd %fsub %fmul %fdiv %direct-call))
                (cons op compiled-args))
               ((and (memq op '(vector-ref string-ref bytevector-u8-ref))
                     (pair? compiled-args)
@@ -36051,8 +36201,13 @@
             (top-pure-int-fns
              (if (or (module-mode?) (allow-extern-symbols?))
                  '()
-                 (find-pure-int-fns top-fn-defs (cons main defs) '()))))
+                 (find-pure-int-fns top-fn-defs (cons main defs) '())))
+            (top-pure-flonum-fns
+             (if (or (module-mode?) (allow-extern-symbols?))
+                 '()
+                 (find-pure-flonum-fns top-fn-defs))))
        ;; 3. Register unboxed top-level functions
+       (for-each record-unboxed-flonum-fn! top-pure-flonum-fns)
        (for-each (lambda (fn-name)
                    (record-unboxed-fn! fn-name)
                    (record-unboxed-ret-fn! fn-name))
@@ -36335,19 +36490,254 @@
                 b
                 (loop (cdr bs))))))))
 
+(define (contify-proper-symbol-list? xs)
+  (cond
+    ((null? xs) #t)
+    ((pair? xs) (and (symbol? (car xs)) (contify-proper-symbol-list? (cdr xs))))
+    (else #f)))
+
+(define (contify-zip-bindings x* e*)
+  (let loop ((xs x*) (es e*) (acc '()))
+    (if (or (null? xs) (null? es))
+        (reverse acc)
+        (loop (cdr xs) (cdr es) (cons (list (car xs) (car es)) acc)))))
+
+(define (contify-arities-match? var arity expr)
+  (cond
+    ((not (pair? expr)) #t)
+    ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) #t)
+    ((eq? (car expr) 'lambda)
+     (if (and (pair? (cdr expr)) (list? (cadr expr)) (memq var (cadr expr)))
+         #t
+         (contify-arities-match? var arity (cddr expr))))
+    ((eq? (car expr) 'let)
+     (let ((bs (cadr expr))
+           (body (caddr expr)))
+       (and (let loop ((xs bs))
+              (or (null? xs)
+                  (and (contify-arities-match? var arity (cadr (car xs)))
+                       (loop (cdr xs)))))
+            (if (contify-bindings-shadow? bs var)
+                #t
+                (contify-arities-match? var arity body)))))
+    ((eq? (car expr) 'letrec)
+     (let ((bs (cadr expr)))
+       (if (contify-bindings-shadow? bs var)
+           #t
+           (and (let loop ((xs bs))
+                  (or (null? xs)
+                      (and (contify-arities-match? var arity (cadr (car xs)))
+                           (loop (cdr xs)))))
+                (contify-arities-match? var arity (caddr expr))))))
+    ((eq? (car expr) var)
+     (and (= (length (cdr expr)) arity)
+          (let loop ((xs (cdr expr)))
+            (or (null? xs)
+                (and (contify-arities-match? var arity (car xs))
+                     (loop (cdr xs)))))))
+    (else
+     (let loop ((xs expr))
+       (or (null? xs)
+           (and (contify-arities-match? var arity (car xs))
+                (loop (cdr xs))))))))
+
+(define (contify-mutual-group-reducible? x* e* body)
+  (and (>= (length x*) 2)
+       (= (length x*) (length e*))
+       (let any-called? ((xs x*))
+         (and (pair? xs)
+              (or (has-call? (car xs) body)
+                  (any-called? (cdr xs)))))
+       (let valid-fns? ((xs x*) (es e*))
+         (or (null? xs)
+             (let ((v (car xs))
+                   (val (car es)))
+               (and (symbol? v)
+                    (pair? val)
+                    (eq? (car val) 'lambda)
+                    (pair? (cdr val))
+                    (pair? (cddr val))
+                    (null? (cdddr val))
+                    (contify-proper-symbol-list? (cadr val))
+                    (not (occurs-in? 'cons (caddr val)))
+                    (not (occurs-in? '%raw-call/cc (caddr val)))
+                    (valid-fns? (cdr xs) (cdr es))))))
+       (let check-all? ((xs x*))
+         (or (null? xs)
+             (let ((u (car xs)))
+               (and (not (escapes? u body))
+                    (tail-calls-only? u body)
+                    (let check-bodies? ((ys x*) (es e*))
+                      (or (null? ys)
+                          (let ((yb (caddr (car es)))
+                                (u-arity (let find-arity ((zs x*) (fs e*))
+                                           (if (eq? (car zs) u)
+                                               (length (cadr (car fs)))
+                                               (find-arity (cdr zs) (cdr fs))))))
+                            (and (not (escapes? u yb))
+                                 (tail-calls-only? u yb)
+                                 (contify-arities-match? u u-arity yb)
+                                 (check-bodies? (cdr ys) (cdr es))))))
+                    (let ((u-arity (let find-arity ((zs x*) (fs e*))
+                                     (if (eq? (car zs) u)
+                                         (length (cadr (car fs)))
+                                         (find-arity (cdr zs) (cdr fs))))))
+                      (contify-arities-match? u u-arity body))
+                    (check-all? (cdr xs))))))))
+
+(define (contify-filter-alist alist shadowed-vars)
+  (let loop ((xs alist) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (if (memq (caar xs) shadowed-vars)
+            (loop (cdr xs) acc)
+            (loop (cdr xs) (cons (car xs) acc))))))
+
+(define (contify-rename-vars expr rename-alist)
+  (if (null? rename-alist)
+      expr
+      (cond
+        ((symbol? expr)
+         (let ((e (assq expr rename-alist)))
+           (if e (cdr e) expr)))
+        ((not (pair? expr)) expr)
+        ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare)) expr)
+        ((eq? (car expr) 'lambda)
+         (let* ((ps (cadr expr))
+                (pnames (if (list? ps) ps '()))
+                (sub-alist (contify-filter-alist rename-alist pnames)))
+           (if (null? sub-alist)
+               expr
+               (cons 'lambda (cons ps (map (lambda (e) (contify-rename-vars e sub-alist)) (cddr expr)))))))
+        ((eq? (car expr) 'let)
+         (let* ((bs (cadr expr))
+                (bnames (map car* bs))
+                (nbs (map (lambda (b) (list (car b) (contify-rename-vars (cadr b) rename-alist))) bs))
+                (sub-alist (contify-filter-alist rename-alist bnames))
+                (nbody (contify-rename-vars (caddr expr) sub-alist)))
+           (list 'let nbs nbody)))
+        ((eq? (car expr) 'letrec)
+         (let* ((bs (cadr expr))
+                (bnames (map car* bs))
+                (sub-alist (contify-filter-alist rename-alist bnames)))
+           (if (null? sub-alist)
+               expr
+               (list 'letrec
+                     (map (lambda (b) (list (car b) (contify-rename-vars (cadr b) sub-alist))) bs)
+                     (contify-rename-vars (caddr expr) sub-alist)))))
+        ((eq? (car expr) '%cont-fun)
+         (let* ((fname (cadr expr))
+                (ps (caddr expr))
+                (pnames (if (list? ps) (cons fname ps) (list fname)))
+                (sub-alist (contify-filter-alist rename-alist pnames))
+                (nfbody (contify-rename-vars (cadddr expr) sub-alist))
+                (ninbody (contify-rename-vars (cadddr (cdr expr))
+                                             (contify-filter-alist rename-alist (list fname)))))
+           (list '%cont-fun fname ps nfbody ninbody)))
+        (else
+         (map (lambda (e) (contify-rename-vars e rename-alist)) expr)))))
+
+(define (contify-pad-args args max-arity)
+  (let ((n (length args)))
+    (if (>= n max-arity)
+        args
+        (let loop ((k (- max-arity n)) (pad '()))
+          (if (<= k 0)
+              (append args pad)
+              (loop (- k 1) (cons 0 pad)))))))
+
+(define (contify-subst-mutual-calls expr group-var fn-table max-arity)
+  (cond
+    ((not (pair? expr)) expr)
+    ((or (eq? (car expr) 'quote) (eq? (car expr) 'declare) (eq? (car expr) 'lambda)) expr)
+    ((eq? (car expr) 'let)
+     (let* ((bs (cadr expr))
+            (bnames (map car* bs))
+            (nbs (map (lambda (b) (list (car b) (contify-subst-mutual-calls (cadr b) group-var fn-table max-arity))) bs))
+            (sub-table (contify-filter-alist fn-table bnames))
+            (nbody (if (null? sub-table)
+                       (caddr expr)
+                       (contify-subst-mutual-calls (caddr expr) group-var sub-table max-arity))))
+       (list 'let nbs nbody)))
+    ((eq? (car expr) 'letrec)
+     (let* ((bs (cadr expr))
+            (bnames (map car* bs))
+            (sub-table (contify-filter-alist fn-table bnames)))
+       (if (null? sub-table)
+           expr
+           (list 'letrec
+                 (map (lambda (b) (list (car b) (contify-subst-mutual-calls (cadr b) group-var sub-table max-arity))) bs)
+                 (contify-subst-mutual-calls (caddr expr) group-var sub-table max-arity)))))
+    ((eq? (car expr) '%cont-fun)
+     (let* ((fname (cadr expr))
+            (ps (caddr expr))
+            (pnames (if (list? ps) (cons fname ps) (list fname)))
+            (sub-f (contify-filter-alist fn-table pnames))
+            (sub-in (contify-filter-alist fn-table (list fname)))
+            (nfbody (if (null? sub-f) (cadddr expr) (contify-subst-mutual-calls (cadddr expr) group-var sub-f max-arity)))
+            (ninbody (if (null? sub-in) (cadddr (cdr expr)) (contify-subst-mutual-calls (cadddr (cdr expr)) group-var sub-in max-arity))))
+       (list '%cont-fun fname ps nfbody ninbody)))
+    ((and (symbol? (car expr)) (assq (car expr) fn-table))
+     (let* ((entry (assq (car expr) fn-table))
+            (state-idx (cadr entry))
+            (nargs (map (lambda (a) (contify-subst-mutual-calls a group-var fn-table max-arity))
+                        (cdr expr)))
+            (padded (contify-pad-args nargs max-arity)))
+       (cons '%cont-call (cons group-var (cons state-idx padded)))))
+    (else
+     (map (lambda (e) (contify-subst-mutual-calls e group-var fn-table max-arity)) expr))))
+
+(define (contify-build-dispatch-body state-var idx bodies)
+  (if (null? (cdr bodies))
+      (car bodies)
+      (let ((cmp-var (unique-symbol "cont_cmp_"))
+            (rest-body (contify-build-dispatch-body state-var (+ idx 1) (cdr bodies))))
+        (list 'let (list (list cmp-var (list '= state-var idx)))
+              (list 'if cmp-var (car bodies) rest-body)))))
+
+(define (contify-merge-mutual-letrec x* e* body)
+  (let* ((group-var (unique-symbol "cont_group_"))
+         (state-var (unique-symbol "cont_st_"))
+         (max-arity
+          (let loop ((es e*) (mx 0))
+            (if (null? es)
+                mx
+                (let ((n (length (cadr (car es)))))
+                  (loop (cdr es) (if (> n mx) n mx))))))
+         (shared-params
+          (let loop ((i 0) (acc '()))
+            (if (>= i max-arity)
+                (reverse acc)
+                (loop (+ i 1) (cons (unique-symbol "cont_p_") acc)))))
+         (fn-table
+          (let loop ((xs x*) (es e*) (idx 0) (acc '()))
+            (if (null? xs)
+                (reverse acc)
+                (loop (cdr xs) (cdr es) (+ idx 1)
+                      (cons (list (car xs) idx (length (cadr (car es)))) acc)))))
+         (transformed-bodies
+          (map (lambda (val)
+                 (let* ((fparams (cadr val))
+                        (lbody (caddr val))
+                        (rename-alist
+                         (let rloop ((ps fparams) (sps shared-params) (acc '()))
+                           (if (null? ps)
+                               (reverse acc)
+                               (rloop (cdr ps) (cdr sps) (cons (cons (car ps) (car sps)) acc)))))
+                        (renamed (contify-rename-vars lbody rename-alist)))
+                   (contify-subst-mutual-calls renamed group-var fn-table max-arity)))
+               e*))
+         (dispatch-body (contify-build-dispatch-body state-var 0 transformed-bodies))
+         (new-in-body (contify-subst-mutual-calls body group-var fn-table max-arity)))
+    (list '%cont-fun group-var (cons state-var shared-params) dispatch-body new-in-body)))
+
 (define-picopass rule-contify-letrec
   :reads '(letrec) :writes '(%cont-fun)
   (Expr
     ((letrec ((,x* ,e*) ...) ,body) (guard (and (>= (length x*) 2)
                                                  (contify-find-peelable-binding
-                                                  (let zloop ((xs x*) (es e*) (acc '()))
-                                                    (if (or (null? xs) (null? es))
-                                                        (reverse acc)
-                                                        (zloop (cdr xs) (cdr es) (cons (list (car xs) (car es)) acc)))))))
-     (let* ((bindings (let zloop ((xs x*) (es e*) (acc '()))
-                        (if (or (null? xs) (null? es))
-                            (reverse acc)
-                            (zloop (cdr xs) (cdr es) (cons (list (car xs) (car es)) acc)))))
+                                                  (contify-zip-bindings x* e*))))
+     (let* ((bindings (contify-zip-bindings x* e*))
             (peel (contify-find-peelable-binding bindings))
             (peel-var (car peel))
             (rest-bindings (let rloop ((bs bindings) (acc '()))
@@ -36373,6 +36763,8 @@
                 (tail-calls-only? peel-var (caddr peel-val))
                 (contify-prefix-rewrite peel-var (cadr peel-val) (caddr peel-val) opt-rest))
            (list 'letrec (list peel) opt-rest))))
+    ((letrec ((,x* ,e*) ...) ,body) (guard (contify-mutual-group-reducible? x* e* body))
+     (contify-merge-mutual-letrec x* e* body))
     ((letrec ((,x* ,e*) ...) ,body) (guard (contify-letrec-reducible? ir x* body))
      (let* ((contifiable-vars (femto-contifiable? ir))
             (var (car contifiable-vars))
@@ -37315,13 +37707,32 @@
 (define *escape-lattice* (make-powerset-lattice 'escape-analysis #f))
 (define (escape-lattice) *escape-lattice*)
 
-;;; Collect all variables that escape a given expression context
+(define (ae-unwrap-quote x)
+  (if (and (pair? x) (eq? (car x) 'quote) (pair? (cdr x)) (null? (cddr x)))
+      (cadr x)
+      x))
+
+(define (ae-list-ref lst idx)
+  (let loop ((xs lst) (i idx))
+    (cond
+      ((null? xs) #f)
+      ((<= i 0) (car xs))
+      (else (loop (cdr xs) (- i 1))))))
+
+(define (ae-proper-params-list? ps)
+  (cond
+    ((null? ps) #t)
+    ((pair? ps) (and (symbol? (car ps)) (ae-proper-params-list? (cdr ps))))
+    (else #f)))
+
+;;; Collect all variables that escape a given expression context, consulting
+;;; optional interprocedural callee parameter escape summary `summary-alist`.
 ;;; An object escapes if:
 ;;; - It is returned from the function (in tail position)
-;;; - It is passed as an argument to an external call (non-primitive / escaping op)
+;;; - It is passed as an argument to an external call or an escaping callee parameter
 ;;; - It is stored into another escaping data structure or global
 ;;; Employs the Monotone Framework Lattice Join to ensure set deduplication and monotonicity.
-(define (collect-escaped-vars-in expr is-tail tco-context?)
+(define (collect-escaped-vars-with-summary expr is-tail tco-context? summary-alist)
   (let ((lat (escape-lattice)))
     (cond
       ((symbol? expr)
@@ -37333,13 +37744,13 @@
          (case op
            ((quote) (lattice-bottom lat))
            ((annotate)
-            (collect-escaped-vars-in (caddr expr) is-tail tco-context?))
+            (collect-escaped-vars-with-summary (caddr expr) is-tail tco-context? summary-alist))
            ((if)
-            (let ((test-esc (collect-escaped-vars-in (cadr expr) #f tco-context?))
-                  (then-esc (collect-escaped-vars-in (caddr expr) is-tail tco-context?))
+            (let ((test-esc (collect-escaped-vars-with-summary (cadr expr) #f tco-context? summary-alist))
+                  (then-esc (collect-escaped-vars-with-summary (caddr expr) is-tail tco-context? summary-alist))
                   (else-esc (if (null? (cdddr expr))
                                 (lattice-bottom lat)
-                                (collect-escaped-vars-in (cadddr expr) is-tail tco-context?))))
+                                (collect-escaped-vars-with-summary (cadddr expr) is-tail tco-context? summary-alist))))
               (lattice-join lat test-esc (lattice-join lat then-esc else-esc))))
            ((begin)
             (let loop ((es (cdr expr)) (acc (lattice-bottom lat)))
@@ -37347,11 +37758,12 @@
                   acc
                   (let ((tail? (and is-tail (null? (cdr es)))))
                     (loop (cdr es)
-                          (lattice-join lat acc (collect-escaped-vars-in (car es) tail? tco-context?)))))))
+                          (lattice-join lat acc
+                                        (collect-escaped-vars-with-summary (car es) tail? tco-context? summary-alist)))))))
          ((let)
           (let* ((bindings (cadr expr))
                  (body (caddr expr))
-                 (body-escs (collect-escaped-vars-in body is-tail tco-context?))
+                 (body-escs (collect-escaped-vars-with-summary body is-tail tco-context? summary-alist))
                  (b-escs
                   (let loop ((bs bindings) (acc (lattice-bottom lat)))
                     (if (null? bs) acc
@@ -37365,26 +37777,44 @@
                                              cons %make-closure %make-closure-env))))
                                (rhs-escapes? (or (memq bvar body-escs) (not direct-alloc?))))
                           (loop (cdr bs)
-                                (lattice-join lat acc (collect-escaped-vars-in brhs rhs-escapes? tco-context?))))))))
+                                (lattice-join lat acc
+                                              (collect-escaped-vars-with-summary brhs rhs-escapes? tco-context? summary-alist))))))))
             (lattice-join lat b-escs body-escs)))
          ;; Safe local destructors: car, cdr, %closure-ref, null?, pair? do NOT cause target to escape
          ((car cdr null? pair? not zero? fixnum? integer? string? boolean?)
-          (collect-escaped-vars-in (cadr expr) #f tco-context?))
+          (collect-escaped-vars-with-summary (cadr expr) #f tco-context? summary-alist))
          ((%closure-ref %global-ref)
           (lattice-bottom lat))
          ((%direct-call)
-          (let loop ((args (cddr expr)) (acc (lattice-bottom lat)))
-            (if (null? args) acc
-                (let ((arg (car args)))
-                  (loop (cdr args)
-                        (if (symbol? arg)
-                            (lattice-join lat (list arg) acc)
-                            (lattice-join lat (collect-escaped-vars-in arg #t tco-context?) acc)))))))
+          (let* ((callee-sym (ae-unwrap-quote (cadr expr)))
+                 (entry (if (and (symbol? callee-sym) (pair? summary-alist))
+                            (assq callee-sym summary-alist)
+                            #f))
+                 (param-flags (if entry (cdr entry) #f))
+                 (nflags (if (list? param-flags) (length param-flags) 0)))
+            (let loop ((args (cddr expr)) (idx 0) (acc (lattice-bottom lat)))
+              (if (null? args) acc
+                  (let* ((arg (car args))
+                         (arg-escapes?
+                          (if (not entry)
+                              #t
+                              (if (< idx nflags)
+                                  (ae-list-ref param-flags idx)
+                                  #t)))
+                         (arg-esc
+                          (if arg-escapes?
+                              (if (symbol? arg)
+                                  (list arg)
+                                  (collect-escaped-vars-with-summary arg #t tco-context? summary-alist))
+                              (if (symbol? arg)
+                                  (lattice-bottom lat)
+                                  (collect-escaped-vars-with-summary arg #f tco-context? summary-alist)))))
+                    (loop (cdr args) (+ idx 1) (lattice-join lat arg-esc acc)))))))
          ((%global-set!)
           (let ((stored-val (caddr expr)))
             (if (symbol? stored-val)
                 (list stored-val)
-                (collect-escaped-vars-in stored-val #t tco-context?))))
+                (collect-escaped-vars-with-summary stored-val #t tco-context? summary-alist))))
          ;; Mutations: both target (mutated container needs heap GC write barrier & survives call/cc rewind)
          ;; and stored value escape.
          ((set-car! set-cdr!)
@@ -37392,24 +37822,24 @@
                  (stored-val (caddr expr))
                  (target-esc (if (symbol? target)
                                  (list target)
-                                 (collect-escaped-vars-in target #t tco-context?)))
+                                 (collect-escaped-vars-with-summary target #t tco-context? summary-alist)))
                  (val-esc (if (symbol? stored-val)
                               (list stored-val)
-                              (collect-escaped-vars-in stored-val #t tco-context?))))
+                              (collect-escaped-vars-with-summary stored-val #t tco-context? summary-alist))))
             (lattice-join lat target-esc val-esc)))
          ((vector-set!)
           (let ((stored-val (cadddr expr)))
             (if (symbol? stored-val)
                 (lattice-join lat (list stored-val)
-                              (lattice-join lat (collect-escaped-vars-in (cadr expr) #t tco-context?)
-                                            (collect-escaped-vars-in (caddr expr) #t tco-context?)))
-                (lattice-join lat (collect-escaped-vars-in (cadr expr) #t tco-context?)
-                              (lattice-join lat (collect-escaped-vars-in (caddr expr) #t tco-context?)
-                                            (collect-escaped-vars-in stored-val #t tco-context?))))))
+                              (lattice-join lat (collect-escaped-vars-with-summary (cadr expr) #t tco-context? summary-alist)
+                                            (collect-escaped-vars-with-summary (caddr expr) #t tco-context? summary-alist)))
+                (lattice-join lat (collect-escaped-vars-with-summary (cadr expr) #t tco-context? summary-alist)
+                              (lattice-join lat (collect-escaped-vars-with-summary (caddr expr) #t tco-context? summary-alist)
+                                            (collect-escaped-vars-with-summary stored-val #t tco-context? summary-alist))))))
          ((%cont-fun)
           (lattice-join lat
-                        (collect-escaped-vars-in (cadddr expr) #t tco-context?)
-                        (collect-escaped-vars-in (cadr (cdddr expr)) is-tail tco-context?)))
+                        (collect-escaped-vars-with-summary (cadddr expr) #t tco-context? summary-alist)
+                        (collect-escaped-vars-with-summary (cadr (cdddr expr)) is-tail tco-context? summary-alist)))
          ;; Standard function call or primitive: all arguments escape unless known safe
          (else
           (let ((args-esc
@@ -37419,15 +37849,56 @@
                          (loop (cdr args)
                                (if (symbol? arg)
                                    (lattice-join lat (list arg) acc)
-                                   (lattice-join lat (collect-escaped-vars-in arg #t tco-context?) acc))))))))
+                                   (lattice-join lat (collect-escaped-vars-with-summary arg #t tco-context? summary-alist) acc))))))))
             (if (symbol? op)
                 (if (and is-tail tco-context?)
                     (lattice-join lat (list op) args-esc)
                     args-esc)
-                (lattice-join lat (collect-escaped-vars-in op #t tco-context?) args-esc))))))))))
+                (lattice-join lat (collect-escaped-vars-with-summary op #t tco-context? summary-alist) args-esc))))))))))
+
+(define (collect-escaped-vars-in expr is-tail tco-context?)
+  (collect-escaped-vars-with-summary expr is-tail tco-context? '()))
 
 (define (collect-escaped-vars expr is-tail)
-  (collect-escaped-vars-in expr is-tail #f))
+  (collect-escaped-vars-with-summary expr is-tail #f '()))
+
+;;; Compute interprocedural callee parameter escape summary over (%program functions main-expr).
+;;; Returns alist: ((fn-label . (esc-param-0? esc-param-1? ...)) ...)
+(define (compute-interprocedural-escape-summary program)
+  (if (not (and (pair? program) (eq? (car program) '%program) (pair? (cdr program))))
+      '()
+      (let* ((functions (cadr program))
+             (init-summary
+              (let loop ((fs functions) (acc '()))
+                (if (null? fs)
+                    (reverse acc)
+                    (let* ((fn-def (car fs))
+                           (lbl (if (and (pair? fn-def) (pair? (cdr fn-def))) (cadr fn-def) #f))
+                           (params (if (and (pair? fn-def) (pair? (cdr fn-def)) (pair? (cddr fn-def))) (caddr fn-def) '())))
+                      (if (and lbl (ae-proper-params-list? params))
+                          (loop (cdr fs) (cons (cons lbl (map (lambda (_p) #f) params)) acc))
+                          (loop (cdr fs) acc)))))))
+        (if (null? init-summary)
+            '()
+            (let iter-loop ((iter 0) (cur-summary init-summary))
+              (if (>= iter 8)
+                  cur-summary
+                  (let* ((next-summary
+                          (let loop ((fs functions) (acc '()))
+                            (if (null? fs)
+                                (reverse acc)
+                                (let* ((fn-def (car fs))
+                                       (lbl (cadr fn-def))
+                                       (params (caddr fn-def))
+                                       (body (cadddr fn-def)))
+                                  (if (and lbl (ae-proper-params-list? params))
+                                      (let* ((esc (collect-escaped-vars-with-summary body #t #t cur-summary))
+                                             (flags (map (lambda (p) (if (memq p esc) #t #f)) params)))
+                                        (loop (cdr fs) (cons (cons lbl flags) acc)))
+                                      (loop (cdr fs) acc)))))))
+                    (if (equal? next-summary cur-summary)
+                        next-summary
+                        (iter-loop (+ iter 1) next-summary)))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Part 3: AST Transformation (Stack Promotion & Redundant Load Elimination)
@@ -37556,13 +38027,16 @@
   (alias-escape-transform-expr-in expr escaped-set avail-loads #f))
 
 ;;; Optimize a single procedure or top-level expression
-(define (alias-escape-optimize-function fn-def)
+(define (alias-escape-optimize-function-with-summary fn-def summary-alist)
   (let* ((label (cadr fn-def))
          (params (caddr fn-def))
          (body (cadddr fn-def))
-         (escaped-set (collect-escaped-vars-in body #t #t))
+         (escaped-set (collect-escaped-vars-with-summary body #t #t summary-alist))
          (optimized-body (alias-escape-transform-expr-in body escaped-set '() #t)))
     (list '%function label params optimized-body)))
+
+(define (alias-escape-optimize-function fn-def)
+  (alias-escape-optimize-function-with-summary fn-def '()))
 
 ;;; Pass 6b Main Entrypoint
 ;;; Input: (%program functions main-expr)
@@ -37571,13 +38045,310 @@
   (if (and (pair? program) (eq? (car program) '%program))
       (let* ((functions (cadr program))
              (main-expr (caddr program))
-             (opt-functions (map alias-escape-optimize-function functions))
-             (main-esc (collect-escaped-vars main-expr #t))
+             (summary-alist
+              (if (analysis-valid? 'escape-summary program)
+                  (get-cached-analysis 'escape-summary)
+                  (compute-interprocedural-escape-summary program)))
+             (opt-functions (map (lambda (fn) (alias-escape-optimize-function-with-summary fn summary-alist))
+                                 functions))
+             (main-esc (collect-escaped-vars-with-summary main-expr #t #f summary-alist))
              (opt-main (alias-escape-transform-expr main-expr main-esc '())))
         (list '%program opt-functions opt-main))
       ;; Fallback if single expression
       (let ((esc (collect-escaped-vars program #t)))
         (alias-escape-transform-expr program esc '()))))
+
+;;; -----------------------------------------------------------------------
+;;; Part 4: Scalar Replacement of Aggregates (SRA / Pass 121 - Issue #974)
+;;; -----------------------------------------------------------------------
+
+(define (sra-atomic-pure? expr)
+  (or (symbol? expr)
+      (number? expr)
+      (boolean? expr)
+      (char? expr)
+      (string? expr)
+      (null? expr)
+      (and (pair? expr) (eq? (car expr) 'quote))))
+
+(define (sra-collect-mutated-vars expr)
+  (cond
+    ((not (pair? expr)) '())
+    ((eq? (car expr) 'quote) '())
+    ((and (memq (car expr) '(set! %global-set!))
+          (pair? (cdr expr))
+          (symbol? (cadr expr)))
+     (let ((rhs-muts (if (pair? (cddr expr)) (sra-collect-mutated-vars (caddr expr)) '())))
+       (cons (cadr expr) rhs-muts)))
+    (else
+     (let loop ((xs expr) (acc '()))
+       (if (null? xs)
+           acc
+           (let ((m (sra-collect-mutated-vars (car xs))))
+             (loop (cdr xs)
+                   (if (null? m) acc (append m acc)))))))))
+
+(define (sra-operands-unmutated? opnds mutated-vars)
+  (let loop ((xs opnds))
+    (if (null? xs)
+        #t
+        (let ((v (car xs)))
+          (if (and (symbol? v) (memq v mutated-vars))
+              #f
+              (loop (cdr xs)))))))
+
+(define (sra-binding-names bs)
+  (let loop ((xs bs) (acc '()))
+    (if (null? xs)
+        acc
+        (let ((b (car xs)))
+          (loop (cdr xs)
+                (if (and (pair? b) (symbol? (car b)))
+                    (cons (car b) acc)
+                    acc))))))
+
+(define (sra-pair-uses-only? var expr)
+  (cond
+    ((eq? expr var) #f)
+    ((not (pair? expr)) #t)
+    ((eq? (car expr) 'quote) #t)
+    ((and (memq (car expr) '(car cdr))
+          (pair? (cdr expr))
+          (null? (cddr expr))
+          (eq? (cadr expr) var))
+     #t)
+    ((and (eq? (car expr) 'let)
+          (pair? (cdr expr))
+          (list? (cadr expr))
+          (pair? (cddr expr)))
+     (let ((bs (cadr expr))
+           (body (caddr expr)))
+       (and (let loop ((xs bs))
+              (or (null? xs)
+                  (and (sra-pair-uses-only? var (cadr (car xs)))
+                       (loop (cdr xs)))))
+            (if (memq var (sra-binding-names bs))
+                #t
+                (sra-pair-uses-only? var body)))))
+    ((and (eq? (car expr) '%cont-fun)
+          (pair? (cdr expr))
+          (pair? (cddr expr))
+          (pair? (cdddr expr))
+          (pair? (cddddr expr)))
+     (let ((params (caddr expr))
+           (f-body (cadddr expr))
+           (in-body (cadr (cdddr expr))))
+       (and (if (and (list? params) (memq var params))
+                #t
+                (sra-pair-uses-only? var f-body))
+            (sra-pair-uses-only? var in-body))))
+    (else
+     (and (sra-pair-uses-only? var (car expr))
+          (let loop ((xs (cdr expr)))
+            (or (null? xs)
+                (and (sra-pair-uses-only? var (car xs))
+                     (loop (cdr xs)))))))))
+
+(define (sra-closure-uses-only? var expr max-idx)
+  (cond
+    ((eq? expr var) #f)
+    ((not (pair? expr)) #t)
+    ((eq? (car expr) 'quote) #t)
+    ((and (eq? (car expr) '%closure-ref)
+          (pair? (cdr expr))
+          (pair? (cddr expr))
+          (null? (cdddr expr))
+          (eq? (cadr expr) var)
+          (integer? (caddr expr))
+          (>= (caddr expr) 1)
+          (<= (caddr expr) max-idx))
+     #t)
+    ((and (eq? (car expr) 'let)
+          (pair? (cdr expr))
+          (list? (cadr expr))
+          (pair? (cddr expr)))
+     (let ((bs (cadr expr))
+           (body (caddr expr)))
+       (and (let loop ((xs bs))
+              (or (null? xs)
+                  (and (sra-closure-uses-only? var (cadr (car xs)) max-idx)
+                       (loop (cdr xs)))))
+            (if (memq var (sra-binding-names bs))
+                #t
+                (sra-closure-uses-only? var body max-idx)))))
+    ((and (eq? (car expr) '%cont-fun)
+          (pair? (cdr expr))
+          (pair? (cddr expr))
+          (pair? (cdddr expr))
+          (pair? (cddddr expr)))
+     (let ((params (caddr expr))
+           (f-body (cadddr expr))
+           (in-body (cadr (cdddr expr))))
+       (and (if (and (list? params) (memq var params))
+                #t
+                (sra-closure-uses-only? var f-body max-idx))
+            (sra-closure-uses-only? var in-body max-idx))))
+    (else
+     (and (sra-closure-uses-only? var (car expr) max-idx)
+          (let loop ((xs (cdr expr)))
+            (or (null? xs)
+                (and (sra-closure-uses-only? var (car xs) max-idx)
+                     (loop (cdr xs)))))))))
+
+(define (sra-unwrap-alloc-rhs rhs)
+  (if (and (pair? rhs)
+           (eq? (car rhs) 'annotate)
+           (pair? (cdr rhs))
+           (pair? (cddr rhs)))
+      (caddr rhs)
+      rhs))
+
+(define (sra-env-remove-keys env keys)
+  (let loop ((es env) (acc '()))
+    (if (null? es)
+        (reverse acc)
+        (if (memq (caar es) keys)
+            (loop (cdr es) acc)
+            (loop (cdr es) (cons (car es) acc))))))
+
+(define (sra-transform-expr expr escaped-set sra-env tco-context?)
+  (cond
+    ((not (pair? expr)) expr)
+    (else
+     (let ((op (car expr)))
+       (case op
+         ((quote) expr)
+         ((annotate)
+          (list 'annotate (cadr expr)
+                (sra-transform-expr (caddr expr) escaped-set sra-env tco-context?)))
+         ((car)
+          (let ((arg (cadr expr)))
+            (let ((entry (if (symbol? arg) (assq arg sra-env) #f)))
+              (if (and entry (eq? (cadr entry) 'pair))
+                  (caddr entry)
+                  (list 'car (sra-transform-expr arg escaped-set sra-env tco-context?))))))
+         ((cdr)
+          (let ((arg (cadr expr)))
+            (let ((entry (if (symbol? arg) (assq arg sra-env) #f)))
+              (if (and entry (eq? (cadr entry) 'pair))
+                  (cadddr entry)
+                  (list 'cdr (sra-transform-expr arg escaped-set sra-env tco-context?))))))
+         ((%closure-ref)
+          (let ((arg (cadr expr))
+                (idx (caddr expr)))
+            (let ((entry (if (and (symbol? arg) (integer? idx)) (assq arg sra-env) #f)))
+              (if (and entry (eq? (cadr entry) 'closure))
+                  (ae-list-ref (cddr entry) (- idx 1))
+                  (list '%closure-ref
+                        (sra-transform-expr arg escaped-set sra-env tco-context?)
+                        idx)))))
+         ((if)
+          (let ((test (sra-transform-expr (cadr expr) escaped-set sra-env tco-context?))
+                (then (sra-transform-expr (caddr expr) escaped-set sra-env tco-context?)))
+            (if (null? (cdddr expr))
+                (list 'if test then)
+                (list 'if test then
+                      (sra-transform-expr (cadddr expr) escaped-set sra-env tco-context?)))))
+         ((begin)
+          (cons 'begin
+                (map (lambda (e) (sra-transform-expr e escaped-set sra-env tco-context?))
+                     (cdr expr))))
+         ((let)
+          (let* ((bindings (cadr expr))
+                 (body (caddr expr))
+                 (mutated-vars (sra-collect-mutated-vars body))
+                 (b-names (sra-binding-names bindings))
+                 (base-env (sra-env-remove-keys sra-env b-names))
+                 (trans-bindings
+                  (map (lambda (b)
+                         (list (car b)
+                               (sra-transform-expr (cadr b) escaped-set sra-env tco-context?)))
+                       bindings)))
+            (let loop ((bs trans-bindings)
+                       (kept-rev '())
+                       (cur-env base-env))
+              (if (null? bs)
+                  (let* ((kept (reverse kept-rev))
+                         (new-body (sra-transform-expr body escaped-set cur-env tco-context?)))
+                    (if (null? kept)
+                        new-body
+                        (list 'let kept new-body)))
+                  (let* ((b (car bs))
+                         (var (car b))
+                         (rhs (cadr b))
+                         (inner (sra-unwrap-alloc-rhs rhs))
+                         (can-replace? (and (symbol? var)
+                                            (not (memq var escaped-set))
+                                            (not (memq var mutated-vars)))))
+                    (cond
+                      ((and can-replace?
+                            (pair? inner)
+                            (memq (car inner) '(cons %stack-cons))
+                            (pair? (cdr inner))
+                            (pair? (cddr inner))
+                            (null? (cdddr inner))
+                            (sra-atomic-pure? (cadr inner))
+                            (sra-atomic-pure? (caddr inner))
+                            (sra-operands-unmutated? (cdr inner) mutated-vars)
+                            (sra-pair-uses-only? var body))
+                       (loop (cdr bs)
+                             kept-rev
+                             (cons (list var 'pair (cadr inner) (caddr inner)) cur-env)))
+                      ((and can-replace?
+                            (pair? inner)
+                            (memq (car inner) '(%make-closure %make-stack-closure %make-closure-env))
+                            (pair? (cdr inner))
+                            (let ((captured (cddr inner)))
+                              (and (let check ((xs captured))
+                                     (or (null? xs)
+                                         (and (sra-atomic-pure? (car xs))
+                                              (check (cdr xs)))))
+                                   (sra-operands-unmutated? captured mutated-vars)
+                                   (sra-closure-uses-only? var body (length captured)))))
+                       (loop (cdr bs)
+                             kept-rev
+                             (cons (cons var (cons 'closure (cddr inner))) cur-env)))
+                      (else
+                       (loop (cdr bs) (cons b kept-rev) cur-env))))))))
+         ((%cont-fun)
+          (let* ((f-name (cadr expr))
+                 (params (caddr expr))
+                 (f-body (cadddr expr))
+                 (in-body (cadr (cdddr expr)))
+                 (f-esc (collect-escaped-vars-in f-body #t tco-context?))
+                 (param-names (if (list? params) params '()))
+                 (f-env (sra-env-remove-keys sra-env param-names))
+                 (new-f-body (sra-transform-expr f-body f-esc f-env tco-context?))
+                 (new-in-body (sra-transform-expr in-body escaped-set sra-env tco-context?)))
+            (list '%cont-fun f-name params new-f-body new-in-body)))
+         (else
+          (cons (sra-transform-expr op escaped-set sra-env tco-context?)
+                (map (lambda (e) (sra-transform-expr e escaped-set sra-env tco-context?))
+                     (cdr expr)))))))))
+
+(define (sra-optimize-function fn-def summary-alist)
+  (let* ((label (cadr fn-def))
+         (params (caddr fn-def))
+         (body (cadddr fn-def))
+         (escaped-set (collect-escaped-vars-with-summary body #t #t summary-alist))
+         (opt-body (sra-transform-expr body escaped-set '() #t)))
+    (list '%function label params opt-body)))
+
+(define (sra-all program)
+  (if (and (pair? program) (eq? (car program) '%program))
+      (let* ((functions (cadr program))
+             (main-expr (caddr program))
+             (summary-alist
+              (if (analysis-valid? 'escape-summary program)
+                  (get-cached-analysis 'escape-summary)
+                  (compute-interprocedural-escape-summary program)))
+             (opt-functions (map (lambda (fn) (sra-optimize-function fn summary-alist))
+                                 functions))
+             (main-esc (collect-escaped-vars-with-summary main-expr #t #f summary-alist))
+             (opt-main (sra-transform-expr main-expr main-esc '() #f)))
+        (list '%program opt-functions opt-main))
+      (let ((esc (collect-escaped-vars program #t)))
+        (sra-transform-expr program esc '() #f))))
 ;;; =======================================================================
 ;;; ULisp Compiler: Low-Level IR (LIR) Language Specifications
 ;;; Active Pipeline Dialects: L_lir_managed -> L_lir_core (Issues #835, #979)
@@ -44321,11 +45092,11 @@
                 (e2 (caddr expr)))
             (track-lir-si! si)
             (lir-compile-expr e1 si env #f)
-            (emit-lir! (list '%store '%rsp si '%rax))
+            (emit-lir! (list '%store-typed 'f64 '%rsp si '%xmm0))
             (track-lir-si! (- si 8))
             (lir-compile-expr e2 (- si 8) env #f)
             (emit-lir! '(%fmov %xmm1 %xmm0))
-            (emit-lir! (list '%load '%rax '%rsp si))
+            (emit-lir! (list '%load-typed 'f64 '%xmm0 '%rsp si))
             (emit-lir! (list op '%xmm0 '%xmm1))))
          ((eq? op '%fmov)
           (lir-compile-expr (cadr expr) si env #f)

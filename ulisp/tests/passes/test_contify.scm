@@ -162,4 +162,50 @@
     (assert-true "contains multiple %jump instructions (local jumps)"
                  (>= jump-count 2))))
 
+;;; Test Group 7: Mutually Recursive & Multi-Binding Letrec Contification (Issue #975)
+(display "--- Group 7: Mutual Recursion & Multi-Binding Contification ---")
+(newline)
+
+;; 1. Mutually recursive even?/odd? contified into a single %cont-fun without letrec/%make-closure
+(let* ((input '(letrec ((my-even (lambda (n) (if (= n 0) #t (my-odd (- n 1)))))
+                        (my-odd  (lambda (n) (if (= n 0) #f (my-even (- n 1))))))
+                 (my-even 10)))
+       (contified (contify-all input))
+       (closed (closure-convert contified)))
+  (assert-true "mutual even/odd transforms to %cont-fun"
+               (and (pair? contified) (eq? (car contified) '%cont-fun)))
+  (assert-false "mutual even/odd eliminates letrec"
+                (occurs-in? 'letrec contified))
+  (assert-false "mutual even/odd eliminates closure allocation"
+                (or (occurs-in? '%make-closure closed)
+                    (occurs-in? '%make-closure-env closed))))
+
+;; 2. 3-way state machine with varying parameter arities (1, 2, 1)
+(let* ((input '(letrec ((s0 (lambda (x) (if (= x 0) 42 (s1 x 1))))
+                        (s1 (lambda (a b) (s2 (+ a b))))
+                        (s2 (lambda (v) (s0 (- v 2)))))
+                 (s0 4)))
+       (contified (contify-all input))
+       (closed (closure-convert contified))
+       (lir (generate-lir closed))
+       (main-insts (caddr (assq '%lir-main lir))))
+  (assert-true "3-way state machine transforms to %cont-fun"
+               (and (pair? contified) (eq? (car contified) '%cont-fun)))
+  (assert-false "3-way state machine eliminates closure allocation"
+                (or (occurs-in? '%make-closure closed)
+                    (occurs-in? '%make-closure-env closed)))
+  (assert-false "3-way state machine LIR has no %call-closure"
+                (let loop ((is main-insts))
+                  (and (pair? is)
+                       (or (and (pair? (car is)) (eq? (caar is) '%call-closure))
+                           (loop (cdr is)))))))
+
+;; 3. Negative test: escaping mutually recursive binding must NOT be contified
+(let* ((input '(letrec ((f (lambda (n) (if (= n 0) g (g (- n 1)))))
+                        (g (lambda (n) (if (= n 0) #f (f (- n 1))))))
+                 (f 3)))
+       (contified (contify-all input)))
+  (assert-true "escaping mutual letrec is preserved as letrec"
+               (occurs-in? 'letrec contified)))
+
 (test-end "Pass 100 (Contification)")

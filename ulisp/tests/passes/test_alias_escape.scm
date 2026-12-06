@@ -176,4 +176,143 @@
               (else (loop (cdr is)))))))
     (assert-true "LIR contains %alloc-stack for %stack-cons" has-alloc-stack?)))
 
+;;; -----------------------------------------------------------------------
+;;; Test Group 6: Pass Manager Analysis Properties & pass-121-sra (Issue #974)
+;;; -----------------------------------------------------------------------
+(display "--- Group 6: Pass Manager Analysis Properties & pass-121-sra ---")
+(newline)
+
+(init-default-pass-registry!)
+(reset-analysis-cache!)
+(assert-true "escape-summary property is registered" (analysis-property-registered? 'escape-summary))
+(assert-true "tbaa-alias property is registered" (analysis-property-registered? 'tbaa-alias))
+(assert-true "pass-121-sra is registered" (pass-registered? 'pass-121-sra))
+(assert-true "pass-120-alias-escape requires escape-summary"
+             (if (memq 'escape-summary (pass-requires-analyses 'pass-120-alias-escape)) #t #f))
+(assert-true "pass-120-alias-escape requires tbaa-alias"
+             (if (memq 'tbaa-alias (pass-requires-analyses 'pass-120-alias-escape)) #t #f))
+(assert-true "pass-121-sra requires escape-summary"
+             (if (memq 'escape-summary (pass-requires-analyses 'pass-121-sra)) #t #f))
+
+(let* ((sample-prog '(%program ((%function L_sum (p) (+ (car p) (cdr p))))
+                               (let ((pair1 (cons 3 4)))
+                                 (%direct-call L_sum pair1))))
+       (sum1 (require-analysis 'escape-summary sample-prog))
+       (sum2 (require-analysis 'escape-summary sample-prog)))
+  (assert-equal "L_sum parameter does not escape" '((L_sum #f)) sum1)
+  (assert-true "escape-summary is cached on second require-analysis"
+               (analysis-valid? 'escape-summary sample-prog))
+  (assert-equal "cached escape-summary equals initial computation" sum1 sum2))
+
+;;; -----------------------------------------------------------------------
+;;; Test Group 7: Interprocedural Escape Summary (Issue #974)
+;;; -----------------------------------------------------------------------
+(display "--- Group 7: Interprocedural Escape Summary ---")
+(newline)
+
+;; Case 7.1: Local cons passed via %direct-call to a non-escaping callee -> %stack-cons
+(let* ((prog '(%program ((%function L_pair_sum (p) (+ (car p) (cdr p))))
+                        (let ((q (cons 10 20)))
+                          (%direct-call L_pair_sum q))))
+       (res (alias-escape-all prog)))
+  (assert-equal "non-escaping callee arg promotes caller cons to %stack-cons"
+                '(%program ((%function L_pair_sum (p) (+ (car p) (cdr p))))
+                           (let ((q (%stack-cons 10 20)))
+                             (%direct-call L_pair_sum q)))
+                res))
+
+;; Case 7.2: Local cons passed via %direct-call to a callee that returns/mutates it -> stays heap cons
+(let* ((prog '(%program ((%function L_pair_ret (p) p))
+                        (let ((q (cons 10 20)))
+                          (%direct-call L_pair_ret q))))
+       (res (alias-escape-all prog)))
+  (assert-equal "escaping callee arg keeps caller cons on heap"
+                prog
+                res))
+
+(let* ((prog '(%program ((%function L_pair_mut (p) (begin (set-car! p 99) 0)))
+                        (let ((q (cons 10 20)))
+                          (%direct-call L_pair_mut q))))
+       (res (alias-escape-all prog)))
+  (assert-equal "mutating callee arg keeps caller cons on heap"
+                prog
+                res))
+
+;;; -----------------------------------------------------------------------
+;;; Test Group 8: Scheme Scalar Replacement of Aggregates (sra-all / Issue #974)
+;;; -----------------------------------------------------------------------
+(display "--- Group 8: Scheme Scalar Replacement of Aggregates (SRA) ---")
+(newline)
+
+;; Case 8.1: Non-escaping cons/stack-cons with only car/cdr uses is completely eliminated
+(let* ((prog '(%program ()
+                        (let ((p (%stack-cons 10 20)))
+                          (+ (car p) (cdr p)))))
+       (res (sra-all prog)))
+  (assert-equal "SRA eliminates non-escaping stack-cons and replaces car/cdr"
+                '(%program () (+ 10 20))
+                res))
+
+;; Case 8.2: Non-escaping closure with only %closure-ref uses is completely eliminated
+(let* ((prog '(%program ()
+                        (let ((x 7)
+                              (c (%make-stack-closure 'L_fn x)))
+                          (+ (%closure-ref c 1) 5))))
+       (res (sra-all prog)))
+  (assert-equal "SRA eliminates non-escaping stack closure and replaces %closure-ref"
+                '(%program () (let ((x 7)) (+ x 5)))
+                res))
+
+;; Case 8.3: Mutated or escaping pairs are NOT scalar-replaced; mutated captured var is NOT replaced
+(let* ((prog '(%program ()
+                        (let ((p (cons 1 2)))
+                          (begin (set-car! p 9) (car p)))))
+       (res (sra-all prog)))
+  (assert-equal "SRA preserves mutated pair" prog res))
+
+(let* ((prog '(%program ()
+                        (let ((x 1))
+                          (let ((p (cons x 2)))
+                            (begin (set! x 99) (car p))))))
+       (res (sra-all prog)))
+  (assert-equal "SRA does not replace field when captured symbol is mutated in body"
+                prog
+                res))
+
+;;; -----------------------------------------------------------------------
+;;; Test Group 9: C99 Local Struct Slot Scalar Promotion (mem2reg / Issue #974)
+;;; -----------------------------------------------------------------------
+(display "--- Group 9: C99 Local Struct Scalar Promotion (mem2reg) ---")
+(newline)
+
+(set-car! *lir-c99-m2r-first-iter* #t)
+(let* ((c99-struct-lir
+        '(%lir-program
+          (strings ())
+          (stackmaps ())
+          (%lir-functions
+           (%lir-function c99_struct_sum (params ()) (frame-size 16)
+                          (body (%label L_entry)
+                                (%store %rsp -8 12)
+                                (%store %rsp -16 30)
+                                (%load %rax %rsp -8)
+                                (%load %rcx %rsp -16)
+                                (%add %rax %rcx)
+                                (%return %rax))))
+          (%lir-main (frame-size 0) (body (%return 0)))))
+       (opt-lir (c99-lir-mem2reg-optimize c99-struct-lir))
+       (fns-clause (assq '%lir-functions (cdr opt-lir)))
+       (fn-body (cdr (assq 'body (cdddr (cadr fns-clause)))))
+       (has-rsp-mem?
+        (let loop ((is fn-body))
+          (cond
+            ((null? is) #f)
+            ((and (pair? (car is))
+                  (memq (caar is) '(%load %store %load-typed %store-typed))
+                  (memq '%rsp (car is)))
+             #t)
+            (else (loop (cdr is)))))))
+  (assert-false "C99 non-escaping local struct slots promoted out of stack memory"
+                has-rsp-mem?))
+
 (test-end "Pass 120 (TBAA & Escape Analysis)")

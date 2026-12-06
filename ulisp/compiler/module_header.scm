@@ -245,10 +245,24 @@
   cfa-lam-owner
   cfa-lam-arity
   annotate-all
+  type-flonum
+  type-flonum?
   rtyper-all
+  record-unboxed-flonum-fn!
+  unboxed-flonum-fn?
+  rtyper-wrap-box-flonum
+  rtyper-wrap-unbox-flonum
+  rtyper-flonum-binop
   contify-all
   closure-convert
+  tbaa-type-class
+  tbaa-disjoint?
+  tbaa-invalidate-loads
+  tbaa-find-load
+  collect-escaped-vars-with-summary
+  compute-interprocedural-escape-summary
   alias-escape-all
+  sra-all
   generate-lir
   *enable-lir-linear-scan*
   lir-linear-scan-enabled?
