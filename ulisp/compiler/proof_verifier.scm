@@ -21,10 +21,9 @@
 (register-sast-rule! 'PROOF-EQUIV-FAIL     "CWE-345" "Relational Equivalence Check Failed (Unsound Rewrite)" "")
 (register-sast-rule! 'PROOF-EQUIV-BUDGET   "CWE-400" "Symbolic Equivalence DAG/Step Budget Exhausted" "")
 (register-sast-rule! 'PROOF-CUTPOINT-FAIL  "CWE-345" "Loop Cut Point or Relational Invariant Verification Failed" "")
+(register-sast-rule! 'PROOF-OBS-SPEC-FAIL  "CWE-20"  "Invalid or Unknown ABI ObsSpec in Proof Kernel" "")
 
-;;; Unforgeable capability object: identity verified strictly via eq? pointer equality.
-(define *proof-seal-cap* (make-vector 1 '%proof-seal-cap))
-
+;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))
 (define *proof-stats-enabled* (cons #f '()))
 (define *proof-error-count* (cons 0 '()))
@@ -116,28 +115,8 @@
     (report-diagnostic diag)
     #f))
 
-(define (proof-make-seal attrs expr)
-  (list '%proof-seal *proof-seal-cap* attrs expr))
-
-(define (proof-valid-seal? form)
-  (and (pair? form)
-       (eq? (car form) '%proof-seal)
-       (pair? (cdr form))
-       (eq? (cadr form) *proof-seal-cap*)
-       (pair? (cddr form))
-       (pair? (cdddr form))
-       (null? (cdr (cdddr form)))))
-
-(define (proof-seal-has-attr? form attr)
-  (and (proof-valid-seal? form)
-       (list? (caddr form))
-       (memq attr (caddr form))
-       #t))
-
-(define (proof-seal-inner form)
-  (if (and (pair? form) (pair? (cdr form)) (pair? (cddr form)) (pair? (cdddr form)))
-      (cadddr form)
-      form))
+;;; Note: proof-make-seal / proof-valid-seal? / proof-seal-has-attr? / proof-seal-inner
+;;; are defined in the minimal TCB kernel (ulisp/axiom/equiv/kernel.scm).
 
 (define (proof-report-forged-seal! form)
   (proof-report-error!
@@ -1080,13 +1059,17 @@
 ;; -----------------------------------------------------------------------
 
 (define (proof-sym-init-state)
-  ;; (list regs-alist mem-expr flags-expr path-conds)
-  (list '() '(sym-mem init) #f '()))
+  ;; (list regs-alist mem-expr flags-expr path-conds ext-trace)
+  (list '() '(sym-mem init) #f '() '()))
 
 (define (%sym-state-regs st)      (list-ref st 0))
 (define (%sym-state-mem st)       (list-ref st 1))
 (define (%sym-state-flags st)     (list-ref st 2))
 (define (%sym-state-path-cond st) (list-ref st 3))
+(define (%sym-state-trace st)
+  (if (and (list? st) (>= (length st) 5))
+      (list-ref st 4)
+      '()))
 
 (define (%sym-reg-ref st opnd mem-fn)
   (cond
@@ -1127,18 +1110,30 @@
              (mem (%sym-state-mem state))
              (flags (%sym-state-flags state))
              (pcond (%sym-state-path-cond state))
+             (trace (%sym-state-trace state))
              (argc (- (length inst) 1)))
         (cond
           ((or (eq? kind 'nop) (eq? kind 'label) (eq? kind 'ret))
            state)
+          ((memq op '(%c-call %syscall))
+           (let* ((callee (if (and (eq? op '%c-call) (pair? (cdr inst)))
+                              (cadr inst)
+                              '%syscall))
+                  (r-rax (equiv-norm-expr (%sym-reg-ref state '%rax #f) lemmas unary-facts fuel-box))
+                  (r-rdi (equiv-norm-expr (%sym-reg-ref state '%rdi #f) lemmas unary-facts fuel-box))
+                  (r-rsi (equiv-norm-expr (%sym-reg-ref state '%rsi #f) lemmas unary-facts fuel-box))
+                  (r-arg0 (equiv-norm-expr (%sym-reg-ref state '%arg0 #f) lemmas unary-facts fuel-box))
+                  (r-x0 (equiv-norm-expr (%sym-reg-ref state 'x0 #f) lemmas unary-facts fuel-box))
+                  (ev (list op callee (list r-rax r-rdi r-rsi r-arg0 r-x0))))
+             (list regs mem #f pcond (append trace (list ev)))))
           ((and (eq? kind 'copy) (>= argc 2))
            (let ((dst (cadr inst))
                  (src (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
              (if (and (pair? dst) (memq (car dst) '(%mem %stack)))
                  (list regs (equiv-norm-expr (list 'sym-store mem (%sym-addr-of dst state) src)
                                              lemmas unary-facts fuel-box)
-                       flags pcond)
-                 (list (%sym-reg-set regs dst src) mem flags pcond))))
+                       flags pcond trace)
+                 (list (%sym-reg-set regs dst src) mem flags pcond trace))))
           ((and (memq kind '(add64 sub64 mul64 shl64 shr64 sar64 and64 or64 xor64)) (>= argc 2))
            (let* ((sym-op (cond
                             ((eq? kind 'add64) 'sym-add)
@@ -1157,32 +1152,32 @@
                                               (%sym-reg-ref state lhs #f)
                                               (%sym-reg-ref state rhs #f))
                                         lemmas unary-facts fuel-box)))
-             (list (%sym-reg-set regs dst val) mem flags pcond)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
           ((and (memq kind '(neg64 not64)) (>= argc 1))
            (let* ((dst (cadr inst))
                   (src (if (>= argc 2) (caddr inst) dst))
                   (sym-op (if (eq? kind 'neg64) 'sym-neg 'sym-not))
                   (val (equiv-norm-expr (list sym-op (%sym-reg-ref state src #f))
                                         lemmas unary-facts fuel-box)))
-             (list (%sym-reg-set regs dst val) mem flags pcond)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
           ((and (eq? kind 'cmp) (>= argc 2))
            (let ((a (equiv-norm-expr (%sym-reg-ref state (cadr inst) #f) lemmas unary-facts fuel-box))
                  (b (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
-             (list regs mem (list 'sym-cmp a b) pcond)))
+             (list regs mem (list 'sym-cmp a b) pcond trace)))
           ((and (eq? kind 'load) (>= argc 2))
            (let* ((dst (cadr inst))
                   (addr (%sym-addr-of (caddr inst) state))
                   (val (equiv-norm-expr (list 'sym-load mem addr) lemmas unary-facts fuel-box)))
-             (list (%sym-reg-set regs dst val) mem flags pcond)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
           ((and (eq? kind 'store) (>= argc 2))
            (let* ((addr (%sym-addr-of (cadr inst) state))
                   (val (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box))
                   (new-mem (equiv-norm-expr (list 'sym-store mem addr val) lemmas unary-facts fuel-box)))
-             (list regs new-mem flags pcond)))
+             (list regs new-mem flags pcond trace)))
           (else
            (let ((dst (if (pair? (cdr inst)) (cadr inst) #f)))
              (if (and dst (not (pair? dst)))
-                 (list (%sym-reg-set regs dst (list 'sym-opaque op (cdr inst))) mem flags pcond)
+                 (list (%sym-reg-set regs dst (list 'sym-opaque op (cdr inst))) mem flags pcond trace)
                  state)))))))
 
 (define (proof-sym-exec-block insts init-state lemmas unary-facts fuel-box)
@@ -1221,9 +1216,11 @@
                                 (list 'pred cond-sym (%sym-state-flags st))
                                 (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
                    (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
-                               (cons (list 'true guard-e) (%sym-state-path-cond st))))
+                               (cons (list 'true guard-e) (%sym-state-path-cond st))
+                               (%sym-state-trace st)))
                    (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
-                               (cons (list 'false guard-e) (%sym-state-path-cond st))))
+                               (cons (list 'false guard-e) (%sym-state-path-cond st))
+                               (%sym-state-trace st)))
                    (tgt (%cfg-find-label-tail insts lbl)))
               (append (if (null? tgt)
                           (list (list (%sym-state-path-cond st-t) st-t))
@@ -1239,69 +1236,69 @@
 ;; -----------------------------------------------------------------------
 
 (define (%equiv-states-obseq? st1 st2 obs-regs lemmas unary-facts fuel-box)
-  (let rloop ((rs obs-regs))
-    (if (null? rs)
-        (let ((m1 (equiv-norm-expr (%sym-state-mem st1) lemmas unary-facts fuel-box))
-              (m2 (equiv-norm-expr (%sym-state-mem st2) lemmas unary-facts fuel-box)))
-          (if (equal? m1 m2)
-              (list #t 'ok)
-              (list #f (list 'mem-mismatch m1 m2))))
-        (let* ((r (car rs))
-               (v1 (equiv-norm-expr (%sym-reg-ref st1 r #f) lemmas unary-facts fuel-box))
-               (v2 (equiv-norm-expr (%sym-reg-ref st2 r #f) lemmas unary-facts fuel-box)))
-          (if (equal? v1 v2)
-              (rloop (cdr rs))
-              (list #f (list 'reg-mismatch r v1 v2)))))))
+  (let ((norm-fn (lambda (e) (equiv-norm-expr e lemmas unary-facts fuel-box))))
+    (if (or (symbol? obs-regs) (axiom-valid-obs-spec? obs-regs))
+        (obs-spec-check-states obs-regs st1 st2 #f norm-fn %sym-reg-ref %sym-state-mem %sym-state-trace)
+        (%axiom-legacy-states-obseq? st1 st2 obs-regs norm-fn))))
+
+(define (%proof-emit-kernel-rejection! res orig-insts opt-insts fn-name)
+  (let ((reason (if (pair? (cdr res)) (cadr res) 'unknown))
+        (detail (if (pair? (cddr res)) (caddr res) '())))
+    (cond
+      ((eq? reason 'forged-seal)
+       (if (not (proof-scan-for-forged-seal! opt-insts))
+           #f
+           (proof-report-forged-seal! opt-insts)))
+      ((eq? reason 'budget-exceeded)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-BUDGET orig-insts
+        "Symbolic PartialEquiv verification budget exhausted (fail-closed)"
+        "Simplify CFG or register rewrite lemmas."
+        '(partial-equiv) '(patch reject-unsafe-opt)))
+      ((eq? reason 'path-mismatch)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Path count mismatch between original and optimized LIR"
+        "Ensure branch structure is preserved or supply matching certificates."
+        '(partial-equiv paths) detail))
+      ((eq? reason 'path-cond-mismatch)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Path condition mismatch during PartialEquiv verification"
+        "Check branch condition equivalence."
+        '(partial-equiv path-cond) detail))
+      ((memq reason '(unknown-obs-spec invalid-obs-spec))
+       (proof-report-error!
+        'PROOF-OBS-SPEC-FAIL opt-insts
+        "Unknown or invalid ABI obs-spec passed to Axiom kernel"
+        "Use sysv-amd64-obs, aapcs64-obs, or a validated define-obs-spec." ))
+      ((eq? reason 'unsafe-lir-arity)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Optimized LIR violates define-lir-op opcode/arity safety invariant"
+        "Fix instruction arity before equivalence certification."
+        '(total-equiv safety) opt-insts))
+      ((eq? reason 'unproved-termination)
+       (%equiv-report-counterexample!
+        'PROOF-TOTALITY-FAIL opt-insts
+        "Cannot certify TotalEquiv on loop without define/total seal or loop certificate"
+        "Provide a define-equiv-certificate or define/total termination witness."
+        '(total-equiv termination) fn-name))
+      (else
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Observable state mismatch: candidate rewrite is NOT equivalent"
+        "Inspect counterexample values and fix rewrite rule."
+        '(partial-equiv obs-eq) detail))))
+  res)
 
 (define (proof-verify-partial-equiv orig-insts opt-insts obs-regs unary-facts)
-  (if (not (proof-scan-for-forged-seal! opt-insts))
-      (list 'rejected 'forged-seal 'PROOF-CWE-807)
-      (let* ((fuel-box (cons *proof-equiv-max-steps* '()))
-             (init-st (proof-sym-init-state))
-             (leaves1 (proof-sym-exec-cfg orig-insts init-st '() unary-facts fuel-box))
-             (leaves2 (proof-sym-exec-cfg opt-insts init-st '() unary-facts fuel-box)))
-        (cond
-          ((<= (car fuel-box) 0)
-           (%equiv-report-counterexample!
-            'PROOF-EQUIV-BUDGET orig-insts
-            "Symbolic PartialEquiv verification budget exhausted (fail-closed)"
-            "Simplify CFG or register rewrite lemmas."
-            '(partial-equiv) '(patch reject-unsafe-opt))
-           (list 'rejected 'budget-exceeded '()))
-          ((not (= (length leaves1) (length leaves2)))
-           (let ((ce (list 'path-count-mismatch (length leaves1) (length leaves2))))
-             (%equiv-report-counterexample!
-              'PROOF-EQUIV-FAIL opt-insts
-              "Path count mismatch between original and optimized LIR"
-              "Ensure branch structure is preserved or supply matching certificates."
-              '(partial-equiv paths) ce)
-             (list 'rejected 'path-mismatch ce)))
-          (else
-           (let ploop ((l1 leaves1) (l2 leaves2))
-             (if (null? l1)
-                 (begin
-                   (proof-stat-inc! 0)
-                   (list 'proved *proof-seal-cap* 'PartialEquiv))
-                 (let* ((pc1 (caar l1)) (st1 (cadar l1))
-                        (pc2 (caar l2)) (st2 (cadar l2)))
-                   (if (not (equal? pc1 pc2))
-                       (let ((ce (list 'path-cond-mismatch pc1 pc2)))
-                         (%equiv-report-counterexample!
-                          'PROOF-EQUIV-FAIL opt-insts
-                          "Path condition mismatch during PartialEquiv verification"
-                          "Check branch condition equivalence."
-                          '(partial-equiv path-cond) ce)
-                         (list 'rejected 'path-cond-mismatch ce))
-                       (let ((eqr (%equiv-states-obseq? st1 st2 obs-regs '() unary-facts fuel-box)))
-                         (if (car eqr)
-                             (ploop (cdr l1) (cdr l2))
-                             (begin
-                               (%equiv-report-counterexample!
-                                'PROOF-EQUIV-FAIL opt-insts
-                                "Observable state mismatch: candidate rewrite is NOT equivalent"
-                                "Inspect counterexample values and fix rewrite rule."
-                                '(partial-equiv obs-eq) (cadr eqr))
-                               (list 'rejected 'obs-mismatch (cadr eqr))))))))))))))
+  (let ((res (axiom-equiv-verify orig-insts opt-insts obs-regs #f unary-facts)))
+    (if (and (pair? res) (eq? (car res) 'proved))
+        (begin
+          (proof-stat-inc! 0)
+          res)
+        (%proof-emit-kernel-rejection! res orig-insts opt-insts #f))))
 
 ;; -----------------------------------------------------------------------
 ;; 6.4 Loop S-Expr Certificates, TotalEquiv & AI Superoptimization Gate
@@ -1331,7 +1328,7 @@
   ;; side = 'orig uses (car p), side = 'opt uses (cdr p), both mapped to shared (sym-in (cut (car p)))
   (let loop ((ps inv-pairs) (acc '()))
     (if (null? ps)
-        (list (reverse acc) '(sym-mem cut) #f '())
+        (list (reverse acc) '(sym-mem cut) #f '() '())
         (let* ((p (car ps))
                (reg (if (eq? side 'orig) (car p) (cdr p)))
                (canon (list 'sym-in (list 'cut (car p)))))
@@ -1443,50 +1440,15 @@
             (else (loop (cdr xs) seen-labels)))))))
 
 (define (proof-verify-total-equiv fn-name orig-insts opt-insts obs-regs cert unary-facts)
-  ;; equiv-of-meets: Termination && Memory/Opcode Safety && Relational Equivalence
-  (if (not (proof-scan-for-forged-seal! opt-insts))
-      (list 'rejected 'forged-seal 'PROOF-CWE-807)
-      (let* ((safe-ops?
-              (let chk ((xs opt-insts))
-                (if (null? xs)
-                    #t
-                    (let ((inst (car xs)))
-                      (if (pair? inst)
-                          (let ((op (car inst)))
-                            (if (or (eq? op '%proof-seal)
-                                    (not (lookup-lir-op op))
-                                    (lir-op-arity-ok? inst))
-                                (chk (cdr xs))
-                                #f))
-                          (chk (cdr xs)))))))
-             (has-loop? (or (%equiv-has-backedge? orig-insts)
-                            (%equiv-has-backedge? opt-insts)))
-             (term-ok? (or (not has-loop?)
-                           (proof-fn-terminating-sealed? fn-name)
-                           (and (pair? cert) (eq? (car cert) 'define-equiv-certificate)))))
-        (cond
-          ((not safe-ops?)
-           (%equiv-report-counterexample!
-            'PROOF-EQUIV-FAIL opt-insts
-            "Optimized LIR violates define-lir-op opcode/arity safety invariant"
-            "Fix instruction arity before equivalence certification."
-            '(total-equiv safety) opt-insts)
-           (list 'rejected 'unsafe-lir-arity opt-insts))
-          ((not term-ok?)
-           (%equiv-report-counterexample!
-            'PROOF-TOTALITY-FAIL opt-insts
-            "Cannot certify TotalEquiv on loop without define/total seal or loop certificate"
-            "Provide a define-equiv-certificate or define/total termination witness."
-            '(total-equiv termination) fn-name)
-           (list 'rejected 'unproved-termination fn-name))
-          (else
-           (let ((eq-res (if (and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
-                             (proof-verify-equiv-certificate cert orig-insts opt-insts unary-facts)
-                             (proof-verify-partial-equiv orig-insts opt-insts obs-regs unary-facts))))
-             (if (and (pair? eq-res) (eq? (car eq-res) 'proved) (eq? (cadr eq-res) *proof-seal-cap*))
-                 (list 'proved *proof-seal-cap* 'TotalEquiv
-                       (proof-make-seal '(:total-equiv) opt-insts))
-                 eq-res)))))))
+  ;; Delegate TotalEquiv (Termination && Safety && Meets && Relational Equivalence) to minimal TCB kernel.
+  (let ((res (axiom-equiv-verify-total fn-name orig-insts opt-insts obs-regs #f cert unary-facts)))
+    (if (and (pair? res) (eq? (car res) 'proved))
+        (begin
+          (proof-stat-inc! 0)
+          res)
+        (if (and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
+            res
+            (%proof-emit-kernel-rejection! res orig-insts opt-insts fn-name)))))
 
 (define (proof-verify-superopt-candidate fn-name orig-insts opt-insts obs-regs cert unary-facts)
   (let ((res (proof-verify-total-equiv fn-name orig-insts opt-insts obs-regs cert unary-facts)))
