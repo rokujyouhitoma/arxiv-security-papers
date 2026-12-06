@@ -299,4 +299,78 @@
   (assert-true "4.5 raw closure crossing Later boundary triggers CSP error"
                (case-a-error? csp-res)))
 
+;;; -----------------------------------------------------------------------
+;;; Group 5: Core ANF Stage-Polymorphic Evaluator SSOT & Frontend Bridge (#1026)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 5: Core ANF SSOT (eval-core-anf) & Frontend Integration (#1026) ---\n")
+
+;; 5.1 Direct eval-core-anf on L-Residual-ANF forms (atom-value, if-anf, let-anf, let-call, call-anf)
+(let ((res-ast '(let-anf ((a (+ x 5)))
+                  (if-anf (= a 15)
+                          (let-call ((fn (lambda (k) (* k 2))))
+                            (call-anf fn a))
+                          (atom-value 0)))))
+  (assert-equal "5.1 eval-core-anf evaluates L-Residual-ANF forms directly"
+                30
+                (eval-core-anf-value res-ast '((x . 10)))))
+
+;; 5.2 Multi-value %values / %call-with-values, %program & set!, and call/cc in Now dict
+(assert-equal "5.2a eval-core-anf handles %values and %call-with-values"
+              42
+              (eval-core-anf-value
+                '(%call-with-values (lambda () (%values 10 32))
+                                    (lambda (a b) (+ a b)))
+                '()))
+
+(assert-equal "5.2b eval-core-anf handles %program with mutually recursive defines & set!"
+              120
+              (eval-core-anf-value
+                '(%program
+                  ((define *acc* 1)
+                   (define (fact n)
+                     (if (<= n 1)
+                         *acc*
+                         (begin
+                           (set! *acc* (* *acc* n))
+                           (fact (- n 1))))))
+                  (fact 5))
+                '()))
+
+(assert-equal "5.2c eval-core-anf handles call/cc escape continuation"
+              42
+              (eval-core-anf-value
+                '(call/cc (lambda (k) (+ 1 (k 42))))
+                '()))
+
+;; 5.3 End-to-end R7RS SSOT Frontend (#1025 r7rs-frontend-compile-to-core-anf) -> eval-core-anf (#1026)
+(let ((forms '((define (fib n)
+                 (if (< n 2)
+                     n
+                     (+ (fib (- n 1)) (fib (- n 2)))))
+               (fib 7))))
+  (assert-equal "5.3a eval-r7rs-via-core-anf evaluates R7RS forms via #1025 SSOT frontend"
+                13
+                (eval-r7rs-via-core-anf forms (make-frontend-env 'aot-static) (make-now-dict)))
+  (let ((later-ast (eval-r7rs-via-core-anf
+                     '((let ((x 10) (y 32)) (+ x y)))
+                     (make-frontend-env 'aot-static)
+                     (make-later-dict))))
+    (assert-true "5.3b eval-r7rs-via-core-anf Later mode emits valid L-Residual-ANF"
+                 (and (not (stage-csp-error? later-ast))
+                      (verify-residual-anf-conformance later-ast)))
+    (assert-equal "5.3c re-evaluating residual L-Residual-ANF yields 42"
+                  42
+                  (eval-core-anf-value later-ast '()))))
+
+;; 5.4 CWE-835 / CWE-674 fuel & depth exhaustion guards on eval-core-anf
+(let* ((spin '(letrec ((loop (lambda (n) (loop (+ n 1))))) (loop 0)))
+       (fuel-err (eval-core-anf-value spin '() 25 64))
+       (depth-err (eval-core-anf-value spin '() 500 8)))
+  (assert-true "5.4a eval-core-anf stops on fuel exhaustion (CWE-835)"
+               (and (case-a-error? fuel-err)
+                    (eq? (case-a-error-code fuel-err) 'ctfe-fuel-exhausted)))
+  (assert-true "5.4b eval-core-anf stops on depth overflow (CWE-674)"
+               (and (case-a-error? depth-err)
+                    (eq? (case-a-error-code depth-err) 'ctfe-depth-overflow))))
+
 (assert-report)

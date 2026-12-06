@@ -171,4 +171,55 @@
                          (not (case-c-ast-contains-symbol? (cdr (assq 'residual-anf c-all)) 'stage-now))))))
    base-programs))
 
+;;; -----------------------------------------------------------------------
+;;; Group 4: Unified 1st/2nd/3rd Futamura Projections & 5-Way Equivalence (#1026)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 4: 5-Way Equivalence (Direct / 1st / 2nd / 3rd Futamura / AOT LIR) (#1026) ---\n")
+
+(let ((five-way-suite
+       (list
+        (list "4.1 literal fixnum" 42 '() 42)
+        (list "4.2 nested arithmetic & let" '(let ((x 10) (y 15)) (+ (* x 2) (* y 2))) '() 50)
+        (list "4.3 staged constant folding & conditional"
+              '(let ((dyn (stage-later 5)))
+                 (if (stage-now (< 2 5))
+                     (+ dyn (stage-now (* 6 10)))
+                     0))
+              '() 65)
+        (list "4.4 env variable binding" '(let ((a (+ x 3))) (* a 2)) '((x . 7)) 20)
+        (list "4.5 recursive factorial (fact 5 = 120)"
+              '(letrec ((fact (lambda (n)
+                                (if (<= n 1) 1 (* n (fact (- n 1)))))))
+                 (fact (stage-later 5)))
+              '() 120))))
+  (for-each
+   (lambda (tc)
+     (let* ((label (car tc))
+            (expr (cadr tc))
+            (env (caddr tc))
+            (expected (cadddr tc))
+            (res5 (verify-core-anf-five-way-equivalence expr env))
+            (p1-ast (futamura-first-projection expr env)))
+       (assert-true (string-append label " [5-way all-eq?]") (car res5))
+       (assert-equal (string-append label " [Direct Eval]") expected (list-ref res5 1))
+       (assert-equal (string-append label " [1st Projection]") expected (list-ref res5 2))
+       (assert-equal (string-append label " [2nd Projection]") expected (list-ref res5 3))
+       (assert-equal (string-append label " [3rd Projection]") expected (list-ref res5 4))
+       (assert-equal (string-append label " [AOT/LIR]") expected (list-ref res5 5))
+       (assert-true (string-append label " [1st Projection residual conforms to L-Residual-ANF]")
+                    (and (not (stage-csp-error? p1-ast))
+                         (verify-residual-anf-conformance p1-ast)))))
+   five-way-suite))
+
+(let* ((spec (make-scheme-cogen-interp-spec))
+       (comp2 (futamura-second-projection spec 'tagging))
+       (comp3 ((futamura-third-projection 'tagging) spec))
+       (staged '(let ((x 12)) (+ (stage-now (* 2 3)) x)))
+       (lir2 (comp2 staged (gfd-empty)))
+       (lir3 (comp3 staged (gfd-empty))))
+  (assert-equal "4.6 2nd and 3rd Futamura projections synthesize identical LIR"
+                lir2 lir3)
+  (assert-equal "4.7 LIR from 2nd/3rd Futamura projection evaluates to 18"
+                18 (lir-eval lir2 (make-vector 1 #f))))
+
 (assert-report)

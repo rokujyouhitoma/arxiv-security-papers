@@ -585,7 +585,15 @@
   stage-poly-lower-all
   contains-stage-meta-syntax?
   eval-in-stage
+  eval-core-anf
+  eval-core-anf-value
+  eval-r7rs-via-core-anf
+  make-now-dict
   make-later-dict
+  futamura-first-projection
+  futamura-second-projection
+  futamura-third-projection
+  verify-core-anf-five-way-equivalence
   with-spec-limits
   current-max-spec-instances
   current-max-spec-depth

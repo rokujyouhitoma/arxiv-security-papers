@@ -166,6 +166,14 @@
                           (if (or (eq? lhs 'depth-limit-exceeded) (eq? rhs 'depth-limit-exceeded))
                               'depth-limit-exceeded
                               (make-lir-binop tag lhs rhs))))
+                       ((=)
+                        (let ((lhs (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1)))
+                              (rhs (cogen-lower-ast (caddr node) rules gfd runtime-model (+ depth 1))))
+                          (if (or (eq? lhs 'depth-limit-exceeded) (eq? rhs 'depth-limit-exceeded))
+                              'depth-limit-exceeded
+                              (make-lir-binop '== lhs rhs))))
+                       ((atom-value)
+                        (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1)))
                        ((AND and)
                         (let ((lhs (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1)))
                               (rhs (cogen-lower-ast (caddr node) rules gfd runtime-model (+ depth 1))))
@@ -183,13 +191,60 @@
                       (if (eq? operand 'depth-limit-exceeded)
                           'depth-limit-exceeded
                           (make-lir-unop tag operand))))
-                   ((if)
+                   ((if if-anf)
                     (let ((c (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1)))
                           (t (cogen-lower-ast (caddr node) rules gfd runtime-model (+ depth 1)))
-                          (e (cogen-lower-ast (cadddr node) rules gfd runtime-model (+ depth 1))))
+                          (e (if (pair? (cdddr node))
+                                 (cogen-lower-ast (cadddr node) rules gfd runtime-model (+ depth 1))
+                                 (make-lir-const 0))))
                       (if (or (eq? c 'depth-limit-exceeded) (eq? t 'depth-limit-exceeded) (eq? e 'depth-limit-exceeded))
                           'depth-limit-exceeded
                           (make-lir-if c t e))))
+                   ((let-anf let-call)
+                    (let* ((bs (cadr node))
+                           (set-ops
+                            (map (lambda (b)
+                                   (let* ((vname (car b))
+                                          (val-lir (cogen-lower-ast (cadr b) rules gfd runtime-model (+ depth 1)))
+                                          (idx (gfd-add-slot! gfd vname 'any)))
+                                     (if (eq? val-lir 'depth-limit-exceeded)
+                                         'depth-limit-exceeded
+                                         (make-lir-slot-set! idx vname val-lir))))
+                                 bs))
+                           (body-elts
+                            (map (lambda (e) (cogen-lower-ast e rules gfd runtime-model (+ depth 1)))
+                                 (cddr node))))
+                      (if (or (memq 'depth-limit-exceeded set-ops)
+                              (memq 'depth-limit-exceeded body-elts))
+                          'depth-limit-exceeded
+                          (make-lir-seq (append set-ops body-elts)))))
+                   ((let)
+                    (if (symbol? (cadr node))
+                        (make-lir-call 'named-let-loop (list (make-lir-const (cadr node))))
+                        (let* ((bs (cadr node))
+                               (set-ops
+                                (map (lambda (b)
+                                       (let* ((vname (car b))
+                                              (val-lir (cogen-lower-ast (cadr b) rules gfd runtime-model (+ depth 1)))
+                                              (idx (gfd-add-slot! gfd vname 'any)))
+                                         (if (eq? val-lir 'depth-limit-exceeded)
+                                             'depth-limit-exceeded
+                                             (make-lir-slot-set! idx vname val-lir))))
+                                     bs))
+                               (body-elts
+                                (map (lambda (e) (cogen-lower-ast e rules gfd runtime-model (+ depth 1)))
+                                     (cddr node))))
+                          (if (or (memq 'depth-limit-exceeded set-ops)
+                                  (memq 'depth-limit-exceeded body-elts))
+                              'depth-limit-exceeded
+                              (make-lir-seq (append set-ops body-elts))))))
+                   ((call-anf)
+                    (let ((compiled-args
+                           (map (lambda (a) (cogen-lower-ast a rules gfd runtime-model (+ depth 1)))
+                                (cddr node))))
+                      (if (memq 'depth-limit-exceeded compiled-args)
+                          'depth-limit-exceeded
+                          (make-lir-call (cadr node) compiled-args))))
                    ((set! assign)
                     (let* ((var-name (cadr node))
                            (val-expr (cogen-lower-ast (caddr node) rules gfd runtime-model (+ depth 1)))
