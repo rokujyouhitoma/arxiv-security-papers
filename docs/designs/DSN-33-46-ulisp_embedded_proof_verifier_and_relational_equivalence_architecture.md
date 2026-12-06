@@ -3,7 +3,7 @@
 - **文書番号**: `DSN-33-46`
 - **親文書**: [DSN-33 (ULISP 包括設計仕様書)](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
 - **階層**: 第 4 層（検証・実証・ベンチマーク）
-- **ステータス**: `DRAFT / DESIGN-SPECIFICATION`
+- **ステータス**: `ACTIVE / V3-SPECIFICATION (Tacit-Style Verified Superoptimization Extended)`
 - **関連設計書**:
   - [DSN-33-11 (多言語フロントエンド ＆ CTFE)](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md)
   - [DSN-33-12 (階層型パス融合・Nanopass/Attopass)](DSN-33-12-ulisp_pipeline_pass_nanopass_picopass_dag_architecture.md)
@@ -16,7 +16,17 @@
   - [Issue #994 (Lean 型契約検証ゲート：define/total・define-theorem・BCE/Fuel 省略)](../issues/closed/994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) *(実装済み基盤)*
   - [Issue #997 (LIR 実行可能形式意味論・パス単位 VM 翻訳検証)](../issues/closed/997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md) *(実装済み基盤)*
   - [Issue #1005 (Lua 5.4.7 全 7 ワークロード GCC -O2 全面撃破)](../issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md) *(適用ターゲット)*
-  - [Issue #1016 (内蔵証明検証器 v2：機能等価性検証・S 式証明書 ＆ Verified AI Superoptimization)](../issues/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) *(次期拡張)*
+  - [Issue #1016 (内蔵証明検証器 v2：機能等価性検証・S 式証明書 ＆ Verified AI Superoptimization)](../issues/closed/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) *(実装済み v2 基盤)*
+  - [Issue #1038 (Phase F1: TCB 検証カーネル分離 ＆ `define-obs-spec` 導入)](../issues/1038-split-proof-verifier-tcb-kernel-and-add-define-obs-spec.md)
+  - [Issue #1039 (Phase F2: マルチ Matching Points ＆ ガード付き投機フォールバック検証)](../issues/1039-implement-multi-matching-points-and-guarded-fallback-simulation.md)
+  - [Issue #1040 (Phase F3: 純粋 Scheme BV/CDCL ソルバ ＆ 具体反例生成)](../issues/1040-implement-pure-scheme-bv-cdcl-solver-and-counterexample-gen.md)
+  - [Issue #1041 (Phase F4: ABI 構造安全 ＆ 定数時間性セキュリティ検査器)](../issues/1041-implement-abi-safety-and-constant-time-security-checker.md)
+  - [Issue #1042 (Phase F5: Reference VM 事前フィルタ ＆ 反例クロスチェック統合)](../issues/1042-integrate-lir-vm-differential-prefilter-and-counterexample-crosscheck.md)
+  - [Issue #1043 (Phase F6: プロファイラ連動検証済み LIR パッチ自動適用パイプライン)](../issues/1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md)
+  - [Issue #1044 (Phase N1: `L_lir_core` 型付きアセンブリ契約・`borrow` ケイパビリティ ＆ `Meets` 検査器)](../issues/1044-implement-typed-lir-capability-contracts-and-meets-verifier.md)
+  - [Issue #1045 (Phase N2: ケイパビリティ由来非重複 Unary Facts の Term DAG 連携 ＆ `equiv_of_meets` 厳密合成)](../issues/1045-connect-capability-unary-facts-to-dag-symexec-and-strict-equiv-of-meets.md)
+  - [Issue #1046 (Phase N3: `safe skeleton` / `verify-text` バイナリ機械語突合ツール)](../issues/1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md)
+  - [Issue #1047 (Phase N4: 自前 ELF 逆アセンブル・CFG 復元 ＆ 意味論的差分解析 `analyze diff`)](../issues/1047-implement-elf-disasm-cfg-and-semantic-analyze-diff-toolkit.md)
 
 ---
 
@@ -25,13 +35,18 @@
 - [1. 概要と基本設計思想](#1-概要と基本設計思想)
   - [1.1 「生成・探索」と「検証（極小 TCB カーネル）」の完全分離](#11-生成探索と検証極小-tcb-カーネルの完全分離)
   - [1.2 DSN-33-42 / DSN-33-45 との責務境界](#12-dsn-33-42--dsn-33-45-との責務境界)
-- [2. 現行実装済み基盤（`proof_verifier.scm` / Issue #994）](#2-現行実装済み基盤proof_verifierscm--issue-994)
+- [2. 現行実装済み基盤（`proof_verifier.scm` / Issue #994・#1016）](#2-現行実装済み基盤proof_verifierscm--issue-9941016)
 - [3. 機械語・LIR レベルの機能等価性検証アーキテクチャ](#3-機械語lir-レベルの機能等価性検証アーキテクチャ)
   - [3.1 単一正本（SSOT）上の 3 層等価性定義（`ObsEq` / `PartialEquiv` / `TotalEquiv`）](#31-単一正本ssot上の-3-層等価性定義obseq--partialequiv--totalequiv)
   - [3.2 LIR 記号実行・算術/キャリー正規化・条件付き書き換え補題](#32-lir-記号実行算術キャリー正規化条件付き書き換え補題)
   - [3.3 ループ等価性のための S 式証明書（Cut Point ＆ 関係不変条件）と単項事実再利用](#33-ループ等価性のための-s-式証明書cut-point--関係不変条件と単項事実再利用)
-- [4. Verified AI Superoptimization パイプライン ＆ 任意 Lean 4 エクスポート](#4-verified-ai-superoptimization-パイプライン--任意-lean-4-エクスポート)
+  - [3.4 固定 ABI 観測スペック（`define-obs-spec`）・マルチ Matching Points・ガード付き投機フォールバック（`equiv-proof` v2）](#34-固定-abi-観測スペックdefine-obs-specマルチ-matching-pointsガード付き投機フォールバックequiv-proof-v2)
+  - [3.5 純粋 Scheme ビットベクトル決定手続き（`bv_solver.scm`）＆ 構造・定数時間性検査（`security_check.scm`）](#35-純粋-scheme-ビットベクトル決定手続きbv_solver_scm-構造定数時間性検査security_checkscm)
+  - [3.6 `L_lir_core` 型付きアセンブリ契約（メモリケイパビリティ `borrow` ＆ ランク関数 `decreases`）と `equiv_of_meets` 厳密合成](#36-l_lir_core-型付きアセンブリ契約メモリケイパビリティ-borrow--ランク関数-decreasesと-equiv_of_meets-厳密合成)
+- [4. Tacit 型 5 段階 Verified AI Superoptimization パイプライン ＆ 任意 Lean 4 エクスポート](#4-tacit-型-5-段階-verified-ai-superoptimization-パイプライン--任意-lean-4-エクスポート)
+  - [4.1 バイナリ検証・ELF 差分ツールキット（`safe skeleton` / `verify-text` / `analyze diff`）](#41-バイナリ検証elf-差分ツールキットsafe-skeleton--verify-text--analyze-diff)
 - [5. 将来の個別製品切り出しを見据えた疎結合モジュール設計](#5-将来の個別製品切り出しを見据えた疎結合モジュール設計)
+  - [5.1 TCB 極小化ディレクトリ構成（`ulisp/axiom/equiv/`）](#51-tcb-極小化ディレクトリ構成ulispaxiomequiv)
 - [6. 段階的導入ロードマップ](#6-段階的導入ロードマップ)
 
 ---
@@ -46,14 +61,17 @@
 
 ```mermaid
 flowchart LR
-    Orig["通常コンパイル済み<br/>LIR / x86-64 ホット関数 (cL)"] --> Agent["AI エージェント / 探索器<br/>(未信頼: 任意の最適化を探索)"]
-    Agent -->|"最適化候補 (cR) ＋<br/>S式証明書 (Certificate) ＋<br/>書き換え補題 (Lemma)"| Kernel["ULisp 内蔵証明カーネル<br/>(proof_verifier.scm v2)<br/>※lir_semantics.scm 単一正本参照"]
-    Kernel -->|"検証失敗: 反例 / 不一致箇所<br/>(diagnostic ...)"| Agent
-    Kernel -->|"TotalEquiv 証明完了<br/>(*proof-seal-cap* 封緘)"| Backend["Pass 140/144 ネイティブ ELF /<br/>Pass 160 ハードニング C99"]
+    Prof["1. ホット関数抽出<br/>(Profiler / Benchmark)"] --> Orig["通常コンパイル済み<br/>L_lir_core ホット関数 (cL)"]
+    Orig --> Agent["2. AI エージェント書き換え探索<br/>(未信頼: 任意の最適化を探索)"]
+    Agent -->|"最適化候補 (cR) ＋<br/>equiv-proof v2 (Matching Points /補題)"| Prefilter["3. Reference VM 差分フィルタ<br/>(lir_interpreter.scm ms 級弾き)"]
+    Prefilter -->|"明らかなバグ"| Agent
+    Prefilter -->|"事前検査通過"| Kernel["4. 内蔵 Axiom 極小 TCB カーネル<br/>(symexec + normalize + bv_solver + security_check)"]
+    Kernel -->|"失敗: (diagnostic ...)<br/>反例・失敗 Matching Point"| Agent
+    Kernel -->|":equiv-verified #t<br/>(*proof-seal-cap* 封緘)"| Backend["5. LIR パッチ適用 (Pass 133+)<br/>ELF / C99 / AArch64 出力"]
 ```
 
-- **AI エージェント側**: 分岐除去（`cmov` / ビット演算化）、命令スケジューリング、多倍長キャリー順序変更、入力範囲制約を活かした数式簡約などを自由に探索し、候補プログラム `cR` と検証用 S 式証明書を出力する。
-- **証明検証カーネル側**: 候補の探索手法には依存せず、単一正本 `lir_semantics.scm` に基づいて **Total Equivalence（停止性＋メモリ安全性＋観測等価性）** を機械的に検査し、合格した場合のみ偽造不能トークン `*proof-seal-cap*` を付与してバックエンドへ引き渡す。
+- **AI エージェント側**: 分岐除去（`cmov` / ビット演算化）、命令スケジューリング、ループ内の冗長リロードのレジスタ保持＋比較フォールバック（ICU 型投機最適化）、入力範囲制約を活かした数式簡約などを自由に探索し、候補プログラム `cR` と `equiv-proof` v2 S 式証明書を出力する。
+- **証明検証カーネル側（`(ulisp axiom equiv)`）**: 候補の探索手法には一切依存せず、単一正本 `lir_semantics.scm` に基づいて **Matching Points シミュレーション＋ガード付きフォールバック＋ビットベクトル決定手続＋ABI/定数時間性検査** を機械的に検査し、合格した場合のみ偽造不能トークン `*proof-seal-cap*` と `:equiv-verified #t` を付与してバックエンドへ引き渡す。
 
 ### 1.2 DSN-33-42 / DSN-33-45 との責務境界
 
@@ -65,20 +83,26 @@ flowchart LR
 
 ---
 
-## 2. 現行実装済み基盤（`proof_verifier.scm` / Issue #994）
+## 2. 現行実装済み基盤（`proof_verifier.scm` / Issue #994・#1016）
 
-[proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm) には以下の契約・証明基盤が既に実装され、Stage 0b ブートストラップゲートで常時検証されている。
+[proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm)（1,586 行）には [Issue #994](../issues/closed/994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md) および [Issue #1016](../issues/closed/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) により以下の契約・証明基盤が既に実装され、Stage 0b ゲート・`test_proof_equiv_v2` (20/20 PASS)・`test_proof_dsl` (28/28 PASS) で常時検証されている。
 
 1. **偽造不能能力トークン (`*proof-seal-cap*`)**: `(make-vector 1 '%proof-seal-cap)` を `eq?` ポインタ同一性で照合し、ユーザー記述の偽装属性（`PROOF-CWE-807`）を拒否する信頼境界を確立済み。
-2. **`define/total` 停止性検証**: 構造的減少および非負整数測度 `:measure` の狭義単調減少を、整数差分論理（Difference Logic）とアフィン正規化ソルバでマクロ展開時に自動証明する。
-3. **`define-theorem` と 0 バイト消去**: 純粋関数タクティク（`unfold`, `simp-arithmetic`, `split-if`, `rewrite`, `induct-list`）で局所性質を検証し、実行時コードサイズ 0 バイトへ消去する。
-4. **証明封緘属性による最適化連携**: `:bounds-checked`（Scheme / C99 配列境界チェック除去）および `:terminating`（CTFE Fuel 省略）を安全に駆動する。
+2. **`define/total` ＆ `define-theorem`**: 構造的減少・`:measure` 停止性証明、純粋関数タクティク、および `:bounds-checked` / `:terminating` 属性封緘を実装済み。
+3. **v2 関係等価性基盤 (`proof-sym-step`, `equiv-norm-expr`, `define-equiv-certificate`)**: `lir_semantics.scm` の `lir-sem-op-sym-kind` から射影した記号実行、Hash-consed DAG 正規化、`--verify-equiv` / `--export-lean4` CLI、および単一 Cut Point 証明書検査を実装済み。
+
+一方で、Tacit Research が実証した水準の「プロファイラ連動の自由な低水準最適化と完全自動証明」へ引き上げるには、以下の v3 拡張（Phase F1〜F6）が必要となる。
+
+1. **TCB 極小分離と固定 ABI スペック**: `proof_verifier.scm` 内の統計・DSL・CLI 層から検証カーネルを切り離し、関数ごとに人間が `ObsEq` を書かずに済む固定スペック `define-obs-spec` を導入する。
+2. **マルチ Matching Points ＆ ガード付き投機フォールバック**: 単一 Cut Point を拡張し、ループ不変条件＋投機ガード失敗時の元コード合流点（`L_reload_point <-> R_fallback`）を正式に検証する。
+3. **純粋 Scheme BV/CDCL ソルバと具体反例**: 正規化で閉じないビット演算・分岐条件を決定し、具体的な反例レジスタ/メモリ値を含む `(diagnostic ...)` を生成する。
+4. **ABI 構造安全・定数時間性検査 ＆ Reference VM 連携**: `:secret` 入力依存の分岐/アドレス禁止、事前差分ファジング・反例再現検証、および Pass 133+ への verified パッチ自動反映を行う。
 
 ---
 
 ## 3. 機械語・LIR レベルの機能等価性検証アーキテクチャ
 
-次期拡張（[Issue #1016](../issues/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md)）では、単一プログラムの性質検証（`Meets(c, σ)`）に加え、**2 つのプログラム $c_L, c_R$ が機能的に等価であること** を検証する関係検証器（Relational Verifier）を統合する。
+既存および次期拡張（[Issue #1016](../issues/closed/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) 実装済み、`#1038`–`#1043` 拡張対象）では、単一プログラムの性質検証（`Meets(c, σ)`）に加え、**2 つのプログラム $c_L, c_R$ が機能的に等価であること** を検証する関係検証器（Relational Verifier）を統合する。
 
 ### 3.1 単一正本（SSOT）上の 3 層等価性定義（`ObsEq` / `PartialEquiv` / `TotalEquiv`）
 
@@ -122,14 +146,80 @@ flowchart LR
 - **Cut Point 間記号実行**: 検証器は「`Pre => I_entry`」「`I_i => I_j`（Cut Point 間の記号実行による保存）」「`I_exit => ObsEq`」の 3 点のみを検査する。
 - **既存解析の単項事実（Unary Facts）再利用**: [dataflow.scm](../../ulisp/compiler/dataflow.scm) やエイリアス・エスケープ解析が確定した非重複ポインタ制約（$[p, p+8) \cap [q, q+8) = \emptyset$）や型・範囲不変条件を証明書検証へ供給し、ロード／ストア順序変更の正当性証明を自動補助する。
 
+### 3.4 固定 ABI 観測スペック（`define-obs-spec`）・マルチ Matching Points・ガード付き投機フォールバック（`equiv-proof` v2）
+
+関数ごとに人間や AI が個別の `ObsEq` を定義する手間とバグを防ぐため、ABI レベルの観測等価性をあらかじめ固定テンプレート **`define-obs-spec`**（`sysv-amd64-obs`, `aapcs64-obs`）として定義する。
+
+- **固定 ABI 観測等価性 (`define-obs-spec`)**:
+  - **一致必須要素**: 戻り値レジスタ（`%rax` / `%xmm0` または `x0` / `v0`）、Callee-saved レジスタの呼出し前後復元、自関数スクラッチスタック領域以外の全メモリ（`mem-eq-outside-scratch?`）、および `%c-call` / `%syscall` 外部呼び出し列・引数の一致。
+  - **差異許容要素**: 命令数・一時スクラッチレジスタ（`%r10`, `%r11` 等）の最終値・自スタックフレーム内作業領域の書換え。
+- **マルチ Matching Points ＆ ガード付き投機フォールバック (`equiv-proof` v2)**:
+  SSA の `%block` ラベル（Entry / Loop Head / Call 前後 / Return / Fallback 合流点）間の関係不変条件を記述する。特に ICU エンコーダ最適化（ループ内の冗長なスタックリロードをレジスタ保持＋比較ガード付きフォールバックへ置換）では、ガード不成立時に元コード側の基本ブロック `L_reload_point` へ合流する点を `((L_reload_point R_fallback) (relation (equal-machine-state? L R)))` として宣言することで、フォールバック後の等価性を自明に放電する。
+
+```scheme
+;; AI エージェントがパッチと共に提出する equiv-proof v2 S 式証明書の例
+(equiv-proof
+  (target-fn "utf16le_encode_loop")
+  (precondition (and (non-overlapping? %rdi %rsi %rdx)
+                     (aligned? %rsp 16)))
+  (matching-points
+    ((L_entry R_entry)
+     (relation (equal-machine-state? L R)))
+    ((L_loop_head R_loop_head)
+     (relation (and (= L.%rdi R.%rdi)
+                    (= R.%r8 (load64 L.mem (+ L.%rsp 8)))
+                    (mem-eq-outside-scratch? L.mem R.mem))))
+    ;; ガード失敗時のフォールバック合流点（以降は元コードと同一経路で等価）
+    ((L_reload_point R_fallback)
+     (relation (equal-machine-state? L R))))
+  (lemmas
+    ((bit-trick-1 (forall (x y) (= (+ x y) (+ (bit-xor x y) (shl (bit-and x y) 1)))))))
+  (obs-spec sysv-amd64-obs))
+```
+
+### 3.5 純粋 Scheme ビットベクトル決定手続き（`bv_solver.scm`）＆ 構造・定数時間性検査（`security_check.scm`）
+
+1. **軽量ビットベクトル決定手続き (`bv_solver.scm`)**:
+   - `normalize.scm` の Hash-consed DAG（mod $2^{64}$ 線形簡約および非エイリアス Read-over-Write 簡約）のみで閉じない含意命題 $\text{Pre} \land \Phi_L \land \Phi_R \implies \text{Relation}'$ に対し、任意の補題適用（`lemmas`）後にビットブラスト（段階的ビット幅拡大：8/16/32/64-bit）と純粋 Scheme 製 CDCL SAT ソルバを起動する。
+   - **反例付き構造化診断**: 充足不能でない（反例が存在する）場合、具体的ビット割り当てモデル（例：`((%rdi . 0) (%rsi . #xffffffffffffffff))`）と失敗 Cut Point を S 式 `(diagnostic ...)` で返却し、AI エージェントの次ターン自己修復へ直接供給する。
+2. **ABI 構造安全・定数時間性検査器 (`security_check.scm`)**:
+   - **構造安全規則**: `L_lir_core` 書き換え結果に対し、スタックポインタ（`%rsp`）より下位への不正書込禁止、未許可間接ジャンプ・Managed/GC 命令混入の構文走査拒否を実施する。
+   - **定数時間性保証**: `:secret` タグ付きの入力レジスタ／引数を持つ関数（暗号・定数時間文字列比較等）では、記号実行後の全 **分岐条件式** および **メモリアドレス計算式** に秘密記号変数が一切含まれないことを検査し、タイミングサイドチャネルを静的に排除する。
+
+### 3.6 `L_lir_core` 型付きアセンブリ契約（メモリケイパビリティ `borrow` ＆ ランク関数 `decreases`）と `equiv_of_meets` 厳密合成
+
+NoCompiler の Typed Assembly 手法を統合し、低水準 C99 ポインタ・FBIP 一意性解析（破壊的再利用）・プロセス独立アリーナの安全性を機械検証する。
+
+1. **`L_lir_core` 型付き契約 (`typed_lir.scm`)**:
+   - 関数入口・ループ先頭・出口に対し、レジスタ型・算術範囲制約・メモリケイパビリティ（`borrow ρ ↦ bytes[8n] ro/rw` 等）および停止性ランク関数（`decreases k`）を S 式注釈として付与する。
+   - [120_alias_escape.scm](../../ulisp/frontend/120_alias_escape.scm) 及び [lir_verifier.scm](../../ulisp/lir/lir_verifier.scm) と連携し、境界範囲内のアクセス証明が成立した配列・ポインタ境界チェック命令を安全に消去するとともに $\mathrm{Meets}(c, \sigma)$ を発行する。
+2. **ケイパビリティ由来 Unary Facts の DAG 連携 ＆ `equiv_of_meets` 厳密合成**:
+   - 型検査器・ケイパビリティ解析が証明した非重複ポインタ制約（`[p, p+8) ∩ [q, q+8) = ∅`）を、共通 Hash-consed Term DAG 及び `normalize.scm` の Read-over-Write 簡約（`load(store(M, q, x), p) = load(M, p)`）へ自動供給する。
+   - `equiv_of_meets` 合成時には、`Meets(c_L, σ_L)` と `Meets(c_R, σ_R)` に加えて事前条件の非強化条件 $P_L \implies P_R$ を厳密検証し、より狭い前提を勝手に要求する不正な最適化を拒否する。
+
 ---
 
-## 4. Verified AI Superoptimization パイプライン ＆ 任意 Lean 4 エクスポート
+## 4. Tacit 型 5 段階 Verified AI Superoptimization パイプライン ＆ 任意 Lean 4 エクスポート
 
-- **Verified AI Superoptimization CLI (`--verify-equiv`)**:
-  [Issue #1005](../issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md) のような極限最適化ワークロードに対し、AI エージェントが生成した LIR/アセンブリ候補と `define-equiv-certificate` を検証し、`TotalEquiv` を通過した候補のみ `*proof-seal-cap*` 付きで最終リンクへ組み込む。失敗時は反例・未証明 Cut Point を [diagnostic.scm](../../ulisp/compiler/diagnostic.scm) の構造化 `(diagnostic ...)` で AI エージェントへ返却する。
+[Issue #1005](../issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md)（Lua 5.4.7 VM ループや文字列/UTF 変換等）の極限最適化に向け、以下の **5 段階自動パイプライン** で構成する。
+
+1. **Stage 1 — ホット関数抽出 ([c_driver.scm](../../ulisp/driver/c_driver.scm) `--profile-phases` / Benchmark)**: 実行時間の大半を占める `L_lir_core` ホット関数を特定し、元関数 $c_L$・事前条件・利用可能ターゲット命令セットを抽出する。
+2. **Stage 2 — AI エージェント書き換え探索**: 未信頼の AI エージェントが投機的最適化・レジスタ保持＋フォールバック・SIMD 化などを施した候補 $c_R$ と `equiv-proof` v2（Matching Points ＆ 補助補題）を生成する。
+3. **Stage 3 — Reference VM 差分事前フィルタ (`prefilter.scm` / [lir_interpreter.scm](../../ulisp/vm/lir_interpreter.scm))**: 形式検証を起動する前に、境界値（`0`, `-1`, `INT_MAX` 等）および決定論的 PRNG ランダム入力を Reference VM 上で高速実行し、明らかな誤最適化をミリ秒で弾く。
+4. **Stage 4 — 内蔵 Axiom 極小 TCB カーネル検証 (`ulisp/axiom/equiv/`)**: `symexec.scm` + `normalize.scm` + `bv_solver.scm` + `security_check.scm` によりシミュレーション・フォールバック健全性・`define-obs-spec`・構造/定数時間性を検査し、失敗時は反例モデル入り `(diagnostic ...)`（[diagnostic.scm](../../ulisp/compiler/diagnostic.scm)）を Stage 2 へ返却する。また、`bv_solver.scm` が生成した反例は Reference VM 上でも再現クロスチェックし、検証器自身のバグ（False Positive 反例）を検出する。
+5. **Stage 5 — verified パッチ適用 (`--verify-equiv` / `--apply-verified-patch`)**: 証明通過候補にのみ偽造不能 `*proof-seal-cap*` ＋ `:equiv-verified #t` を付与し、Pass 133 以降の `L_lir_canonical` へ置換適用して **x86-64 ELF / AArch64 ELF / ポータブル C99** すべてへ展開する。
+
 - **Zero-Dependency 原則と任意 Lean 4 エクスポート**:
-  通常ビルドおよびセルフホスティングでは外部の Lean 4 処理系を一切要求せず、純粋 Scheme の内蔵証明カーネルが完結して検証を行う（[DSN-33-42 §7](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md#7-複雑アルゴリズムの事後チェッカーresult-checkersと非目標) の方針を遵守）。一方で、補題の健全性クロスチェックや研究検証目的で `define-lir-op` のコアサブセットと `equiv-certificate` を Lean 4 ソース（`bv_decide` / `omega` 向け）へ書き出す任意エクスポート機能を備える。
+  通常ビルド・セルフホスティング・証明検査では外部の Lean 4 処理系を一切要求せず、純粋 Scheme 製 `(ulisp axiom equiv)` が完結して検証を行う（[DSN-33-42 §7](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md#7-複雑アルゴリズムの事後チェッカーresult-checkersと非目標) の方針を遵守）。研究用途向け `--export-lean4` は引き続き保持する。
+
+### 4.1 バイナリ検証・ELF 差分ツールキット（`safe skeleton` / `verify-text` / `analyze diff`）
+
+コンパイル済みオブジェクト（`.o`）およびネイティブ ELF レベルまで検証の環を閉じるため、以下の 2 ツールを自前ツールチェインへ統合する。
+
+1. **`safe skeleton` / `verify-text` 機械語突合 (`ulisp/tools/verify_text.scm`)**:
+   - [144a_x86_assembler.scm](../../ulisp/backend/144a_x86_assembler.scm) / [144_backend_x86_elf.scm](../../ulisp/backend/144_backend_x86_elf.scm) で生成された `.o` / ELF（Lua 5.4.7・musl ホット関数等）から検証用関数スケルトンを抽出し、契約・等価性証明書を検証したうえで最終バイナリの `.text` バイト列と 1:1 突合する（改ざん・未検証バイト混入を拒否）。
+2. **自前 ELF 逆アセンブル・CFG 復元 ＆ 意味論的差分解析 (`ulisp/tools/analyze_diff.scm`)**:
+   - [bootstrap.sh](../../ulisp/bootstrap.sh) の Stage 2 vs Stage 3 固定点検証において単なる `cmp` 一致だけでなく、2 つの ELF / `.o` 間で関数単位の逆アセンブル・CFG 復元・命令／レジスタ差分を構造化出力し、最適化変更時の回帰箇所を即座に特定する。
 
 ---
 
@@ -146,6 +236,24 @@ flowchart LR
 | **3. 信頼封緘 I/F** | `*proof-seal-cap*` トークン（`eq?` 検証契約） | 検証エンジンを別プロセス／独立ライブラリ化しても、署名・封緘検証境界を崩さず統合維持可能 |
 | **4. 診断出力 I/F** | 構造化 `(diagnostic ...)` S 式 ＆ OASIS SARIF 2.1.0 | CI / IDE / AI エージェント連携を外部製品化後もそのまま流用可能 |
 
+### 5.1 TCB 極小化ディレクトリ構成（`ulisp/axiom/equiv/`）
+
+探索器・統計収集・CLI パーサを TCB から除外し、以下の独立ライブラリ構成（`(ulisp axiom equiv)`）へ責務分離する。
+
+| モジュール | TCB 要否 | 単一責務 |
+| :--- | :---: | :--- |
+| `ulisp/axiom/equiv/kernel.scm` | **YES (極小 TCB)** | Proof Checker 最上位エントリ、`*proof-seal-cap*` 発行、`TotalEquiv` 合成 |
+| `ulisp/axiom/equiv/obs_spec.scm` | **YES (TCB)** | 固定 ABI 観測等価性スペック `define-obs-spec` (`sysv-amd64-obs`, `aapcs64-obs`) |
+| `ulisp/axiom/equiv/symexec.scm` | **YES (TCB)** | `lir_semantics.scm` 射影に基づくブロック／Cut-point 間記号実行・経路条件生成 |
+| `ulisp/axiom/equiv/normalize.scm` | **YES (TCB)** | Hash-consing DAG、mod $2^{64}$ 線形式展開、非エイリアス Read-over-Write 簡約 |
+| `ulisp/axiom/equiv/simulation.scm` | **YES (TCB)** | マルチ Matching Points 帰納検証 ＆ ガード付き投機フォールバック合流検査 |
+| `ulisp/axiom/equiv/bv_solver.scm` | **YES (TCB)** | 補題適用、段階ビット幅ビットブラスト、純粋 Scheme CDCL SAT ソルバ、具体反例モデル生成 |
+| `ulisp/axiom/equiv/security_check.scm` | **YES (TCB)** | スタック境界・Managed 命令禁止検査、`:secret` 分岐/アドレス定数時間性検証 |
+| `ulisp/axiom/typed_lir.scm` | **YES (TCB)** | `L_lir_core` 型付きアセンブリ契約（`borrow` ケイパビリティ、`decreases k`）、`Meets` 検証 |
+| `ulisp/tools/verify_text.scm` | **YES (バイナリ突合)** | `.o`/ELF `safe skeleton` 抽出 ＆ `.text` 機械語バイト 1:1 突合 |
+| `ulisp/axiom/equiv/prefilter.scm` | NO (高速フィルタ) | `lir_interpreter.scm` 境界値＋PRNG 差分ファジング、反例 VM 再現クロスチェック |
+| `ulisp/tools/analyze_diff.scm` | NO (診断ツール) | ELF 逆アセンブル・CFG 復元・Stage 2/3 固定点および最適化回帰の構造化差分解析 |
+
 ---
 
 ## 6. 段階的導入ロードマップ
@@ -153,6 +261,14 @@ flowchart LR
 | フェーズ | 実装対象と主要コンポーネント | 状態 / 対応 Issue | 完了・品質ゲート基準 |
 | :---: | :--- | :---: | :--- |
 | **Phase 0** | **Lean 型契約基礎ゲート確立**：`*proof-seal-cap*`, `define/total`, `define-theorem`（0-byte 消去）, `:bounds-checked` / `:terminating` 封緘 | **完了** ([Issue #994](../issues/closed/994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md)) | Stage 0b ゲート通過、既存テスト全 PASS |
-| **Phase 1** | **直線・分岐 LIR 記号実行 ＆ 線形正規化 DAG**：`lir_semantics.scm` 射影 `sym-step`、mod $2^{64}$ 正規化＋Hash-consing、Path Condition による `PartialEquiv` 検証（Pass 133/143 規則の静的自己検査） | **起票・計画中** ([Issue #1016](../issues/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md)) | ピープホール規則・直線/分岐等価性テスト PASS、反例生成正常動作 |
-| **Phase 2** | **`define-equiv-certificate` ループ検証 ＆ `TotalEquiv` 合成**：Cut Point 関係不変条件検査、キャリー正規化、`define-rewrite-lemma`、`dataflow.scm` Unary Fact 連携、`equiv-of-meets` 合成 | **起票・計画中** ([Issue #1016](../issues/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md)) | ループスケジューリング・非重複ロード/ストア入れ替え証明 PASS |
-| **Phase 3** | **Verified AI Superoptimization CLI (`--verify-equiv`) ＆ 製品切り出し I/F 確立**：ホット関数最適化採用ループ、任意 Lean 4 エクスポート、コンパイラ本体との疎結合 I/F 監査 | **起票・計画中** ([Issue #1016](../issues/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md)) | `--verify-equiv` E2E PASS、Stage 2 == Stage 3 不動点維持 |
+| **Phase 1–3 (v2)** | **LIR 記号実行・DAG 正規化・単一 Cut Point 証明書・`--verify-equiv` / `--export-lean4` CLI** | **完了** ([Issue #1016](../issues/closed/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md)) | `test_proof_equiv_v2` 20/20 PASS、Stage 2 == Stage 3 不動点維持 |
+| **Phase F1** | **TCB 極小化分離 ＆ 固定 ABI 観測等価性スペック (`define-obs-spec`)** (`kernel.scm`, `obs_spec.scm`) | **New** ([Issue #1038](../issues/1038-split-proof-verifier-tcb-kernel-and-add-define-obs-spec.md)) | カーネルと非信頼層の分離、SysV/AArch64 `ObsEq` 検査 PASS |
+| **Phase F2** | **マルチ Matching Points ＆ ガード付き投機フォールバック検証 (`equiv-proof` v2)** (`symexec.scm`, `normalize.scm`, `simulation.scm`) | **New** ([Issue #1039](../issues/1039-implement-multi-matching-points-and-guarded-fallback-simulation.md)) | ICU 型レジスタ昇格＋比較フォールバック証明受理、誤最適化拒否 |
+| **Phase F3** | **純粋 Scheme ビットベクトル決定手続き（`bv_solver.scm`）＆ 具体反例生成** | **New** ([Issue #1040](../issues/1040-implement-pure-scheme-bv-cdcl-solver-and-counterexample-gen.md)) | $\text{Pre}\land\Phi_L\land\Phi_R \implies \text{Rel}'$ 決定および具体反例 `(diagnostic ...)` 出力 PASS |
+| **Phase F4** | **ABI 構造安全 ＆ 定数時間性セキュリティ検査器 (`security_check.scm`)** | **New** ([Issue #1041](../issues/1041-implement-abi-safety-and-constant-time-security-checker.md)) | スタック下位書込・`:secret` 依存分岐/アドレス 100% 静的拒否 |
+| **Phase F5** | **Reference VM（`lir_interpreter.scm`）高速事前フィルタ ＆ 反例クロスチェック統合** (`prefilter.scm`) | **New** ([Issue #1042](../issues/1042-integrate-lir-vm-differential-prefilter-and-counterexample-crosscheck.md)) | ミリ秒級バグ棄却 ＆ F3 反例の実 VM 再現検証 100% PASS |
+| **Phase F6** | **プロファイラ連動ホット関数抽出 → 検証済み LIR パッチ自動適用パイプライン** (`c_driver.scm` / Pass 133+) | **New** ([Issue #1043](../issues/1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md)) | `--apply-verified-patch` で `:equiv-verified #t` パッチのみ ELF/C99 反映 |
+| **Phase N1** | **`L_lir_core` 型付きアセンブリ契約（`borrow` ケイパビリティ ＆ `decreases k`）と `Meets` 検査器** (`typed_lir.scm`) | **New** ([Issue #1044](../issues/1044-implement-typed-lir-capability-contracts-and-meets-verifier.md)) | C99 ポインタ／FBIP／独立アリーナの安全性・停止性証明、不正書込 100% 拒否 |
+| **Phase N2** | **ケイパビリティ由来非重複 Unary Facts の Term DAG / Read-over-Write 連携 ＆ `equiv_of_meets` 厳密合成** | **New** ([Issue #1045](../issues/1045-connect-capability-unary-facts-to-dag-symexec-and-strict-equiv-of-meets.md)) | 非重複配列アクセス簡約自動化、`P_L => P_R` 検査 PASS |
+| **Phase N3** | **`safe skeleton` / `verify-text` バイナリ機械語突合ツール** (`ulisp/tools/verify_text.scm`) | **New** ([Issue #1046](../issues/1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md)) | Lua/musl `.o`/ELF スケルトン抽出 ＆ `.text` バイト 1:1 突合 PASS |
+| **Phase N4** | **自前 ELF 逆アセンブル・CFG 復元 ＆ 意味論的差分解析 (`analyze diff`)** (`ulisp/tools/analyze_diff.scm`) | **New** ([Issue #1047](../issues/1047-implement-elf-disasm-cfg-and-semantic-analyze-diff-toolkit.md)) | Stage 2/3 固定点および最適化変更の関数単位 CFG/命令差分診断 PASS |

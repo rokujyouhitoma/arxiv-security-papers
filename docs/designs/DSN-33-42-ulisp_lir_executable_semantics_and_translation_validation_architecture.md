@@ -155,7 +155,7 @@ Pass `133`（`133b` ウィンドウ / `133c` 拡張畳み込み）および Pass
 
 ## 7. 複雑アルゴリズムの事後チェッカー（Result Checkers）と非目標
 
-132（Braun SSA）・133f（複雑 CFG レジスタ割付）・131（GC スタックマップ）のような高度な最適化アルゴリズムは、変換器本体を形式証明する代わりに、アルゴリズムより桁違いに簡潔な **O(V+E) 事後チェッカー（Result Checker）** で出力正当性を毎回保証する（[#990](../issues/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) 実装時の安全網となる）：
+132（Braun SSA）・133f（複雑 CFG レジスタ割付）・131（GC スタックマップ）のような高度な最適化アルゴリズムは、変換器本体を形式証明する代わりに、アルゴリズムより桁違いに簡潔な **O(V+E) 事後チェッカー（Result Checker）** で出力正当性を毎回保証する（[#990](../issues/closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) 実装時の安全網となる）：
 
 1. **記号的レジスタ割付チェッカー (`verify-regalloc-equivalence`, Rideau & Leroy CC 2010 方式)**:
    Pass `133f` / `133g` の前後 CFG について、制御フロー合流点ごとに仮想変数/スタックスロット $v$ から物理格納先（物理レジスタまたは `[rsp + off]`）への写像環境を前方データフローで計算し、各使用地点で読み出される物理格納先が元の仮想変数/スロットの最新定義と一致すること、および呼び出し境界（`abi_info`）・GC ライトバリア（`%store`）による破壊と干渉しないことを検査する。
@@ -170,12 +170,16 @@ Pass `133`（`133b` ウィンドウ / `133c` 拡張畳み込み）および Pass
 
 ## 8. 段階的導入ロードマップ ＆ Issue 連携マトリクス
 
-| 段階 | 実装対象 | 対応 Issue / 関連ファイル | 主な検証効果 |
-| :---: | :--- | :--- | :--- |
-| **第 1 段** *(最優先)* | **LIR 実行可能意味論の正本化 (`define-lir-op` + `poison`/`ub`) ＆ パス単位 VM 翻訳検証 (`--verify-each-pass-vm`)** | **[Issue #997](../issues/997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md)** (`ulisp/lir/lir_semantics.scm`, [lir_interpreter.scm](../../ulisp/vm/lir_interpreter.scm), [pass_manager.scm](../../ulisp/compiler/pass_manager.scm)) | 意味論・畳み込み・メタデータの乖離を構造的に根絶し、既存全テストで「どの最適化パスが壊したか」を即特定。 |
-| **第 2 段** | **ピープホール規則 4/8-bit 網羅検証 ＋ SRFI 252 `mix` 等式検証** | 本仕様 §5–§6（[133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm), [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm), [eval_in_language.scm](../../ulisp/compiler/eval_in_language.scm)） | ルール・部分評価器・フラグ副作用の高リスク箇所を数ミリ秒で網羅保証。 |
-| **第 3 段** | **SysV ABI 相互運用ジェネレータ ＋ VM 駆動 EMI / Csmith** | **[Issue #996](../issues/closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md)**・[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md) 連携（[type_layout.scm](../../ulisp/frontend_c/type_layout.scm), [c99_lower_abi.scm](../../ulisp/frontend_c/c99_lower_abi.scm), [124_lir_call_abi.scm](../../ulisp/lir/124_lir_call_abi.scm)） | C99 FE・構造体レイアウト・ABI 境界バグをランダム生成で炙り出し最小化。 |
-| **第 4 段** | **事後チェッカー（Regalloc / Braun SSA / Stackmap）導入** | **[Issue #990](../issues/closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md)・[#992](../issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)** の安全網、[Issue #993](../issues/closed/993-implement-self-sast-fused-attopass-and-sarif-gate.md)・[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md) | 複雑 CFG レジスタ割付や高度 SSA 最適化の実装リスクを O(V+E) チェッカーで封じ込め。 |
+| 段階 | 実装対象 | 状態 | 対応 Issue / 関連ファイル | 主な検証効果 |
+| :---: | :--- | :---: | :--- | :--- |
+| **第 1 段** | **LIR 実行可能意味論の正本化 (`define-lir-op` + `poison`/`ub`) ＆ パス単位 VM 翻訳検証 (`--verify-each-pass-vm`)** | **完了** | **[Issue #997](../issues/closed/997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md)** (`ulisp/lir/lir_semantics.scm`, [lir_interpreter.scm](../../ulisp/vm/lir_interpreter.scm), [pass_manager.scm](../../ulisp/compiler/pass_manager.scm)) | 意味論・畳み込み・メタデータの乖離を構造的に根絶し、既存全テストで「どの最適化パスが壊したか」を即特定。 |
+| **第 2 段 (T1)** | **ピープホール（Pass 133 / 143）＆ 命令選択規則の 4/8-bit 網羅等価性検証チェッカー** | **New** | **[Issue #1048](../issues/1048-implement-small-bitwidth-exhaustive-peephole-rule-verifier.md)** ([133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm), [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm)) | 書き換え規則のフラグ・`%poison`/`%ub` 境界バグを外部依存ゼロで網羅検出。 |
+| **第 2 段 (T2)** | **部分評価器 `mix` 等式 ($\llbracket\text{mix}\rrbracket(p, s)(d) = \llbracket p \rrbracket(s, d)$) SRFI 252 プロパティテスト** | **New** | **[Issue #1049](../issues/1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md)** ([eval_in_language.scm](../../ulisp/compiler/eval_in_language.scm), [property.scm](../../ulisp/lib/property.scm)) | 二村射影の部分評価ループ・`case`・`letrec` 等価性を 100+ 試行で自動検査。 |
+| **第 3 段 (T3)** | **SysV AMD64 ABI 相互運用ランダム生成クロスリンクテスト（GCC/Clang ↔ `ulisp-cc`）** | **New** | **[Issue #1050](../issues/1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md)** ([type_layout.scm](../../ulisp/frontend_c/type_layout.scm), [c99_lower_abi.scm](../../ulisp/frontend_c/c99_lower_abi.scm), [124_lir_call_abi.scm](../../ulisp/lir/124_lir_call_abi.scm)) | ランダム構造体・共用体・ビットフィールド・可変長引数の C ABI 互換性を保証。 |
+| **第 3 段 (T4)** | **LIR VM 駆動 EMI ＆ Csmith / YARPGen 差分テストハーネス** | **New** | **[Issue #1051](../issues/1051-implement-lir-vm-driven-emi-and-csmith-differential-harness.md)** ([lir_interpreter.scm](../../ulisp/vm/lir_interpreter.scm), [parser.scm](../../ulisp/frontend_c/parser.scm))・[Issue #996](../issues/closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md) | C99 FE 〜バックエンドの潜在バグを未到達コード変異＋ランダム生成 C で掘り出す。 |
+| **第 4 段 (T5)** | **複雑アルゴリズム O(V+E) 事後チェッカー 3 点セット（Regalloc / Braun SSA / Stackmap）** | **New** | **[Issue #1052](../issues/1052-implement-post-pass-result-checkers-for-regalloc-ssa-stackmaps.md)** ([132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm), [131_lir_safepoint.scm](../../ulisp/lir/131_lir_safepoint.scm), [lir_verifier.scm](../../ulisp/lir/lir_verifier.scm))・[Issue #990](../issues/closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md) | 複雑 CFG レジスタ割付や高度 SSA 最適化・GC マップの実装リスクを O(V+E) チェッカーで封じ込め。 |
+
+> **個別関数等価性証明・バイナリ突合との連携**: 個別ホット関数の `equiv-proof` v2・純粋 Scheme BV/CDCL ソルバ・`L_lir_core` ケイパビリティ契約・`verify-text` / `analyze diff` については [DSN-33-46](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)（`Issue #1038`–`#1047`）と相互補完する。
 
 ---
 
