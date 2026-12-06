@@ -140,7 +140,7 @@
   (let ((ret (sys-unlink filename)))
     (if (= ret 0)
         #t
-        (error "delete-file: failed to delete file" filename))))
+        (raise (list 'file-error "delete-file: failed to delete file" filename)))))
 
 (define (sys-write-stderr str)
   (let ((len (string-length str)))
@@ -207,7 +207,7 @@
 
 ;; R7RS §6.14 System interface: Time procedures
 (define (current-second)
-  (car (sys-clock-gettime-realtime)))
+  (inexact (car (sys-clock-gettime-realtime))))
 
 (define (jiffies-per-second)
   1000000)

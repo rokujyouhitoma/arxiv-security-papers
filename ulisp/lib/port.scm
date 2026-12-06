@@ -228,7 +228,7 @@
 (define (open-output-file filename)
   (let ((fd (sys-open filename 577 438)))
     (if (< fd 0)
-        (error "open-output-file: failed to open file" filename)
+        (raise (list 'file-error "open-output-file: failed to open file" filename))
         (let ((buf (make-string 4096)))
           (list '%file-output-port
                 fd
@@ -240,7 +240,7 @@
 (define (open-binary-output-file filename)
   (let ((fd (sys-open filename 577 438)))
     (if (< fd 0)
-        (error "open-binary-output-file: failed to open file" filename)
+        (raise (list 'file-error "open-binary-output-file: failed to open file" filename))
         (let ((buf (make-string 4096)))
           (list '%file-output-port
                 fd
@@ -313,6 +313,8 @@
 ;;; -----------------------------------------------------------------------
 
 (define (port-read-char p)
+  (if (and (pair? p) (not (port-open? p)))
+      (raise (list 'file-error "read-char: port is closed" p)))
   (cond
     ((string-input-port? p)
      (let* ((str (cadr p))
@@ -408,6 +410,8 @@
      (%peek-char))))
 
 (define (port-write-char ch p)
+  (if (and (pair? p) (not (port-open? p)))
+      (raise (list 'file-error "write-char: port is closed" p)))
   (cond
     ((string-output-port? p)
      (let* ((buf-cell (cadr p))
@@ -656,7 +660,7 @@
 (define (port-write-bytevector bv p)
   (port-write-bytevector-range bv p 0 (bytevector-length bv)))
 
-(define (port-read-line p)
+(define (%r7rs-port-read-line p)
   (let ((ch (port-read-char p)))
     (if (eof-object? ch)
         ch
@@ -678,6 +682,9 @@
               (else
                (port-read-char p)
                (loop (cons next acc)))))))))
+
+(define (port-read-line p)
+  (%r7rs-port-read-line p))
 
 ;;; -----------------------------------------------------------------------
 ;;; §6.13 R7RS Polymorphic Macros for Standard Port Operations

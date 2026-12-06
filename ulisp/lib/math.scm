@@ -48,27 +48,33 @@
 ;; Scheme (ILisp) and on native AOT backends.
 ;; ---------------------------------------------------------------------
 (define (remainder n1 n2)
-  (- n1 (* (quotient n1 n2) n2)))
+  (if (or (flonum? n1) (flonum? n2))
+      (inexact (remainder (exact n1) (exact n2)))
+      (- n1 (* (quotient n1 n2) n2))))
 
 ;; ---------------------------------------------------------------------
 ;; §6.2.6 gcd kernel (Euclidean algorithm, non-negative result)
 ;; ---------------------------------------------------------------------
 (define (gcd-2 a b)
-  (let loop ((x (%math-abs a)) (y (%math-abs b)))
-    (if (= y 0)
-        x
-        (loop y (remainder x y)))))
+  (if (or (flonum? a) (flonum? b))
+      (inexact (gcd-2 (exact a) (exact b)))
+      (let loop ((x (%math-abs a)) (y (%math-abs b)))
+        (if (= y 0)
+            x
+            (loop y (remainder x y))))))
 
 ;; ---------------------------------------------------------------------
 ;; §6.2.6 lcm kernel (non-negative result, 0 if any argument is 0)
 ;; Divide before multiply to reduce fixnum overflow risk.
 ;; ---------------------------------------------------------------------
 (define (lcm-2 a b)
-  (if (= a 0)
-      0
-      (if (= b 0)
+  (if (or (flonum? a) (flonum? b))
+      (inexact (lcm-2 (exact a) (exact b)))
+      (if (= a 0)
           0
-          (* (quotient (%math-abs a) (gcd-2 a b)) (%math-abs b)))))
+          (if (= b 0)
+              0
+              (* (quotient (%math-abs a) (gcd-2 a b)) (%math-abs b))))))
 
 ;; ---------------------------------------------------------------------
 ;; §6.2.6 Exact Rationals (<ratnum>), numerator, denominator (Issue #711)
@@ -96,10 +102,10 @@
     ((ratnum? q) (vector-ref q 1))
     ((flonum? q)
      (let ((v (vector-ref q 1)))
-       (if (fixnum? v)
+       (if (or (fixnum? v) (bignum? v))
            (let ((r (make-rational v 1000000)))
              (vector 'ulisp-flonum-tag
-                     (* (if (fixnum? r) r (vector-ref r 1)) 1000000)))
+                     (* (if (or (fixnum? r) (bignum? r)) r (vector-ref r 1)) 1000000)))
            (error "numerator: non-rational flonum" q))))
     (else (error "numerator: expected rational number" q))))
 
@@ -109,10 +115,10 @@
     ((ratnum? q) (vector-ref q 2))
     ((flonum? q)
      (let ((v (vector-ref q 1)))
-       (if (fixnum? v)
+       (if (or (fixnum? v) (bignum? v))
            (let ((r (make-rational v 1000000)))
              (vector 'ulisp-flonum-tag
-                     (* (if (fixnum? r) 1 (vector-ref r 2)) 1000000)))
+                     (* (if (or (fixnum? r) (bignum? r)) 1 (vector-ref r 2)) 1000000)))
            (error "denominator: non-rational flonum" q))))
     (else (error "denominator: expected rational number" q))))
 
@@ -120,18 +126,18 @@
   (cond
     ((%exact-integer? x) x)
     ((ratnum? x) (vector-ref x 1))
-    ((and (flonum? x) (fixnum? (vector-ref x 1)))
+    ((and (flonum? x) (or (fixnum? (vector-ref x 1)) (bignum? (vector-ref x 1))))
      (let ((r (make-rational (vector-ref x 1) 1000000)))
-       (if (fixnum? r) r (vector-ref r 1))))
+       (if (or (fixnum? r) (bignum? r)) r (vector-ref r 1))))
     (else (error "rational operation: expected rational number" x))))
 
 (define (%exact-rat-den x)
   (cond
     ((%exact-integer? x) 1)
     ((ratnum? x) (vector-ref x 2))
-    ((and (flonum? x) (fixnum? (vector-ref x 1)))
+    ((and (flonum? x) (or (fixnum? (vector-ref x 1)) (bignum? (vector-ref x 1))))
      (let ((r (make-rational (vector-ref x 1) 1000000)))
-       (if (fixnum? r) 1 (vector-ref r 2))))
+       (if (or (fixnum? r) (bignum? r)) 1 (vector-ref r 2))))
     (else (error "rational operation: expected rational number" x))))
 
 (define (rat+ a b)
@@ -205,6 +211,17 @@
 ;; ---------------------------------------------------------------------
 (define (expt z1 z2)
   (cond
+    ((or (inexact? z1) (inexact? z2))
+     (cond
+       ((= z2 0) (inexact 1))
+       ((and (= z1 0) (> z2 0)) (inexact 0))
+       ((%integer? z2)
+        (let ((ex-e (exact z2)))
+          (if (or (%exact-integer? z1) (ratnum? z1))
+              (inexact (expt z1 ex-e))
+              (exp (* z2 (log z1))))))
+       (else
+        (exp (* z2 (log z1))))))
     ((= z2 0) 1)
     ((ratnum? z1)
      (let ((n (vector-ref z1 1))
@@ -359,29 +376,29 @@
           (if (<= k 1)
               (values k 0)
               (let loop ((low 1)
-                         (high (if (< k 500000000) k 500000000))
+                         (high (if (< k 1518500250) k 1518500250))
                          (ans 1))
                 (if (<= low high)
-                    (let* ((mid (quotient (+ low high) 2))
-                           (sq (* mid mid)))
-                      (cond
-                        ((= sq k)
-                         (values mid 0))
-                        ((< sq k)
-                         (loop (+ mid 1) high mid))
-                        (else
-                         (loop low (- mid 1) ans))))
+                    (let ((mid (quotient (+ low high) 2)))
+                      (if (<= mid (quotient k mid))
+                          (loop (+ mid 1) high mid)
+                          (loop low (- mid 1) ans)))
                     (values ans (- k (* ans ans)))))))))
 
 ;; ---------------------------------------------------------------------
-;; §6.2.6 max and min (variadic support, Issue #653)
-;; Binary kernels for desugared inlined comparisons and first-class procedures.
+;; §6.2.6 max and min (variadic support, Issue #653, CWE-681 inexact contagion)
 ;; ---------------------------------------------------------------------
 (define (max-2 a b)
-  (if (> a b) a b))
+  (let ((res (if (> a b) a b)))
+    (if (or (%inexact? a) (%inexact? b))
+        (inexact res)
+        res)))
 
 (define (min-2 a b)
-  (if (< a b) a b))
+  (let ((res (if (< a b) a b)))
+    (if (or (%inexact? a) (%inexact? b))
+        (inexact res)
+        res)))
 
 (define max
   (case-lambda
@@ -528,21 +545,12 @@
 
 (define (inexact z)
   (cond
-    ((fixnum? z)
-     (let ((scaled (* z 1000000)))
-       (if (fixnum? scaled)
-           (vector 'ulisp-flonum-tag scaled)
-           (if (< z 0) -inf.0 +inf.0))))
-    ((bignum? z)
-     (let ((scaled (bignum-demote (bignum-mul z (fixnum->bignum 1000000)))))
-       (if (fixnum? scaled)
-           (vector 'ulisp-flonum-tag scaled)
-           (if (bignum-negative? z) -inf.0 +inf.0))))
+    ((or (fixnum? z) (bignum? z))
+     (vector 'ulisp-flonum-tag
+             (bignum-demote (bignum-mul (%ensure-bignum z) (fixnum->bignum 1000000)))))
     ((ratnum? z)
-     (let ((q (round-quotient (* (vector-ref z 1) 1000000) (vector-ref z 2))))
-       (if (fixnum? q)
-           (vector 'ulisp-flonum-tag q)
-           (if (bignum-negative? q) -inf.0 +inf.0))))
+     (vector 'ulisp-flonum-tag
+             (round-quotient (* (vector-ref z 1) 1000000) (vector-ref z 2))))
     ((flonum? z)
      z)
     ((compnum? z)
@@ -559,7 +567,7 @@
     ((ratnum? z) z)
     ((flonum? z)
      (let ((v (vector-ref z 1)))
-       (if (fixnum? v)
+       (if (or (fixnum? v) (bignum? v))
            (make-rational v 1000000)
            (error "exact: cannot convert non-finite flonum to exact" z))))
     ((compnum? z)
@@ -577,21 +585,10 @@
 (define (%to-flonum-val x)
   (cond
     ((flonum? x) (vector-ref x 1))
-    ((fixnum? x)
-     (let ((scaled (* x 1000000)))
-       (if (fixnum? scaled)
-           scaled
-           (if (< x 0) 'neg-inf 'pos-inf))))
-    ((bignum? x)
-     (let ((scaled (bignum-demote (bignum-mul x (fixnum->bignum 1000000)))))
-       (if (fixnum? scaled)
-           scaled
-           (if (bignum-negative? x) 'neg-inf 'pos-inf))))
+    ((or (fixnum? x) (bignum? x))
+     (bignum-demote (bignum-mul (%ensure-bignum x) (fixnum->bignum 1000000))))
     ((ratnum? x)
-     (let ((q (round-quotient (* (vector-ref x 1) 1000000) (vector-ref x 2))))
-       (if (fixnum? q)
-           q
-           (if (bignum-negative? q) 'neg-inf 'pos-inf))))
+     (round-quotient (* (vector-ref x 1) 1000000) (vector-ref x 2)))
     (else (error "flonum operation: expected real number" x))))
 
 (define (flo+ a b)
@@ -665,20 +662,23 @@
 (define (flo= a b)
   (let ((va (%to-flonum-val a))
         (vb (%to-flonum-val b)))
-    (if (or (eq? va 'nan) (eq? vb 'nan))
-        #f
-        (eq? va vb))))
+    (cond
+      ((or (eq? va 'nan) (eq? vb 'nan)) #f)
+      ((or (symbol? va) (symbol? vb)) (eq? va vb))
+      ((and (fixnum? va) (fixnum? vb)) (= va vb))
+      (else (bignum=? (%ensure-bignum va) (%ensure-bignum vb))))))
 
 (define (flo< a b)
   (let ((va (%to-flonum-val a))
         (vb (%to-flonum-val b)))
     (cond
       ((or (eq? va 'nan) (eq? vb 'nan)) #f)
-      ((eq? va vb) #f)
+      ((and (symbol? va) (eq? va vb)) #f)
       ((eq? va 'neg-inf) #t)
       ((eq? vb 'pos-inf) #t)
       ((or (eq? va 'pos-inf) (eq? vb 'neg-inf)) #f)
-      (else (< va vb)))))
+      ((and (fixnum? va) (fixnum? vb)) (< va vb))
+      (else (bignum<? (%ensure-bignum va) (%ensure-bignum vb))))))
 
 (define (flo<= a b)
   (or (flo= a b) (flo< a b)))
@@ -919,6 +919,14 @@
                   (make-flonum-micros (%micro-isqrt (* (- 0 v) 1000000)))))
          (else
           (make-flonum-micros (%micro-isqrt (* v 1000000)))))))
+    ((compnum? z)
+     (let* ((a (vector-ref z 1))
+            (b (vector-ref z 2))
+            (r (sqrt (%real-num+ (%real-num* a a) (%real-num* b b))))
+            (re (sqrt (%real-num/ (%real-num+ r a) 2)))
+            (im-mag (sqrt (%real-num/ (%real-num- r a) 2)))
+            (im (if (num< b 0) (num- im-mag) im-mag)))
+       (make-rectangular (inexact re) (inexact im))))
     (else
      (error "sqrt: expected number" z))))
 
@@ -983,7 +991,21 @@
 (define log
   (case-lambda
     ((z) (%log-natural z))
-    ((z base) (flo/ (%log-natural z) (%log-natural base)))))
+    ((z base)
+     (let ((exact-pow
+            (and (%integer? z)
+                 (%integer? base)
+                 (> base 1)
+                 (>= z 1)
+                 (let ((ez (exact z))
+                       (eb (exact base)))
+                   (let loop ((p 1) (k 0))
+                     (cond
+                       ((= p ez) (inexact k))
+                       ((< p ez) (loop (* p eb) (+ k 1)))
+                       (else #f)))))))
+       (or exact-pow
+           (flo/ (%log-natural z) (%log-natural base)))))))
 
 (define (%sin-quarter r)
   (let* ((r2 (round-quotient (* r r) 1000000))

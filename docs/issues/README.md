@@ -8,7 +8,6 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1037** | R7RS Phase R4: 数値塔述語・例外ハンドラ／型述語・`delay`/`force`・循環 `list?` のエッジケース修正 | Feature | New | [1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md](1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md) |
 | **1038** | 内蔵 Axiom 検証カーネルの TCB 極小分離 ＆ 固定 ABI 観測等価性スペック (`define-obs-spec`) 導入 | Feature | New | [1038-split-proof-verifier-tcb-kernel-and-add-define-obs-spec.md](1038-split-proof-verifier-tcb-kernel-and-add-define-obs-spec.md) |
 | **1039** | マルチ Matching Points シミュレーション検証 ＆ ガード付き投機フォールバック (`equiv-proof` v2) 実装 | Feature | New | [1039-implement-multi-matching-points-and-guarded-fallback-simulation.md](1039-implement-multi-matching-points-and-guarded-fallback-simulation.md) |
 | **1040** | 純粋 Scheme ビットベクトル決定手続き (`bv_solver.scm` / CDCL SAT) ＆ 具体反例生成 | Feature | New | [1040-implement-pure-scheme-bv-cdcl-solver-and-counterexample-gen.md](1040-implement-pure-scheme-bv-cdcl-solver-and-counterexample-gen.md) |
@@ -29,6 +28,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1037** | R7RS Phase R4: 数値塔述語・例外ハンドラ／型述語・`delay`/`force`・循環 `list?` のエッジケース修正（`jit/no-jit` **909/923 (98.5%)**・`vm` **908/923 (98.4%)**・`cng` **869/923 (94.1%)**・`TIMEOUT 0`） | Feature | 2026-12-06 | [1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md](closed/1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md) |
 | **1036** | R7RS Phase R3: 局所マクロ（`let-syntax` / `letrec-syntax`）および動的 `define-record-type` の展開接続 | Feature | 2026-12-06 | [1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md](closed/1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md) |
 | **1032** | ULisp CNG モードの R7RS 適合率向上（666/923 → 832/923） | Feature | 2026-12-06 | [1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md](closed/1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md) |
 | **1031** | 真の階層型 JIT（Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブ昇格）実装 | Feature | 2026-12-06 | [1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md](closed/1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md) |

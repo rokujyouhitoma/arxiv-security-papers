@@ -559,6 +559,7 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
    - [Issue #1035](../../docs/issues/closed/1035-enhance-r7rs-reader-datum-labels-and-unicode-char-string-folding.md): R7RS Phase R2 — `lib/reader.scm`（`#true`/`#false` 境界・datum ラベル `#0=(1 . #0#)`・`#u8(...)` 実バイトベクタ構築・`#\x` / `#!fold-case` / 文字列行継続）および `lib/char.scm` / `lib/string.scm`（Unicode 文字カテゴリ＆UTF-8 特殊ケース折りたたみ）強化により、`bin/ulisp-jit` / `--no-jit` **`848/923` (`91.9%`)**・`bin/ulisp-vm` **`847/923` (`91.8%`)**・`bin/ulisp-cng` **`666/923` (`72.2%`)** へ到達（`6.7 Strings` **130/130**・`Read syntax` **68/69**・`6.6 Characters` **78〜79/79**）
    - [Issue #1032](../../docs/issues/closed/1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md): `bin/ulisp-cng` R7RS 適合率向上 — `%cng-normalize-literals`（`#u8(...)` ネイティブ正規化）、ネイティブモード `define`/`set!`/`define-syntax` 環境維持、`*cng-r7rs-core-prelude*`（`equal?` → `%eval-equal?`, `write-string` 3/4 引数, `read-string`, `read-bytevector`）拡充、およびコンパイル時未対応構文の 1 回限り非再帰 SSOT（`make-interaction-environment` / `eval`）透過フォールバックにより、**`bin/ulisp-cng` を `666/923 (72.2%)` → `832/923 (90.1%)`（+166 PASS：`6.9 Bytevectors` 37/39、`6.10 Control Features` 30/30、`6.13 I/O` 53/59）** へ引き上げつつ、性能退行ゼロ（`startup`: `7.37 ms` / `fib_30`: `12.76 ms` / `loop_1m`: `9.56 ms`）を達成
    - [Issue #1036](../../docs/issues/closed/1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md): R7RS Phase R3 — `lib/eval.scm` への衛生的 `let-syntax`/`letrec-syntax`・完全 R7RS `syntax-rules`（カスタム省略記号・`_` リテラル・省略記号後方パターン・エスケープ省略記号・%eval-body ローカル内部定義フレーム）＆ CWE-674 展開深度リミット＆CWE-843 非重複 RTD 動的 `define-record-type` 実装、`compiler/eval_in_language.scm` / `driver/jit.scm` / `vm/bytecode_compiler.scm` / `driver/vm_main.scm` 接続、および `run_r7rs_jit_cng.py` 定義スキップ解除により、**`4.3 Macros` 17/17 (100%)・`5 Program structure` 15/15 (100%)** を達成し、`bin/ulisp-jit` / `--no-jit` **`870/923` (`94.3%`)**・`bin/ulisp-vm` **`880/923` (`95.3%`)**・`bin/ulisp-cng` **`842/923` (`91.2%`)** へ到達
+   - [Issue #1037](../../docs/issues/closed/1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md): R7RS Phase R4 — 数値塔述語・精度保持（`%real?` / `%rational?` / `%integer?`・巨大有限浮動小数点 `1.7976931348623157e308` / 先頭 `.3`・`exact-integer-sqrt` / `expt` / `remainder` / `gcd` / `lcm` / `max` / `min` inexact 伝播・複素数 `sqrt`・2引数 `log`）、R7RS 例外ハンドラ＆型述語（`with-exception-handler` / `raise` 二次例外 / `raise-continuable` / nested `guard` 再送出 / `file-error?` / `read-error?`）、`delay`/`delay-force`/`force`/`%%make-promise`、`list?` Floyd 循環検出（CWE-835）、および `current-second` inexact 返却の統合修正により、**`6.4 Lists` 51/51 (100%)・`6.14 System` 11/11 (100%)・`6.2 Numbers` 201/208・`6.11 Exceptions` 18/20・`4.2 Derived` 62/63** を達成し、`bin/ulisp-jit` / `--no-jit` **`909/923` (`98.5%`)**・`bin/ulisp-vm` **`908/923` (`98.4%`)**・`bin/ulisp-cng` **`869/923` (`94.1%`)**（`TIMEOUT 0`）へ到達
 3. **アーキテクチャ特性に基づく設計の進化**:
    - `eval`, `load`, `repl` などの動的実行系は、メタサーキュラー評価器および `open-input-file` / `port-read` 動的ロード機構により、Issue #716-#718 にて **R7RS-small 全 16 標準ライブラリの 100% 完全準拠 (◎)** を達成。
    - 数値塔（Number Tower）は、62-bit 即値 Fixnum、ヒープ有理数 (`<ratnum>`)、倍精度浮動小数点数 (`<flonum>`)、および直交・極形式複素数 (`<compnum>`) を完備し、Issue #711-#715 にて完全準拠を達成。
@@ -629,6 +630,15 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
 | **`ulisp-jit --no-jit`** | **`870`** | `35` | `11` | `7` | `923` | **`94.3%`** | `7.84 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
 | **`bin/ulisp-vm`** | **`880`** | `33` | `6` | `4` | `923` | **`95.3%`** | **`4.00 s`** | `#1032` (`847`) 比 **+33 PASS** (`4.2 Derived` **61/63**, `4.3 Macros` **17/17**, `5` **15/15**) |
 | **`bin/ulisp-cng`** | **`842`** | `47` | `23` | `11` | `923` | **`91.2%`** | `16.98 s` | `#1032` (`832`) 比 **+10 PASS** (`4.3 Macros` **5/17**, `5 Program structure` **15/15**) |
+9. **R7RS Phase R4（Issue #1037）923 件実測比較（`#1036` → `#1037`）**:
+   - 実行コマンド: `python3 ulisp/tests/run_r7rs_jit_cng.py --include-no-jit --include-vm`
+
+| エンジン | PASS | FAIL | ERROR | TIMEOUT | TOTAL | 準拠率 | 実行時間 | 差分サマリー |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`bin/ulisp-jit`** | **`909`** | `13` | `1` | `0` | `923` | **`98.5%`** | `3.35 s` | `#1036` (`870`) 比 **+39 PASS** (`4.2` **62/63**, `6.2` **201/208**, `6.4` **51/51**, `6.11` **18/20**, `6.14` **11/11**, `TIMEOUT 0`) |
+| **`ulisp-jit --no-jit`** | **`909`** | `13` | `1` | `0` | `923` | **`98.5%`** | `3.51 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
+| **`bin/ulisp-vm`** | **`908`** | `12` | `3` | `0` | `923` | **`98.4%`** | **`2.61 s`** | `#1036` (`880`) 比 **+28 PASS** (`6.2` **201/208**, `6.4` **51/51**, `6.11` **18/20**, `6.14` **11/11**, `TIMEOUT 0`) |
+| **`bin/ulisp-cng`** | **`869`** | `28` | `20` | `6` | `923` | **`94.1%`** | `13.71 s` | `#1036` (`842`) 比 **+27 PASS** (`6.2` **194/208**, `6.4` **51/51**, `6.11` **15/20**, `6.14` **11/11**) |
 
 ---
 

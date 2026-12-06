@@ -51,13 +51,53 @@
            (eq? (car obj) 'json-error))))
 
 ;; ---------------------------------------------------------------------
-;; §6.11 Exceptions: with-exception-handler
+;; §6.11 Exceptions: with-exception-handler, raise-continuable & raise
+;;   Supports dynamic continuable resumption AND non-continuable handler
+;;   return secondary-exception semantics (CWE-755).
 ;; ---------------------------------------------------------------------
-(define (with-exception-handler handler thunk)
-  (%with-handler handler thunk))
+(define *r7rs-handler-stack* (cons '() '()))
 
-;; ---------------------------------------------------------------------
-;; §6.11 Exceptions: raise-continuable
-;; ---------------------------------------------------------------------
+(define (with-exception-handler handler thunk)
+  (let* ((saved (car *r7rs-handler-stack*))
+         (wrapped-handler
+          (lambda (exn)
+            (set-car! *r7rs-handler-stack* saved)
+            (let ((res (handler exn)))
+              (raise (list 'error-object "exception handler returned from non-continuable raise" res))))))
+    (dynamic-wind
+      (lambda ()
+        (set-car! *r7rs-handler-stack* (cons handler saved)))
+      (lambda ()
+        (%with-handler wrapped-handler thunk))
+      (lambda ()
+        (set-car! *r7rs-handler-stack* saved)))))
+
 (define (raise-continuable obj)
-  (raise obj))
+  (let ((cur (car *r7rs-handler-stack*)))
+    (if (pair? cur)
+        (let ((h (car cur))
+              (rest (cdr cur)))
+          (dynamic-wind
+            (lambda ()
+              (set-car! *r7rs-handler-stack* rest))
+            (lambda ()
+              (h obj))
+            (lambda ()
+              (set-car! *r7rs-handler-stack* cur))))
+        (raise obj))))
+
+(define (%r7rs-raise obj)
+  (let ((cur (car *r7rs-handler-stack*)))
+    (if (pair? cur)
+        (let ((h (car cur))
+              (rest (cdr cur)))
+          (let ((res
+                 (dynamic-wind
+                   (lambda ()
+                     (set-car! *r7rs-handler-stack* rest))
+                   (lambda ()
+                     (h obj))
+                   (lambda ()
+                     (set-car! *r7rs-handler-stack* cur)))))
+            (raise (list 'error-object "exception handler returned from non-continuable raise" res))))
+        (raise obj))))

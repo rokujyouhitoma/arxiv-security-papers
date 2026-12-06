@@ -758,8 +758,8 @@
 
 (define %eval-read-line
   (case-lambda
-    (() (read-line))
-    ((p) (read-line p))))
+    (() (%r7rs-port-read-line (current-input-port)))
+    ((p) (%r7rs-port-read-line p))))
 
 (define %eval-char-ready?
   (case-lambda
@@ -903,7 +903,9 @@
     (cons 'parameterize 'core-syntax)
     (cons 'guard 'core-syntax)
     (cons 'cond-expand 'core-syntax)
-    (cons 'define-record-type 'core-syntax)))
+    (cons 'define-record-type 'core-syntax)
+    (cons 'delay 'core-syntax)
+    (cons 'delay-force 'core-syntax)))
 
 (define (%build-scheme-base-numeric-1)
   (list
@@ -1111,7 +1113,7 @@
     (cons 'dynamic-wind dynamic-wind)
     ;; Exceptions & Parameters
     (cons 'with-exception-handler with-exception-handler)
-    (cons 'raise (lambda (x) (raise-continuable x)))
+    (cons 'raise %r7rs-raise)
     (cons 'raise-continuable raise-continuable)
     (cons 'error %eval-error)
     (cons 'error-object? error-object?)
@@ -1261,6 +1263,7 @@
   (list
     (cons 'delay 'core-syntax)
     (cons 'delay-force 'core-syntax)
+    (cons '%%make-promise %%make-promise)
     (cons 'force force)
     (cons 'make-promise make-promise)
     (cons 'promise? promise?)))
@@ -1271,9 +1274,15 @@
     (cons 'call-with-output-file call-with-output-file)
     (cons 'delete-file delete-file)
     (cons 'file-exists? file-exists?)
-    (cons 'open-binary-input-file open-binary-input-file)
+    (cons 'open-binary-input-file
+          (lambda (fn)
+            (or (open-binary-input-file fn)
+                (raise (list 'file-error "open-binary-input-file: failed to open file" fn)))))
     (cons 'open-binary-output-file open-binary-output-file)
-    (cons 'open-input-file open-input-file)
+    (cons 'open-input-file
+          (lambda (fn)
+            (or (open-input-file fn)
+                (raise (list 'file-error "open-input-file: failed to open file" fn)))))
     (cons 'open-output-file open-output-file)
     (cons 'with-input-from-file with-input-from-file)
     (cons 'with-output-to-file with-output-to-file)))
@@ -1610,7 +1619,9 @@
                          (%hyg-define-syntax . define-syntax)
                          (%hyg-let-syntax . let-syntax)
                          (%hyg-letrec-syntax . letrec-syntax)
-                         (%hyg-define-record-type . define-record-type)))))
+                         (%hyg-define-record-type . define-record-type)
+                         (%hyg-delay . delay)
+                         (%hyg-delay-force . delay-force)))))
     (if cell (cdr cell) #f)))
 
 (define *eval-macro-expansion-depth* (cons 0 '()))
@@ -1799,9 +1810,9 @@
                      (loop rest #f))))))
             (%eval-sequence exprs lex-env dyn-env)))))
 
-(define (%eval-cond clauses lex-env dyn-env)
+(define (%eval-cond-or-miss clauses lex-env dyn-env miss-thunk)
   (if (null? clauses)
-      (if #f #f)
+      (miss-thunk)
       (let* ((clause (car clauses))
              (rest (cdr clauses)))
         (if (not (pair? clause))
@@ -1815,14 +1826,17 @@
                    (if test-val
                        (let ((proc (%eval-core (caddr clause) lex-env dyn-env)))
                          (%eval-apply-proc proc (list test-val)))
-                       (%eval-cond rest lex-env dyn-env))))
+                       (%eval-cond-or-miss rest lex-env dyn-env miss-thunk))))
                 (else
                  (let ((test-val (%eval-core test lex-env dyn-env)))
                    (if test-val
                        (if (null? (cdr clause))
                            test-val
                            (%eval-sequence (cdr clause) lex-env dyn-env))
-                       (%eval-cond rest lex-env dyn-env))))))))))
+                       (%eval-cond-or-miss rest lex-env dyn-env miss-thunk))))))))))
+
+(define (%eval-cond clauses lex-env dyn-env)
+  (%eval-cond-or-miss clauses lex-env dyn-env (lambda () (if #f #f))))
 
 (define (%eval-case key clauses lex-env dyn-env)
   (if (null? clauses)
@@ -2182,9 +2196,18 @@
                 (with-exception-handler
                   (lambda (exn)
                     (let ((handler-env (cons (cons var exn) lex-env)))
-                      (k (%eval-cond cond-clauses handler-env dyn-env))))
+                      (let ((res (%eval-cond-or-miss cond-clauses handler-env dyn-env
+                                                     (lambda () (raise-continuable exn)))))
+                        (k res))))
                   (lambda ()
                     (%eval-sequence body lex-env dyn-env)))))))
+
+         ;; (delay expr) and (delay-force expr)
+         ((eq? head 'delay)
+          (%%make-promise 'lazy (lambda () (make-promise (%eval-core (cadr expr) lex-env dyn-env)))))
+
+         ((eq? head 'delay-force)
+          (%%make-promise 'lazy (lambda () (%eval-core (cadr expr) lex-env dyn-env))))
 
          ;; (define-syntax name (syntax-rules ...)) or (define-syntax name transformer)
          ((eq? head 'define-syntax)
@@ -2298,7 +2321,9 @@
     (define-syntax . %hyg-define-syntax)
     (let-syntax . %hyg-let-syntax)
     (letrec-syntax . %hyg-letrec-syntax)
-    (define-record-type . %hyg-define-record-type)))
+    (define-record-type . %hyg-define-record-type)
+    (delay . %hyg-delay)
+    (delay-force . %hyg-delay-force)))
 
 (define (%eval-pair-spine-len x)
   (let loop ((cur x) (n 0))

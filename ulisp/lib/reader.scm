@@ -173,12 +173,20 @@
                             (not fpart))
                         #f
                         (cond
-                          ((> exp-val 15)
-                           (if (and (= ipart 0) (= fpart-all 0))
-                               (cons 'inexact-real 0)
-                               (cons 'inexact-inf (if neg? -inf.0 +inf.0))))
+                          ((and (= ipart 0) (= fpart-all 0))
+                           (cons 'inexact-real 0))
+                          ((> exp-val 308)
+                           (cons 'inexact-inf (if neg? -inf.0 +inf.0)))
                           ((< exp-val -15)
                            (cons 'inexact-real 0))
+                          ((>= exp-val eff-flen)
+                           (let* ((fscale (%int-expt 10 eff-flen))
+                                  (mant (+ (* ipart fscale) fpart))
+                                  (mag (if (= exp-val eff-flen)
+                                           mant
+                                           (* mant (%int-expt 10 (- exp-val eff-flen)))))
+                                  (signed-val (if neg? (- 0 mag) mag)))
+                             (cons 'inexact-real signed-val)))
                           (else
                            (let* ((fscale (%int-expt 10 eff-flen))
                                   (base-rat (make-rational (+ (* ipart fscale) fpart) fscale))
@@ -194,10 +202,10 @@
                     (if (not ipart)
                         #f
                         (cond
-                          ((> exp-val 15)
-                           (if (= ipart 0)
-                               (cons 'inexact-real 0)
-                               (cons 'inexact-inf (if neg? -inf.0 +inf.0))))
+                          ((= ipart 0)
+                           (cons 'inexact-real 0))
+                          ((> exp-val 308)
+                           (cons 'inexact-inf (if neg? -inf.0 +inf.0)))
                           ((< exp-val -15)
                            (cons 'inexact-real 0))
                           (else
@@ -304,7 +312,10 @@
                                  (let ((re2 (if (and (inexact? im) (exact? re) (not (eq? exactness-pref 'exact)))
                                                 (inexact re)
                                                 re))
-                                       (im2 (if (and (inexact? re) (exact? im) (not (eq? exactness-pref 'exact)))
+                                       (im2 (if (and (inexact? re)
+                                                     (exact? im)
+                                                     (not (and (fixnum? im) (= im 0)))
+                                                     (not (eq? exactness-pref 'exact)))
                                                 (inexact im)
                                                 im)))
                                    (make-rectangular re2 im2))
@@ -411,8 +422,12 @@
 (define (ulisp-read-dot-symbol p)
   (let loop ((acc (list #\.)))
     (let ((next (port-peek-char p)))
-      (if (ulisp-is-delimiter? next)
-          (string->symbol (ulisp-chars->string (reverse acc)))
+      (if (or (eof-object? next) (ulisp-is-delimiter? next))
+          (let* ((tok (ulisp-chars->string (reverse acc)))
+                 (n (string->number-core tok 10 #f)))
+            (if n
+                n
+                (string->symbol (if (%ulisp-port-fold-case? p) (string-foldcase tok) tok))))
           (begin
             (port-read-char p)
             (loop (cons next acc)))))))
@@ -573,12 +588,15 @@
 
 (define *ulisp-reader-skip* (cons '%ulisp-reader-skip '()))
 
+(define (%ulisp-read-error msg . irrs)
+  (raise (cons 'read-error (cons msg irrs))))
+
 (define (ulisp-read-seq-elems p close-err)
   (let loop ((acc '()))
     (let ((c (ulisp-skip-ws-port p)))
       (cond
         ((eof-object? c)
-         (error close-err (port-filename p)))
+         (%ulisp-read-error close-err (port-filename p)))
         ((ulisp-char=? c #\))
          (port-read-char p)
          (reverse acc))
@@ -617,7 +635,7 @@
          (let ((c2 (ulisp-skip-ws-port p)))
            (cond
              ((eof-object? c2)
-              (error "read: unexpected EOF while reading list" (port-filename p)))
+              (%ulisp-read-error "read: unexpected EOF while reading list" (port-filename p)))
              ((ulisp-char=? c2 #\))
               (port-read-char p) ; consume ')'
               '())
@@ -627,12 +645,12 @@
                   ;; Lone '.': dotted pair tail
                   (let ((cdr-val (port-read-top-datum p)))
                     (if (eof-object? cdr-val)
-                        (error "read: unexpected EOF while reading dotted pair tail" (port-filename p))
+                        (%ulisp-read-error "read: unexpected EOF while reading dotted pair tail" (port-filename p))
                         (let wait-close ()
                           (let ((c3 (ulisp-skip-ws-port p)))
                             (cond
                               ((eof-object? c3)
-                               (error "read: unexpected EOF expecting ')' after dotted pair" (port-filename p)))
+                               (%ulisp-read-error "read: unexpected EOF expecting ')' after dotted pair" (port-filename p)))
                               ((ulisp-char=? c3 #\))
                                (port-read-char p) ; consume ')'
                                cdr-val)
@@ -647,9 +665,9 @@
                                     (port-read-top-datum p)
                                     (wait-close))
                                    (else
-                                    (error "read: expected ')' after dotted pair value" (port-filename p))))))
+                                    (%ulisp-read-error "read: expected ')' after dotted pair value" (port-filename p))))))
                               (else
-                               (error "read: expected ')' after dotted pair value" (port-filename p))))))))
+                               (%ulisp-read-error "read: expected ')' after dotted pair value" (port-filename p))))))))
                   ;; Token starting with '.' (e.g. the ellipsis '...')
                   (let ((elem (ulisp-read-dot-symbol p)))
                     (cons elem (read-list)))))
@@ -697,14 +715,14 @@
          (let ((ch (port-read-char p)))
            (cond
              ((eof-object? ch)
-              (error "read: unexpected EOF while reading string literal" (port-filename p)))
+              (%ulisp-read-error "read: unexpected EOF while reading string literal" (port-filename p)))
              ((ulisp-char=? ch #\")
               (ulisp-chars->string (reverse acc)))
              ((ulisp-char=? ch #\\)
               (let ((escaped (port-read-char p)))
                 (cond
                   ((eof-object? escaped)
-                   (error "read: unexpected EOF after backslash in string" (port-filename p)))
+                   (%ulisp-read-error "read: unexpected EOF after backslash in string" (port-filename p)))
                   ((ulisp-char=? escaped #\a) (read-str (cons (integer->char 7) acc)))
                   ((ulisp-char=? escaped #\b) (read-str (cons (integer->char 8) acc)))
                   ((ulisp-char=? escaped #\t) (read-str (cons #\tab acc)))
@@ -917,14 +935,17 @@
                       (len (length chars)))
                  (cond
                    ((= len 0)
-                    ;; Safe advance if encountered isolated delimiter to prevent infinite loop
                     (if (not (eof-object? next))
-                        (port-read-char p))
+                        (begin
+                          (port-read-char p)
+                          (%ulisp-read-error "read: unexpected delimiter" next)))
                     #f)
                    ;; Check if number
                    ((and (>= len 1)
                          (or (ulisp-is-digit? (car chars))
-                             (and (or (ulisp-char=? (car chars) #\-) (ulisp-char=? (car chars) #\+))
+                             (and (or (ulisp-char=? (car chars) #\-)
+                                      (ulisp-char=? (car chars) #\+)
+                                      (ulisp-char=? (car chars) #\.))
                                   (> len 1))))
                     (let* ((num-str (ulisp-chars->string chars))
                            (n (string->number-core num-str 10 #f)))

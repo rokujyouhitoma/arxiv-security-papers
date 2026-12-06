@@ -4749,7 +4749,9 @@
   (cond
     ((not (pair? x)) #f)
     ((eq? (car x) 'quote) #f)
-    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type))
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type
+                      delay delay-force with-exception-handler raise raise-continuable
+                      guard rationalize %%make-promise))
      #t)
     ((and (memq (car x) '(let let* letrec letrec*))
           (pair? (cdr x))
@@ -4767,10 +4769,12 @@
 (define (make-r7rs-core-anf-eval-backend fallback-proc)
   (let ((fenvs-box (cons '() '())))
     (lambda (expr env)
-      (if (or (and (pair? expr)
+      (if (or (not (%r7rs-env-mutable? env))
+              (and (pair? expr)
                    (memq (car expr)
                          '(define define-syntax define-values define-record-type
-                            set! import define-library include include-ci load)))
+                            set! import define-library include include-ci load
+                            lambda case-lambda)))
               (%case-a-expr-has-dynamic-macro? expr))
           (fallback-proc expr env)
           (let ((ssot-res

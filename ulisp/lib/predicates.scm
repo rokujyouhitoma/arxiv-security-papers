@@ -57,10 +57,13 @@
     ((fixnum? x) #t)
     ((bignum? x) #t)
     ((ratnum? x) #t)
-    ((flonum? x) (fixnum? (vector-ref x 1)))
+    ((flonum? x)
+     (let ((v (vector-ref x 1)))
+       (or (fixnum? v) (bignum? v))))
     ((compnum? x)
      (let ((im (vector-ref x 2)))
-       (and (fixnum? im) (= im 0) (%rational? (vector-ref x 1)))))
+       (and (fixnum? im) (= im 0)
+            (%rational? (vector-ref x 1)))))
     (else #f)))
 
 (define (%integer? x)
@@ -69,10 +72,12 @@
     ((bignum? x) #t)
     ((flonum? x)
      (let ((v (vector-ref x 1)))
-       (and (fixnum? v) (= (modulo v 1000000) 0))))
+       (and (or (fixnum? v) (bignum? v))
+            (= (modulo v 1000000) 0))))
     ((compnum? x)
      (let ((im (vector-ref x 2)))
-       (and (fixnum? im) (= im 0) (%integer? (vector-ref x 1)))))
+       (and (fixnum? im) (= im 0)
+            (%integer? (vector-ref x 1)))))
     (else #f)))
 
 (define (%exact? x)
@@ -186,10 +191,20 @@
 (define (even? x) (= (modulo x 2) 0))
 (define (odd? x) (not (= (modulo x 2) 0)))
 
-;; §6.4 Pairs and lists: list?
+;; §6.4 Pairs and lists: list? (Floyd cycle detection, CWE-835)
 (define (list? x)
-  (let loop ((cur x))
+  (let loop ((slow x) (fast x))
     (cond
-      ((null? cur) #t)
-      ((pair? cur) (loop (cdr cur)))
-      (else #f))))
+      ((null? fast) #t)
+      ((not (pair? fast)) #f)
+      (else
+       (let ((f1 (cdr fast)))
+         (cond
+           ((null? f1) #t)
+           ((not (pair? f1)) #f)
+           (else
+            (let ((f2 (cdr f1))
+                  (s1 (cdr slow)))
+              (if (eq? s1 f2)
+                  #f
+                  (loop s1 f2))))))))))

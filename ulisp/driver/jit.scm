@@ -1090,7 +1090,9 @@
   (cond
     ((not (pair? x)) #f)
     ((eq? (car x) 'quote) #f)
-    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type))
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type
+                      delay delay-force with-exception-handler raise raise-continuable
+                      guard rationalize))
      #t)
     ((and (memq (car x) '(let let* letrec letrec*))
           (pair? (cdr x))
