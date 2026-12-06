@@ -1,4 +1,4 @@
-# [DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書
+# [DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書
 ## 〜 DSN-33-11 (C99 フロントエンド) と DSN-33-13 (型付き機械語 LIR / バックエンド) の統合による、Lua 5.x 公式 C ソースコード群および musl libc のネイティブビルド・完全動作確認 〜
 
 > [!IMPORTANT]
@@ -6,7 +6,7 @@
 > 本設計書における「Lua サポート」とは、ULisp フロントエンドで Lua 言語自体の構文（`.lua` スクリプト）を直接パース・コンパイルする機能（それは [[DSN-33-22]](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md) 言語ワークベンチの領分）を意味するものでは**ない**。  
 > **[[DSN-33-11]](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md) で規定した C99 フロントエンドと [[DSN-33-13]](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md) で規定した型付き機械語 LIR バックエンドを用いて、ANSI C / C99 で記述された公式 Lua 5.x 処理系の C ソースコード一式（`lua.c`, `lapi.c`, `lvm.c`, `ltable.c`, `lgc.c` 等 約3万行）および `musl libc` を ULisp 自身でコンパイル・リンクし、実用的なネイティブ `lua` バイナリを完動させること**を目的とする。
 
-- **文書番号**: `DSN-33-32` *(旧 `DSN-33-09`)*
+- **文書番号**: `DSN-33-44` *(旧 `DSN-33-32` / 旧 `DSN-33-09`)*
 - **上位文書**: [[DSN-33] ULISP 包括設計仕様書: S式メタコンパイラ基盤 ＆ 多重バックエンドトランスレーションアーキテクチャ](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
 - **関連個別仕様書**: 
   - [[DSN-33-11] ULisp 多言語フロントエンド（C99/Scheme）共通基盤 ＆ 構文・意味解析・CTFE アーキテクチャ設計書](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md)
@@ -15,7 +15,7 @@
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
   - [[DSN-33-22] ULisp 言語ワークベンチ（Language Workbench）: ゲスト言語オブジェクトモデル・PEG構文解析フロントエンド・Direct Cogen コンパイラ自動生成 ＆ デバッグ透過性アーキテクチャ設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
   - [[DSN-33-23] ULisp 内因的メタトレーシング JIT アーキテクチャ包括設計書](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **文書ステータス**: `APPROVED / ARCHITECTURE-BLUEPRINT`
@@ -32,7 +32,7 @@
 ## 体系目次
 
 - [1. エグゼクティブサマリー ＆ 設計哲学](#1-エグゼクティブサマリー--設計哲学)
-  - [1.1 目的：なぜ「C言語版 Lua」と「musl libc」のコンパイルが究極の実証ベンチマークなのか](#11-目的なぜc言語版-luaとmusl-libcのコンパイルが究極の実証ベンチマークなのか)
+  - [1.1 目的：なぜ「C言語版 Lua」と「musl libc」のコンパイルが最終実証ベンチマークなのか](#11-目的なぜc言語版-luaとmusl-libcのコンパイルが最終実証ベンチマークなのか)
   - [1.2 DSN-33-11（C99 フロントエンド）と DSN-33-13（バックエンド）の結合アーキテクチャ](#12-dsn-33-02c99-フロントエンドと-dsn-33-08バックエンドの結合アーキテクチャ)
 - [2. Lua 5.x C コードベースの技術要件分析](#2-lua-5x-c-コードベースの技術要件分析)
   - [2.1 Lua 5.x 構成モジュールと要求される C99 機能マトリクス](#21-lua-5x-構成モジュールと要求される-c99-機能マトリクス)
@@ -61,7 +61,7 @@
 
 ## 1. エグゼクティブサマリー ＆ 設計哲学
 
-### 1.1 目的：なぜ「C言語版 Lua」と「musl libc」のコンパイルが究極の実証ベンチマークなのか
+### 1.1 目的：なぜ「C言語版 Lua」と「musl libc」のコンパイルが最終実証ベンチマークなのか
 
 自作 C コンパイラが玩具レベル（フィボナッチや `printf("Hello")` のみ）を超えて実用レベルの完成度に達したことを証明する最良のリトマス試験紙は、**ANSI C / C99 の仕様を隅々まで駆使して書かれた現実のシステムソフトウェアをビルド・完動させること**である。
 

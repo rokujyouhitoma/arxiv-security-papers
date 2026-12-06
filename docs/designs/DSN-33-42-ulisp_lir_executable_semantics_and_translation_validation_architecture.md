@@ -1,15 +1,16 @@
-# [DSN-33-42] ULisp LIR 実行可能形式意味論 ＆ 翻訳検証・性質検証アーキテクチャ設計書
+# [DSN-33-42] ULisp LIR 実行可能形式意味論・参照 VM（`<lir-vm>`）＆ 翻訳検証・性質検証アーキテクチャ設計書
 
 - **文書番号**: `DSN-33-42`
 - **上位文書**: [[DSN-33] ULISP 包括設計仕様書: S式メタコンパイラ基盤 ＆ 多重バックエンドトランスレーションアーキテクチャ](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
 - **関連個別仕様書**:
   - [[DSN-33-11] ULisp 多言語フロントエンド（C99/Scheme）共通基盤 ＆ 構文・意味解析・CTFE 設計書](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md)
   - [[DSN-33-12] ULisp 階層型パス融合（Pipeline / Pass / Nanopass / Picopass）＆ DAG 最適化基盤設計書](DSN-33-12-ulisp_pipeline_pass_nanopass_picopass_dag_architecture.md)
-  - [[DSN-33-13] ULisp 型付き機械語 LIR・2層 Dialect 分離・ゼロコスト ABI ＆ 多重バックエンド設計書](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)
+  - [[DSN-33-13] ULisp 型付き機械語 LIR・2層 Dialect 分離・ゼロコスト ABI ＆ 多重ターゲットバックエンド設計書](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価基盤 設計仕様書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
+- **対象サブシステム**: `ulisp/vm/lir_interpreter.scm`, `ulisp/lir/lir_semantics.scm`, `ulisp/lir/lir_verifier.scm`
 - **関連正典仕様**: [ULisp Canonical 低レベル IR (LIR) 正典仕様書](../../ulisp/docs/spec_lir.md) / [テスト実行ガイド](../../ulisp/docs/guide_testing.md)
 - **文書ステータス**: `APPROVED`
 
@@ -82,6 +83,13 @@ flowchart TD
     SRC -->|"operands 制約抽出"| VER
     SRC -->|"spec_lir 生成スクリプト"| DOC
 ```
+
+### 2.3 純粋 Scheme 製 LIR 参照仮想マシン (`<lir-vm>`, Issue #834) *(DSN-33-13 より統合)*
+
+`DSN-33-13`（AOT バックエンド）との責務分離に基づき、LIR 命令セットを機械語や C へ落とさずに直接解釈実行する参照仮想マシン（[lir_interpreter.scm](../../ulisp/vm/lir_interpreter.scm)）の仕様を本設計書に統合する。
+
+- **機械状態モデル (`<lir-vm>`)**: 64ビット汎用レジスタ群、SSE2 XMM 浮動小数点レジスタ群、仮想レジスタテーブル（`vregs`）、フラグレジスタ（`ZF`/`SF`/`CF`/`OF`）、16MB 線形メモリ空間（`0..4095` NULL ページ保護、`64KB..8MB` ヒープ、`8MB..16MB` スタック）、および `10,000,000` 命令の決定論的 Fuel カウンタ（`*lir-vm-default-fuel*`）を備えた 100% Pure Scheme 製参照 VM。
+- **フロントエンド／バックエンド分離検証**: x86-64 コード生成の不具合とフロントエンドの Lowering 不具合を完全に切り分け、C99 フロントエンド出力 LIR や `L_mir_ssa` / `L_lir_core` のビット幅・符号拡張・オーバーフロー挙動の参照オラクルとして機能する。
 
 ---
 

@@ -11,11 +11,18 @@
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
+| **1006** | DSN-33-43 Phase I4-1: ステージ多相・FrameDescriptor 対応 Scheme サブセット評価器および S式 PEG 文法の整備 | Feature | New | [1006-implement-scheme-subset-interpreter-and-peg-grammar.md](1006-implement-scheme-subset-interpreter-and-peg-grammar.md) |
+| **1007** | DSN-33-43 Phase I4-2: ケースA コンパイラ∘VM 合成評価器（case-a-compositional-eval）および R7RS eval・.sbi v2 連携統合 | Feature | New | [1007-integrate-case-a-compositional-scheme-interpreter.md](1007-integrate-case-a-compositional-scheme-interpreter.md) |
+| **1008** | DSN-33-43 Phase I4-3: ケースB 内因的メタトレーシング JIT 付き Scheme インタプリタ統合および bin/ulisp-jit E2E 実証 | Feature | New | [1008-integrate-case-b-meta-tracing-jit-scheme-interpreter.md](1008-integrate-case-b-meta-tracing-jit-scheme-interpreter.md) |
+| **1009** | DSN-33-43 Phase I4-4: ケースC オフライン部分評価（Tower Collapse）＆ Direct Cogen（--cogen）自己再生閉路の統合実証 | Feature | New | [1009-integrate-case-c-offline-pe-and-direct-cogen-cycle.md](1009-integrate-case-c-offline-pe-and-direct-cogen-cycle.md) |
+| **1010** | DSN-33-43 Phase I4-5: 四重差分オラクル（Now/Case-A/B/C）・Tower Collapse 構文消去・メタモルフィック検証ハーネス構築 | Feature | New | [1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md](1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md) |
+| **1011** | DSN-33-43 Phase I4-6: 3方式統合 Scheme インタプリタ多層セキュリティ防御（CWE-94/95/400/119/617）E2E 検証および台帳同期 | Feature | New | [1011-verify-futamura-triad-security-defenses-and-sync-docs.md](1011-verify-futamura-triad-security-defenses-and-sync-docs.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1012** | DSN-33 系設計書群の 4 層責務分離・再編および表現統一リファクタリング | Feature | 2026-12-06 | [1012-reorganize-dsn-33-design-docs-into-four-layers.md](closed/1012-reorganize-dsn-33-design-docs-into-four-layers.md) |
 | **1004** | AI 向け ULisp 開発クイックリファレンス（ulisp/docs/dev_cheatsheet.md）の整備 | Docs | 2026-12-06 | [1004-create-ulisp-ai-developer-cheatsheet.md](closed/1004-create-ulisp-ai-developer-cheatsheet.md) |
 | **1003** | コンパイラ標準診断・バイセクトオプション（--dump-after / --fn / --disable-pass）の実装 | Feature | 2026-12-06 | [1003-add-compiler-pass-dump-and-disable-bisect-flags.md](closed/1003-add-compiler-pass-dump-and-disable-bisect-flags.md) |
 | **1002** | 10秒「Scheme モード無影響（Zero-Diff）ゲート」（check_scheme_no_diff）の新設 | Feature | 2026-12-06 | [1002-add-scheme-mode-zero-diff-fast-gate.md](closed/1002-add-scheme-mode-zero-diff-fast-gate.md) |

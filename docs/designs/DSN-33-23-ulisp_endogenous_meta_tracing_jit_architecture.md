@@ -14,9 +14,9 @@
   - [[DSN-33-13] ULisp 型付き機械語 LIR・2層 Dialect 分離・ゼロコスト ABI ＆ 多重バックエンド設計書](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
   - [[DSN-33-22] ULisp 言語ワークベンチ・インタプリタ自動生成 ＆ ゲスト言語ランタイム設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **文書ステータス**: `CONSOLIDATED_INTO_DSN_33 / ACTIVE_SUBSPEC`
 - **対象サブシステム**: `ulisp/jit/` (旧 `mlisp/`: Delimited Continuations, Endogenous Meta-Tracer, Virtualization Optimizer, ULisp LIR Bridge, Pure Scheme JIT Runtime)
@@ -136,7 +136,7 @@ flowchart TD
 ### 2.3 ディレクトリトポロジと統合配置
 
 ```text
-/workspace/arxiv-security-papers/
+<repo-root>/
 └── ulisp/                      # 【統合フレームワーク】(旧 mlisp/ は完全統合・消去)
     ├── bin/ulisp-jit           # AOT / JIT 統合ワンバイナリ
     ├── passes/                 # Layer 1: Nanopass AOT パイプライン (Pass 00〜08)
@@ -224,7 +224,7 @@ $$\neg \text{Escapes}(o, \mathcal{T}) \implies \text{Alloc}(o) \mapsto \emptyset
    `cons`, `car`, `cdr` の連鎖を検出し、レジスタ間の `%mov` 命令に縮退。
 
 ### 4.4 ULisp LIR 変換ブリッジ (`ulisp/jit/bridge/to_lir.scm`)
-最適化されたトレース命令列を、ULisp の規定フォーマットである `%lir-program`（[lir_specification.md](../../ulisp/docs/lir_specification.md)）へ変換：
+最適化されたトレース命令列を、ULisp の規定フォーマットである `%lir-program`（[spec_lir.md](../../ulisp/docs/spec_lir.md)）へ変換：
 
 ```scheme
 (%lir-program

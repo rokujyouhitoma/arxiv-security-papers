@@ -1,7 +1,7 @@
-# [DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書
+# [DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書
 ## 〜 コンパイラ ⇄ インタプリタ双対性（Duality）：「コンパイラ∘LIR-VM 合成導出（ケースA）」「内因的メタトレーシング JIT 第1射影（ケースB）」「4値 BTA・Stage-Poly オフライン部分評価 ＆ Direct Cogen 第1・第2・第3二村射影（ケースC）」の三層完全統合 〜
 
-- **文書番号**: `DSN-33-24`
+- **文書番号**: `DSN-33-43` *(旧 `DSN-33-24`)*
 - **上位文書**: [[DSN-33] ULISP 包括設計仕様書: S式メタコンパイラ基盤 ＆ 多重バックエンドトランスレーションアーキテクチャ](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
 - **関連個別仕様書**: 
   - [[DSN-33-11] ULisp 多言語フロントエンド（C99/Scheme）共通基盤 ＆ 構文・意味解析・CTFE アーキテクチャ設計書](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md)
@@ -11,8 +11,9 @@
   - [[DSN-33-22] ULisp 言語ワークベンチ（Language Workbench）: ゲスト言語オブジェクトモデル・PEG構文解析フロントエンド・Direct Cogen コンパイラ自動生成 ＆ デバッグ透過性アーキテクチャ設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
   - [[DSN-33-23] ULisp 内因的メタトレーシング JIT アーキテクチャ包括設計書](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
+  - [[DSN-33-42] ULisp LIR 実行可能形式意味論・参照 VM（`<lir-vm>`）＆ 翻訳検証・性質検証アーキテクチャ設計書](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)
 - **文書ステータス**: `APPROVED / ARCHITECTURE-SPECIFICATION`
 - **対象サブシステム**:
   - `ulisp/compiler/` (`eval_in_language.scm`, `nanopass.scm`, `pass_manager.scm`, `sbi.scm`)
@@ -35,9 +36,9 @@
 
 - [1. エグゼクティブサマリー ＆ 設計哲学（コンパイラ ⇄ インタプリタ双対性）](#1-エグゼクティブサマリー--設計哲学コンパイラ--インタプリタ双対性)
   - [1.1 命題：「Scheme コンパイラ（ULisp）から、二村射影に基づき Scheme インタプリタを生成できるか？」](#11-命題scheme-コンパイラulispから二村射影に基づき-scheme-インタプリタを生成できるか)
-  - [1.2 二村射影の順方向・逆方向双対性と「三位一体（Triad）」アプローチ](#12-二村射影の順方向逆方向双対性と三位一体triadアプローチ)
-  - [1.3 DSN-33 20番台（メタコンパイラ・ワークベンチ・JIT）における責務境界マトリクス](#13-dsn-33-20番台メタコンパイラワークベンチjitにおける責務境界マトリクス)
-- [2. 三位一体（Triad）Scheme インタプリタ生成アーキテクチャの数理定式化](#2-三位一体triadscheme-インタプリタ生成アーキテクチャの数理定式化)
+  - [1.2 二村射影の順方向・逆方向双対性と「3方式統合（Triad）」アプローチ](#12-二村射影の順方向逆方向双対性と3方式統合triadアプローチ)
+  - [1.3 基盤層（10/20番台）と本統合実証仕様（DSN-33-43）の責務境界マトリクス](#13-基盤層1020番台と本統合実証仕様dsn-33-43の責務境界マトリクス)
+- [2. 3方式統合（Triad）Scheme インタプリタ生成アーキテクチャの数理定式化](#2-3方式統合triadscheme-インタプリタ生成アーキテクチャの数理定式化)
   - [2.1 古典的二村射影（第1〜第3射影）とメタ階層特殊化の代数系](#21-古典的二村射影第1第3射影とメタ階層特殊化の代数系)
   - [2.2 3つの生成ケース（Paradigm A / B / C）の数学的対応関係](#22-3つの生成ケースparadigm-a--b--cの数学的対応関係)
   - [2.3 全体統合アーキテクチャ俯瞰図（Triad Synthesis Dataflow）](#23-全体統合アーキテクチャ俯瞰図triad-synthesis-dataflow)
@@ -59,10 +60,7 @@
 - [6. 四重差分オラクル（Quadruple-Differential Oracle）と意味論的不変条件の機械的証明](#6-四重差分オラクルquadruple-differential-oracleと意味論的不変条件の機械的証明)
   - [6.1 4系統実行エンジン（Now / Case-A / Case-B / Case-C）の等価性定理](#61-4系統実行エンジンnow--case-a--case-b--case-cの等価性定理)
   - [6.2 メタモルフィック摂動ファジングと Tower Collapse 構文消去アサーション](#62-メタモルフィック摂動ファジングと-tower-collapse-構文消去アサーション)
-- [7. セキュリティ脅威モデルと多層防御設計（Security & Threat Attestation）](#7-セキュリティ脅威モデルと多層防御設計security--threat-attestation)
-  - [7.1 CWE-94 / CWE-95: 動的 `eval` 環境の特権分離と Cross-Stage Persistence (CSP) 越境遮断](#71-cwe-94--cwe-95-動的-eval-環境の特権分離と-cross-stage-persistence-csp-越境遮断)
-  - [7.2 CWE-400: 3層燃料・深度バウンド（CTFE Fuel / JIT Trace Limit / LIR VM Fuel）による DoS 防御](#72-cwe-400-3層燃料深度バウンドctfe-fuel--jit-trace-limit--lir-vm-fuelによる-dos-防御)
-  - [7.3 CWE-119 / CWE-787 / CWE-617: JIT W^X ページ保護とガード失敗時の無損失 Deoptimization](#73-cwe-119--cwe-787--cwe-617-jit-wx-ページ保護とガード失敗時の無損失-deoptimization)
+- [7. セキュリティ脅威モデルと多層防御の統合適用（Security & Threat Attestation）](#7-セキュリティ脅威モデルと多層防御の統合適用security--threat-attestation)
 - [8. 段階的実装・検証ロードマップ ＆ 4大品質ゲート](#8-段階的実装検証ロードマップ--4大品質ゲート)
 
 ---
@@ -82,58 +80,41 @@
 3. **同図像性（Homoiconicity）とセルフホスティング閉包**:
    ULisp コンパイラ自身が R7RS Scheme で記述されており、Scheme の評価器を ULisp の入力として与えることも、ULisp の内部パスを Scheme の評価器として切り出すことも同一言語内で完結する。
 
-### 1.2 二村射影の順方向・逆方向双対性と「三位一体（Triad）」アプローチ
+### 1.2 二村射影の順方向・逆方向双対性と「3方式統合（Triad）」アプローチ
 
-本設計書（`DSN-33-24`）は、ULisp 基盤の上で二村射影の理論を全方位に展開し、以下の **3つのケースすべて（Triad Synthesis Architecture）** によって Scheme インタプリタを生成・合成する統一アーキテクチャを定義する。
+本設計書（`DSN-33-43`）は、ULisp 基盤の上で二村射影の理論を全方位に展開し、以下の **3つのケースすべて（Triad Synthesis Architecture）** によって Scheme インタプリタを生成・合成する統一実証アーキテクチャを定義する。
 
 | ケース分類 | アプローチ名称 | 数理的定式化 | コア機構（ULisp モジュール） | 得られる Scheme インタプリタの特性 |
 | :--- | :--- | :--- | :--- | :--- |
 | **ケースA**<br/>*(Paradigm A)* | **逆方向・随伴導出**<br/>（コンパイラ ∘ ターゲットVM 合成 ＆ 残余評価器） | $\mathrm{Interp}_{\text{Scheme}}(p, d) = \llbracket \mathrm{Interp}_{\text{LIR}} \rrbracket (\llbracket \mathrm{Comp}_{\text{ULisp}} \rrbracket(p), d)$ | `compiler/eval_in_language.scm`<br/>`vm/lir_interpreter.scm`<br/>`lib/eval.scm` | AOT コンパイラの全パス（マクロ展開・脱糖・CP0・ANF・LIR）と **100% 同一のセマンティクス** を保証する高信頼リファレンス＆動的 `eval` インタプリタ。 |
-| **ケースB**<br/>*(Paradigm B)* | **動的・オンライン第1二村射影**<br/>（内因的メタトレーシング JIT インタプリタ） | $\mathrm{NativeTrace} = \llbracket \mathrm{mix}_{\text{trace}} \rrbracket (\mathrm{Interp}_{\text{Scheme}}, \mathrm{HotLoop}_p)$ | `jit/core/annotations.scm`<br/>`jit/tracer/auto_instrument.scm`<br/>`jit/optimizer/pe.scm`<br/>`driver/jit.scm` | 評価器ループに `jit-merge-point!` を自動計装し、実行時に第1二村射影（トレース部分評価）を行って x86-64 ネイティブ機械語へ動的昇格する **PyPy/RPython 超越型 JIT インタプリタ**。 |
+| **ケースB**<br/>*(Paradigm B)* | **動的・オンライン第1二村射影**<br/>（内因的メタトレーシング JIT インタプリタ） | $\mathrm{NativeTrace} = \llbracket \mathrm{mix}_{\text{trace}} \rrbracket (\mathrm{Interp}_{\text{Scheme}}, \mathrm{HotLoop}_p)$ | `jit/core/annotations.scm`<br/>`jit/tracer/auto_instrument.scm`<br/>`jit/optimizer/pe.scm`<br/>`driver/jit.scm` | 評価器ループに `jit-merge-point!` を自動計装し、実行時に第1二村射影（トレース部分評価）を行って x86-64 ネイティブ機械語へ動的昇格する **Pure Scheme 完結型メタトレーシング JIT インタプリタ**。 |
 | **ケースC**<br/>*(Paradigm C)* | **静的・オフライン部分評価 ＆ Direct Cogen**<br/>（第1・第2・第3二村射影の自己適用閉路） | $\mathrm{Interp}_{\text{Fast}} = \llbracket \mathrm{mix}_{\text{stage}} \rrbracket (\mathrm{MetaInterp}, \mathcal{S}_{\text{Scheme}})$<br/>$\mathrm{Comp}_{\text{Scheme}} = \llbracket \mathrm{cogen} \rrbracket (\mathrm{Interp}_{\text{Fast}})$ | `compiler/eval_in_language.scm` (4値BTA / `stage-poly-lower`)<br/>`workbench/frame.scm`<br/>`workbench/cogen.scm` | メタ言語仕様・マクロ・FrameDescriptor を Static (`Now`) として部分評価した **ゼロオーバーヘッド特殊化インタプリタ**、およびそこから第1射影（Tower Collapse）・第2射影（Direct Cogen）でコンパイラを再導出する **完全自己再生閉路**。 |
 
-### 1.3 DSN-33 20番台（メタコンパイラ・ワークベンチ・JIT）における責務境界マトリクス
+### 1.3 基盤層（10/20番台）と本統合実証仕様（DSN-33-43）の責務境界マトリクス
 
-`DSN-33` の 20番台（メタコンパイラ・言語ワークベンチ・動的 JIT ドメイン）における各仕様書の役割分担と、本 `DSN-33-24` の位置づけを以下に定義する。
+`DSN-33` の 10・20・40番台における基礎機構の正本仕様と、それらを Scheme 自身へ自己適用・実証する本 `DSN-33-43`（旧 `DSN-33-24`）の役割分担を以下に定義する。
 
-| 仕様書番号 | 文書名 | 主たる責務領域 | `DSN-33-24`（本設計書）との関係 |
+| 仕様書番号 | 文書名 | 主たる責務領域（正本） | `DSN-33-43`（本実証仕様）との関係 |
 | :--- | :--- | :--- | :--- |
 | **[DSN-33-21](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)** | ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書 | `<stage-dict>` (`Now`/`Later`)、4値 BTA 束、PSDS、`stage-poly-lower`、`.rodata` 凍結の基礎理論とエンジン設計。 | ケースAの単一ソース意味論オラクル、およびケースCのオフライン部分評価エンジンを提供する基礎理論層。 |
-| **[DSN-33-22](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)** | 言語ワークベンチ・ゲスト言語オブジェクトモデル・Direct Cogen 設計書 | 汎用ゲスト DSL（`cti-ql` 等）向けの PEG パーサー生成、`FrameDescriptor`、Tagged/NaN-box 値表現、`ulisp-cogen` ドライバ。 | `DSN-33-22` が「任意のゲスト DSL」を対象とするのに対し、本 `DSN-33-24` は **「ホスト言語である Scheme 自身」** にワークベンチと二村射影を自己適用（Self-Application）する。 |
+| **[DSN-33-22](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)** | 言語ワークベンチ・ゲスト言語オブジェクトモデル・Direct Cogen 設計書 | 汎用ゲスト DSL（`cti-ql` 等）向けの PEG パーサー生成、`FrameDescriptor`、Tagged/NaN-box 値表現、`ulisp-cogen` ドライバ。 | `DSN-33-22` が「任意のゲスト DSL」を対象とするのに対し、本 `DSN-33-43` は **「ホスト言語である Scheme 自身」** にワークベンチと二村射影を自己適用（Self-Application）する。 |
 | **[DSN-33-23](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)** | 内因的メタトレーシング JIT アーキテクチャ包括設計書 | 限定継続 `shift`/`reset` による内因的トレーサ、ガード除去・仮想化オプティマイザ、W^X ネイティブ JIT バッファ。 | ケースBにおいて、Scheme インタプリタのホットループを動的に第1二村射影するためのオンライン部分評価バックエンドとして機能する。 |
-| **[DSN-33-24](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)**<br/>*(本仕様書)* | **三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合設計書** | **ケースA（コンパイラ∘VM合成）・ケースB（メタトレーシングJIT）・ケースC（オフラインPE & Direct Cogen）の3方式による Scheme インタプリタ生成と四重差分等価性保証。** | `DSN-33-13` (LIR VM)、`DSN-33-21` (Stage-Poly)、`DSN-33-22` (Direct Cogen)、`DSN-33-23` (Meta-Tracing JIT) を **Scheme 自身のメタ循環閉路** として統合する頂点仕様。 |
+| **[DSN-33-42](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)** | LIR 実行可能形式意味論・参照 VM（`<lir-vm>`）＆ 翻訳検証設計書 | `define-lir-op` 形式意味論、純粋 Scheme 製 `<lir-vm>`、パス単位翻訳検証。 | ケースA（Tier-3）の参照仮想マシン基盤を提供する。 |
+| **[DSN-33-43](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)**<br/>*(本仕様書 / 旧 `DSN-33-24`)* | **3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合設計書** | **ケースA（コンパイラ∘VM合成）・ケースB（メタトレーシングJIT）・ケースC（オフラインPE & Direct Cogen）の統合駆動と四重差分等価性検証。** | `DSN-33-21`/`22`/`23`/`42` の各基盤を **Scheme 自身のメタ循環閉路** として統合・実証する検証・実証層仕様。 |
 
 ---
 
-## 2. 三位一体（Triad）Scheme インタプリタ生成アーキテクチャの数理定式化
+## 2. 3方式統合（Triad）Scheme インタプリタ生成アーキテクチャの数理定式化
 
 ### 2.1 古典的二村射影（第1〜第3射影）とメタ階層特殊化の代数系
 
-プログラムの意味関数を $\llbracket - \rrbracket$、部分評価器（Specializer）を $\mathrm{mix}$ とする。2入力プログラム $f(s, d)$ の第1引数 $s$（Static: 静的入力）を固定し、第2引数 $d$（Dynamic: 動的入力）に関する残余プログラム（Residual Program）$f_s(d)$ を生成する操作は次式で表される：
+部分評価器 $\mathrm{mix}$ と二村射影の一般理論は [[DSN-33-21]](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md) を正本とし、本実証で用いる 5 写像の代数関係のみを以下に定義する（$\llbracket \llbracket \mathrm{mix} \rrbracket (f, s) \rrbracket (d) = \llbracket f \rrbracket (s, d)$）。
 
-$$\llbracket \llbracket \mathrm{mix} \rrbracket (f, s) \rrbracket (d) = \llbracket f \rrbracket (s, d)$$
-
-この基本等式の上に、**古典的二村射影の3段階**と、本研究で導入する**第0射影（メタ仕様からのインタプリタ生成）**および**逆射影（コンパイラからのインタプリタ随伴導出）**を統一的な可換図式として定式化する。
-
-1. **第0二村射影（Zeroth / Meta-Level Futamura Projection: Interpreter Generation from Language Semantics）**:
-   メタ評価器（あるいはステージ多相言語定義フレームワーク）$\mathrm{MetaEval}(\mathcal{G}_{\text{Scheme}}, p, d)$ に対し、Scheme の構文規則・マクロ展開規則・プリミティブ演算辞書・フレーム構造 $\mathcal{G}_{\text{Scheme}}$ を **Static (`Now`)**、実行対象プログラム $p$ と実行時入力 $d$ を **Dynamic (`Later`)** として部分評価すると、メタ解釈のオーバーヘッドが完全に消滅した **高速 Scheme インタプリタ $\mathrm{Interp}_{\text{Scheme}}$** が生成される：
-   $$\mathrm{Interp}_{\text{Scheme}} = \llbracket \mathrm{mix} \rrbracket (\mathrm{MetaEval}, \mathcal{G}_{\text{Scheme}})$$
-   $$\llbracket \mathrm{Interp}_{\text{Scheme}} \rrbracket (p, d) = \llbracket \mathrm{MetaEval} \rrbracket (\mathcal{G}_{\text{Scheme}}, p, d)$$
-
-2. **第1二村射影（First Futamura Projection: Target Compilation / Tower Collapse）**:
-   生成された Scheme インタプリタ $\mathrm{Interp}_{\text{Scheme}}$ に対し、具体的な Scheme ソースプログラム $p$ を **Static (`Now`)**、実行時データ $d$ を **Dynamic (`Later`)** として部分評価（オフライン `stage-poly-lower` またはオンライン JIT `pe.scm`）すると、インタプリタの構文木ディスパッチループが完全に消滅（Tower Collapse）した **ターゲット目的コード $\mathrm{Target}_p$** が得られる：
-   $$\mathrm{Target}_p = \llbracket \mathrm{mix} \rrbracket (\mathrm{Interp}_{\text{Scheme}}, p)$$
-
-3. **第2二村射影（Second Futamura Projection: Standalone Compiler Synthesis via Direct Cogen）**:
-   部分評価器 $\mathrm{mix}$ を $\mathrm{Interp}_{\text{Scheme}}$ で特殊化（ULisp では 4値 BTA と Picopass 合成による決定論的 $\mathrm{cogen}$ を適用）すると、**スタンドアロン Scheme コンパイラ $\mathrm{Comp}_{\text{Scheme}}$** が自動生成される：
-   $$\mathrm{Comp}_{\text{Scheme}} = \llbracket \mathrm{mix} \rrbracket (\mathrm{mix}, \mathrm{Interp}_{\text{Scheme}}) = \llbracket \mathrm{cogen} \rrbracket (\mathrm{Interp}_{\text{Scheme}})$$
-
-4. **第3二村射影（Third Futamura Projection: Compiler Generator）**:
-   $$\mathrm{cogen} = \llbracket \mathrm{mix} \rrbracket (\mathrm{mix}, \mathrm{mix})$$
-
-5. **逆二村随伴導出（Adjoint / Inverse Interpreter Derivation from Compiler & Target VM）**:
-   コンパイラ $\mathrm{Comp}: L_{\text{Scheme}} \to L_{\text{IR}}$ とターゲット中間言語 $L_{\text{IR}}$ の参照抽象機械 $\mathrm{VM}_{\text{IR}}: L_{\text{IR}} \times D \to V$ が与えられたとき、それらのクライスリ合成（Kleisli Composition）およびコンパイラ内部の `Now` ステージ辞書の引き戻し（Pullback）によって、元の言語の意味論を厳密に満たすインタプリタ $\mathrm{Interp}_{\text{Scheme}}$ が一意に導出される：
-   $$\mathrm{Interp}_{\text{Scheme}}(p, d) = (\mathrm{VM}_{\text{IR}} \circ \mathrm{Comp})(p, d) = \llbracket \mathrm{VM}_{\text{IR}} \rrbracket (\llbracket \mathrm{Comp} \rrbracket (p), d)$$
+1. **第0射影（メタ仕様からのインタプリタ生成）**: $\mathrm{Interp}_{\text{Scheme}} = \llbracket \mathrm{mix} \rrbracket (\mathrm{MetaEval}, \mathcal{G}_{\text{Scheme}})$（構文規則・マクロ・フレーム記述子 $\mathcal{G}_{\text{Scheme}}$ を `Now` として特殊化）
+2. **第1射影（Tower Collapse）**: $\mathrm{Target}_p = \llbracket \mathrm{mix} \rrbracket (\mathrm{Interp}_{\text{Scheme}}, p)$（オフライン `stage-poly-lower` またはオンライン JIT `pe.scm` でディスパッチループを消去）
+3. **第2射影（Direct Cogen）**: $\mathrm{Comp}_{\text{Scheme}} = \llbracket \mathrm{cogen} \rrbracket (\mathrm{Interp}_{\text{Scheme}})$
+4. **第3射影（Compiler Generator）**: $\mathrm{cogen} = \llbracket \mathrm{mix} \rrbracket (\mathrm{mix}, \mathrm{mix})$
+5. **逆二村随伴導出（Compiler $\circ$ VM 合成）**: $\mathrm{Interp}_{\text{Scheme}}(p, d) = \llbracket \mathrm{VM}_{\text{IR}} \rrbracket (\llbracket \mathrm{Comp} \rrbracket (p), d)$
 
 ### 2.2 3つの生成ケース（Paradigm A / B / C）の数学的対応関係
 
@@ -182,7 +163,7 @@ flowchart TB
 
 ### 2.3 全体統合アーキテクチャ俯瞰図（Triad Synthesis Dataflow）
 
-この三位一体アーキテクチャにより、ULisp は単一のリポジトリ・単一のコードベースから、用途と制約に応じた **3種類の Scheme インタプリタ実行系** を自在に生成する：
+この3方式統合アーキテクチャにより、ULisp は単一のリポジトリ・単一のコードベースから、用途と制約に応じた **3種類の Scheme インタプリタ実行系** を自在に生成する：
 
 1. **デバッグ・形式検証・R7RS 動的 `eval` 用途（ケースA）**:
    コンパイラの全フロントエンド／ミドルエンドパスを通過した正規化 IR（`L-Residual-ANF` または `Canonical LIR`）を、決定論的燃料ガード付きの参照 VM（`eval-residual-anf-expr` / `<lir-vm>`）でステップ実行する。Dual Source Span による正確なスタックトレースとメモリ安全性検査（NULL ページ保護・境界検査）を標準提供する。
@@ -421,7 +402,7 @@ $$\mathrm{Comp}_{\text{Scheme}} = \llbracket \mathrm{derive\text{-}cogen\text{-}
        -o bin/ulisp-scheme-cogen \
        --runtime-model=tagging
    ```
-   これにより、**「ULisp コンパイラ $\to$（メタ特殊化 / ケースA・C）$\to$ Scheme インタプリタ $\to$（第2二村射影 Direct Cogen）$\to$ スタンドアロン Scheme コンパイラ」** という完全な双対サイクル（ウロボロスの環）が閉じる。
+   これにより、**「ULisp コンパイラ $\to$（メタ特殊化 / ケースA・C）$\to$ Scheme インタプリタ $\to$（第2二村射影 Direct Cogen）$\to$ スタンドアロン Scheme コンパイラ」** という完全な双対サイクル（自己再生閉路）が閉じる。
 
 ---
 
@@ -463,42 +444,23 @@ $$\forall p \in L_{\text{core}}, \forall \rho \in \mathrm{Env}: \quad V_{\text{N
 
 ---
 
-## 7. セキュリティ脅威モデルと多層防御設計（Security & Threat Attestation）
+## 7. セキュリティ脅威モデルと多層防御の統合適用（Security & Threat Attestation）
 
-インタプリタ生成および動的コード評価（`eval` / JIT / Cogen）は、悪意ある入力プログラムによるサンドボックス脱出やサービス拒否（DoS）の標的となりやすい。本アーキテクチャでは、STRIDE 脅威モデルおよび CWE 分類に基づき、3つのケースすべてに以下のハードウェア／言語レベルの防御壁を組み込む。
+本実証アーキテクチャでは、基盤各層の正本文書（[[DSN-33-21]](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)・[[DSN-33-22]](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)・[[DSN-33-23]](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)・[[DSN-33-42]](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)）で規定された防御機構を 3 方式すべてに統合適用し、四重オラクルおよび E2E テストで検証する。
 
-### 7.1 CWE-94 / CWE-95: 動的 `eval` 環境の特権分離と Cross-Stage Persistence (CSP) 越境遮断
-
-- **脅威**: ゲストプログラムが `eval` やステージ越境（`stage-lift`）を悪用し、ホストコンパイラの内部状態（ファイルシステム書き込み手続きやコンパイラドライバ関数）を書き換える（Elevation of Privilege / Tampering）。
-- **防御策**:
-  1. **不変第一級環境ボックス（`<environment>`）**: `lib/eval.scm` の `%r7rs-env-mutable?` が `#f` の環境では、`define` および `set!` をランタイムレベルで即座に拒絶する。
-  2. **CSP 越境バリデータ（`stage-csp-valid?`, Issue #876）**: `Now` ステージから `Later` ステージへ持ち上げ（Lift）可能な値型を、直列化可能な純粋データ（数値、真偽値、文字、文字列、シンボル、およびそれらの不変リスト／ベクタ）に厳格に限定する。ホスト側の生のクロージャや I/O ポートを `Later` へ越境させようとした場合は `stage-csp-error` トラップを発火してコンパイルを安全に遮断する。
-  3. **Zero Shell Invocation (CWE-78 / CWE-22)**: ケースCの `ulisp-cogen` は外部シェル（`system`, `popen`）を一切呼び出さず、`cogen-validate-path`（英数字・`_`・`-`・`.`・`/` のみのホワイトリスト）と `cogen-validate-output-path`（`..` パストラバーサル遮断）を通過したパスのみを処理する。
-
-### 7.2 CWE-400: 3層燃料・深度バウンド（CTFE Fuel / JIT Trace Limit / LIR VM Fuel）による DoS 防御
-
-- **脅威**: 停止しない再帰プログラムや指数関数的に膨張するマクロ・部分評価入力により、コンパイラまたはインタプリタが CPU・メモリを枯渇させる（Denial of Service）。
-- **防御策（3層すべての決定論的バウンド）**:
-
-| 防御レイヤー | 対象ケース | 燃料（ステップ上限）パラメータ | 再帰・構造深度上限パラメータ | 上限到達時の安全動作 |
-| :--- | :--- | :--- | :--- | :--- |
-| **Stage-Poly / CTFE 層** | ケースA (Tier-1) / ケースC | `*ctfe-default-step-limit*` ($10,000$) | `*ctfe-default-depth-limit*` ($256$) | `%ctfe-failure` センチネルを返し、安全に残余コード（`Later`）へフォールバックまたは診断停止。 |
-| **Direct Cogen 層** | ケースC (第2射影) | `*cogen-default-fuel*` ($100,000$) | `*cogen-max-recursion-depth*` ($500$) | `'recursion-limit-exceeded` エラーを送出し、スタックオーバーフロー前に優雅に停止。 |
-| **Meta-Tracing JIT 層** | ケースB (オンライン第1射影) | `*jit-max-trace-length*` ($1,000$ 命令) | `*jit-max-guard-count*` ($256$ ガード) | `tracer-reset!` を呼び出してトレース記録を破棄し、ベースラインインタプリタ実行を継続。 |
-| **Canonical LIR VM 層** | ケースA (Tier-3 `<lir-vm>`) | `*lir-vm-default-fuel*` ($10,000,000$ 命令) | 線形メモリ境界 $16\text{MB}$ + NULL ページ保護 ($0..4095$) | `<vm-trap>` (`'fuel-exhausted` / `'memory-fault`) を生成し、ホストプロセスをクラッシュさせずに停止。 |
-
-### 7.3 CWE-119 / CWE-787 / CWE-617: JIT W^X ページ保護とガード失敗時の無損失 Deoptimization
-
-- **脅威**: JIT バッファへのシェルコード注入、または型ガード失敗時の不正メモリアクセス。
-- **防御策**:
-  - `ulisp/jit/runtime/jit_buffer.scm` は **Write XOR Execute ($W \oplus X$)** 原則を厳守し、コード生成時（`PROT_READ | PROT_WRITE`）と実行時（`PROT_READ | PROT_EXEC`）のメモリ保護属性を排他的に切り替える。書き込みと実行が同時に許可されるページ（`PROT_WRITE | PROT_EXEC`）は一瞬たりとも存在しない。
-  - `%jit-guard-type-runtime` による投機的型検査が不成立となった場合は、アサーションクラッシュ（CWE-617）を起こすのではなく、必ず失敗継続 `fail-k` を通じてインタプリタ状態へ無損失復帰（Bailout）する。
+| 対象レイヤー / CWE | 適用する防御機構（正本仕様） | 実証上の不変条件・上限パラメータ |
+| :--- | :--- | :--- |
+| **特権分離・越境遮断**<br/>*(CWE-94 / 95 / 78 / 22)* | `lib/eval.scm` の不変 `<environment>`（`%r7rs-env-mutable? = #f` での `define`/`set!` 拒絶）、`stage-csp-valid?`（`DSN-33-21`）、Zero Shell Invocation ＆ パス検証（`DSN-33-22`: `cogen-validate-path` / `cogen-validate-output-path`） | 生クロージャや I/O ポートの `Later` 越境で `stage-csp-error` 送出。`..` パストラバーサル・外部シェル起動を完全遮断。 |
+| **Stage-Poly / CTFE 層**<br/>*(CWE-400: ケースA/C)* | `DSN-33-21` 決定論的燃料・深度バウンド | `*ctfe-default-step-limit*` ($10,000$) / `*ctfe-default-depth-limit*` ($256$) 到達時に `%ctfe-failure` で安全停止・フォールバック。 |
+| **Direct Cogen 層**<br/>*(CWE-400: ケースC)* | `DSN-33-22` 決定論的燃料・深度バウンド | `*cogen-default-fuel*` ($100,000$) / `*cogen-max-recursion-depth*` ($500$) 到達時に `'recursion-limit-exceeded` で停止。 |
+| **Meta-Tracing JIT 層**<br/>*(CWE-400/119/787/617: ケースB)* | `DSN-33-23` トレース上限、W^X メモリ保護（`jit_buffer.scm`）、失敗継続 `fail-k` による無損失 Deopt | `*jit-max-trace-length*` ($1,000$) / `*jit-max-guard-count*` ($256$) 到達時は `tracer-reset!`。`PROT_WRITE \| PROT_EXEC` 同時許可を禁止。 |
+| **Canonical LIR VM 層**<br/>*(CWE-400/119: ケースA Tier-3)* | `DSN-33-42` `<lir-vm>` 燃料・線形メモリ保護 | `*lir-vm-default-fuel*` ($10,000,000$) / $16\text{MB}$ 境界 + NULL ページ保護 ($0..4095$) 違反で `<vm-trap>` 生成。 |
 
 ---
 
 ## 8. 段階的実装・検証ロードマップ ＆ 4大品質ゲート
 
-本設計書（`DSN-33-24`）で規定した三位一体 Scheme インタプリタ生成アーキテクチャの実装・実証状況と今後の拡張ロードマップを以下に示す。
+本設計書（`DSN-33-43`）で規定した3方式統合 Scheme インタプリタ生成アーキテクチャの実装・実証状況と今後の拡張ロードマップを以下に示す。
 
 ### 8.1 フェーズ別構成とトレーサビリティ
 
@@ -507,7 +469,7 @@ $$\forall p \in L_{\text{core}}, \forall \rho \in \mathrm{Env}: \quad V_{\text{N
 | **Phase I1** | **ケースA基盤** | `eval-in-stage` (`Now` 辞書)、`eval-residual-anf-expr`、`<lir-vm>` (`vm/lir_interpreter.scm`)、R7RS `lib/eval.scm`、`.sbi` v2 DAG キャッシュ | #716, #834, #839, #872, #881 | **完了** |
 | **Phase I2** | **ケースB基盤** | `jit-merge-point!` / `jit-guard-type!`、`auto_instrument.scm`、限定継続 `delimcc.scm`、トレース部分評価器 `pe.scm`、`driver/jit.scm` | #507, #511, #898, #899, #900, #901 | **完了** |
 | **Phase I3** | **ケースC基盤** | 4値 BTA 束、`stage-poly-lower`、`<guest-frame-descriptor>`、`ulisp/workbench/cogen.scm` (`derive-cogen-compiler`, `--cogen`)、`eval-in-stage-apply` × `specialize-or-widen` 接続 | #874, #877, #879, #885, #892, #895, #909, #942 | **完了** |
-| **Phase I4** | **三位一体統合実証** | ケースA・B・C の3方式すべてを単一の Scheme サブセット評価器に対して一気通貫で駆動し、**四重差分オラクル（Quadruple-Differential Oracle）** と Tower Collapse・Self-Cogen 閉路を E2E で一括検証する統合ハーネスの構築 | #937 (設計) ＆ 後続実装 Issue | **設計完了 / 実装準備完了** |
+| **Phase I4** | **3方式統合実証** | ケースA・B・C の3方式すべてを単一の Scheme サブセット評価器に対して一気通貫で駆動し、**四重差分オラクル（Quadruple-Differential Oracle）** と Tower Collapse・Self-Cogen 閉路を E2E で一括検証する統合ハーネスの構築 | #937 (設計) ＆ #1006 〜 #1011 | **実装計画策定済み** |
 
 ### 8.2 4大品質ゲート遵守規準
 

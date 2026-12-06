@@ -5,7 +5,7 @@
 > **【設計書体系の責務分離（Issue #911）】**  
 > 本設計書（`DSN-33-11`）は **多言語フロントエンド（Scheme ＆ C99）の共通基盤・構文解析・意味解析・CTFE・AST→LIR 降格境界** を規定する。  
 > - 型付き機械語 LIR・2層 Dialect 分離・`define-value-repr`・SysV ABI・Braun SSA・ELF リンカ・C バックエンド・Reference VM については **[[DSN-33-13] ULisp 型付き機械語 LIR ＆ 多重バックエンド設計書](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)** へ移管・整理した。  
-> - 本設計書の C99 フロントエンドと `DSN-33-13` バックエンドを用いた Lua 5.x C コードベースおよび musl libc のコンパイル・セルフホスト実証（S0〜S9 ロードマップ）については **[[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)** へ移管・整理した。
+> - 本設計書の C99 フロントエンドと `DSN-33-13` バックエンドを用いた Lua 5.x C コードベースおよび musl libc のコンパイル・セルフホスト実証（S0〜S9 ロードマップ）については **[[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)** へ移管・整理した。
 
 - **文書番号**: `DSN-33-11` *(旧 `DSN-33-02`)*
 - **上位文書**: [[DSN-33] ULISP 包括設計仕様書: S式メタコンパイラ基盤 ＆ 多重バックエンドトランスレーションアーキテクチャ](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
@@ -15,9 +15,9 @@
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
   - [[DSN-33-22] ULisp 言語ワークベンチ（Language Workbench）: ゲスト言語オブジェクトモデル・PEG構文解析フロントエンド・Direct Cogen コンパイラ自動生成 ＆ デバッグ透過性アーキテクチャ設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
   - [[DSN-33-23] ULisp 内因的メタトレーシング JIT アーキテクチャ包括設計書](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **文書ステータス**: `APPROVED / ARCHITECTURE-BLUEPRINT`
 - **対象サブシステム**:
@@ -64,7 +64,7 @@
 
 本設計書（`DSN-33-11`）は、上位文書 [[DSN-33] ULISP 包括設計仕様書](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md) および [[DSN-33-12] パス融合＆DAG設計書](DSN-33-12-ulisp_pipeline_pass_nanopass_picopass_dag_architecture.md) を継承し、**ULisp のフロントエンドにおいて Scheme（S式）と C99 言語を共通のコンパイラ基盤（Span・Binding ID・CTFE・数値塔・Diagnostic）上で統一的に処理し、[[DSN-33-13]](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md) のバックエンドへ引き渡すフロントエンドアーキテクチャ**を規定する。
 
-なお、本設計書の C99 フロントエンドを用いて実際に **C 言語版 Lua 5.x および musl libc をコンパイル・セルフホスト実証する全体計画と Lua 特有要件** は、[[DSN-33-32]](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md) に独立して規定する。
+なお、本設計書の C99 フロントエンドを用いて実際に **C 言語版 Lua 5.x および musl libc をコンパイル・セルフホスト実証する全体計画と Lua 特有要件** は、[[DSN-33-44]](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md) に独立して規定する。
 
 ### 1.2 「C 言語サポート」を Scheme コンパイラ／メタコンパイラの飛躍台とする思想
 
@@ -178,7 +178,7 @@ error[C0042]: incompatible types when assigning to type 'int' from type 'double'
 
 ## 4. C99 フロントエンド詳細構成 ＆ LIR Lowering 境界仕様
 
-C99 フロントエンド（`ulisp/frontend_c/`）は、C 言語で書かれた実用アプリケーション（[[DSN-33-32]](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md) で扱う Lua 5.x および musl libc）をコンパイルするための 4 段構成パイプラインを採る。
+C99 フロントエンド（`ulisp/frontend_c/`）は、C 言語で書かれた実用アプリケーション（[[DSN-33-44]](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md) で扱う Lua 5.x および musl libc）をコンパイルするための 4 段構成パイプラインを採る。
 
 ### 4.1 Compiler Driver ＆ 純粋 Scheme C99 プリプロセッサ
 
@@ -226,4 +226,4 @@ C の巨大な標準ヘッダ群（musl libc ヘッダ等 約 2 万行）や Lua
 ### 6.2 関連設計書への責務委譲マップ
 
 - **バックエンド・LIR・ABI・ELF リンカ・参照 VM**: [[DSN-33-13] ULisp 型付き機械語 LIR ＆ 多重バックエンド設計書](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)（Issue #826, #827, #828, #829, #830, #831, #834, #835, #836, #838, #840, #889, #890）
-- **C99 フロントエンド経由の Lua 5.x コンパイル ＆ musl libc セルフホスト実証（S0〜S9 ロードマップ・4大裁定規準・DDC）**: [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+- **C99 フロントエンド経由の Lua 5.x コンパイル ＆ musl libc セルフホスト実証（S0〜S9 ロードマップ・4大裁定規準・DDC）**: [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)

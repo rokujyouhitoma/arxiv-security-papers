@@ -9,9 +9,9 @@
   - [[DSN-33-13] ULisp 型付き機械語 LIR・2層 Dialect 分離・ゼロコスト ABI ＆ 多重バックエンド（x86-64 / Portable C / ELF リンカ / 参照 VM）アーキテクチャ設計書](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)
   - [[DSN-33-22] ULisp 言語ワークベンチ（Language Workbench）: ゲスト言語オブジェクトモデル・PEG構文解析フロントエンド・Direct Cogen コンパイラ自動生成 ＆ デバッグ透過性アーキテクチャ設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
   - [[DSN-33-23] ULisp 内因的メタトレーシング JIT アーキテクチャ包括設計書](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **文書ステータス**: `APPROVED / ARCHITECTURE-SPECIFICATION`
 - **対象サブシステム**:
@@ -79,7 +79,7 @@
 ## 1. エグゼクティブサマリー ＆ 設計哲学
 
 ### 1.1 背景と課題：部分評価の理想と実用コンパイラの断絶
-二村射影（Futamura Projections, 1971）は、プログラムの特殊化（部分評価器 $\mathrm{mix}$）によって「インタプリタから目的コード（第1射影）」「コンパイラ（第2射影）」「コンパイラ生成器（第3射影）」が自動導出されることを示した計算機科学の金字塔である。しかし、従来の汎用部分評価系（Similix, J-Mix 等）や古典的 Lisp 処理系には以下の致命的な工学的課題が存在した。
+二村射影（Futamura Projections, 1971）は、プログラムの特殊化（部分評価器 $\mathrm{mix}$）によって「インタプリタから目的コード（第1射影）」「コンパイラ（第2射影）」「コンパイラ生成器（第3射影）」が自動導出されることを示した計算機科学の代表的理論である。しかし、従来の汎用部分評価系（Similix, J-Mix 等）や古典的 Lisp 処理系には以下の致命的な工学的課題が存在した。
 
 1. **多重自己適用の停止性爆発**: $\mathrm{mix}(\mathrm{mix}, \mathrm{mix})$ の多重自己適用は、再帰関数の展開停止判定が決定不能であり、コードサイズ爆発（Code Bloat）または無限ループを誘発する。
 2. **動的ディスパッチの残存**: ナイーブな部分評価では、インタプリタの環境探索や型タグ検査が残余コードに混入し、C言語手書きコンパイラに遠く及ばない実行速度に留まる。
@@ -129,7 +129,7 @@ flowchart TD
 
 | 設計書番号 | 表題・対象領域 | 本書（DSN-33-21）との責務境界と連携 |
 | :--- | :--- | :--- |
-| **[[DSN-33]](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)** | **ULISP 包括設計仕様書**<br>（最上位アーキテクチャ） | メモリモデル（Tagged Pointer）、ブートストラップ連鎖（Stage 1〜3）、および第 7 章の RPython/Truffle 超越思想に対する**具体的数理・実装モデルを DSN-33-21 が提供**。 |
+| **[[DSN-33]](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)** | **ULISP 包括設計仕様書**<br>（最上位アーキテクチャ） | メモリモデル（Tagged Pointer）、ブートストラップ連鎖（Stage 1〜3）、および第 7 章の Pure Scheme 完結型メタコンパイラ思想に対する**具体的数理・実装モデルを DSN-33-21 が提供**。 |
 | **[[DSN-33-12]](DSN-33-12-ulisp_pipeline_pass_nanopass_picopass_dag_architecture.md)** | **4階層パス融合＆DAG設計書**<br>（コンパイラ内部変換基盤） | DSN-33-12 の Nanopass/Picopass 融合基盤上で、DSN-33-21 が**文法階層消去（`extends`）とステージ多相パスマネージャを駆動**。 |
 | **[[DSN-33-11]](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md)** | **多言語フロントエンド共通基盤**<br>（構文・意味解析・CTFE） | DSN-33-11 の `eval-in-language` (Issue #825) と Pretty Diagnostic (Issue #833) を**ステージ多相辞書 `<stage-dict>` および BTA 越境ガードとして昇華・具現化**。 |
 | **[[DSN-33-13]](DSN-33-13-ulisp_typed_machine_lir_and_multi_target_backend_architecture.md)** | **型付き機械語 LIR ＆ バックエンド**<br>（LIR・ABI・ELF・参照 VM） | 残余 `L-Residual-ANF` の Core LIR 降格ブリッジ (Issue #889) および凍結データの `.rodata` 直接配置 (Issue #890) を担当。 |

@@ -8,9 +8,9 @@
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
   - [[DSN-33-22] ULisp 言語ワークベンチ（Language Workbench）: ゲスト言語オブジェクトモデル・PEG構文解析フロントエンド・Direct Cogen コンパイラ自動生成 ＆ デバッグ透過性アーキテクチャ設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
   - [[DSN-33-23] ULisp 内因的メタトレーシング JIT アーキテクチャ包括設計書](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **文書ステータス**: `APPROVED`
 - **対象サブシステム**:
@@ -32,12 +32,12 @@
 
 - [1. エグゼクティブサマリー ＆ 設計哲学](#1-エグゼクティブサマリー--設計哲学)
   - [1.1 背景と解決すべき構造的課題（Nanopass の粒度ジレンマ）](#11-背景と解決すべき構造的課題nanopass-の粒度ジレンマ)
-  - [1.2 4階層（Pipeline / Pass / Nanopass / Picopass）＋三権分立の基本思想](#12-4階層pipeline--pass--nanopass--picopass三権分立の基本思想)
+  - [1.2 4階層（Pipeline / Pass / Nanopass / Picopass）＋変換・解析・検査の責務分離](#12-4階層pipeline--pass--nanopass--picopass変換解析検査の責務分離)
 - [2. 4階層アーキテクチャの責務と境界定義](#2-4階層アーキテクチャの責務と境界定義)
   - [2.1 Pipeline と 3層 Pass 粒度の比較マトリクス](#21-pipeline-と-3層-pass-粒度の比較マトリクス)
   - [2.2 フラクタルな包含・合成構造](#22-フラクタルな包含合成構造)
   - [2.3 各階層の厳密な責務と入出力契約](#23-各階層の厳密な責務と入出力契約)
-- [3. Picopass 三権分立モデルと関数合成コンビネータ体系](#3-picopass-三権分立モデルと関数合成コンビネータ体系)
+- [3. Picopass の変換・解析・検査モデルと関数合成コンビネータ体系](#3-picopass-の変換解析検査モデルと関数合成コンビネータ体系)
   - [3.1 3つの直交バリアント（`pico` / `femto` / `atto`）](#31-3つの直交バリアントpico--femto--atto)
   - [3.2 第一級ルール記述子（Rule Descriptor）の内部表現](#32-第一級ルール記述子rule-descriptorの内部表現)
   - [3.3 関数合成コンビネータ（Strategy Combinators）仕様](#33-関数合成コンビネータstrategy-combinators仕様)
@@ -86,14 +86,14 @@
 3. **1次元命令リストに対するピープホール規則の組み合わせ爆発**:
    - LIR のピープホール最適化（`133_lir_peephole.scm`）において、基本ブロックを単なる1次元リストとして窓走査しているため、間に無関係な命令が1つ挟まるだけで別ルール（Rule 2b, Rule 2b-2, Rule 2b-3）を手書きしなければならない。
 
-### 1.2 4階層（Pipeline / Pass / Nanopass / Picopass）＋三権分立の基本思想
+### 1.2 4階層（Pipeline / Pass / Nanopass / Picopass）＋変換・解析・検査の責務分離
 
 これらの課題を根本から解決するため、ULisp は以下の3つの基本原則を導入する。
 
 1. **「配線（Pipeline）」「フェーズ（Pass）」「走査境界（Nanopass）」「局所規則（Picopass）」の4階層分離**:
    - **人間（および AI）が記述・保守・単体テストする最小単位は、再帰走査を持たない極小の `Picopass` とする**。
    - **コンパイル実行時に構文木を走査する単位は、複数の Picopass を自動融合（Pass Fusion）した少数の `Nanopass` とする**。
-2. **局所規則の三権分立（`pico` / `femto` / `atto`）**:
+2. **局所規則の責務分離（変換 `pico` / 解析 `femto` / 検査 `atto`）**:
    - 木を書き換える規則（`define-picopass`）、木を変えずに属性を計算する規則（`define-femtopass`）、木を変えずに不変条件を検証する規則（`define-attopass`）を厳格に分離し、同一の Nanopass 走査へ相乗り融合させる。
 3. **メタレベルと IR レベルの双方における DAG 化**:
    - 各規則の入出力メタデータ（Read/Write タグ集合）から **ルール依存関係 DAG** を構築し、並列融合と解析キャッシュ再利用を自動化する。
@@ -174,13 +174,13 @@ flowchart TD
 
 ---
 
-## 3. Picopass 三権分立モデルと関数合成コンビネータ体系
+## 3. Picopass の変換・解析・検査モデルと関数合成コンビネータ体系
 
 ### 3.1 3つの直交バリアント（`pico` / `femto` / `atto`）
 
-単一のパスの中に「エラー検査」「型や自由変数の計算」「構文木の書き換え」が混在するのを防ぐため、微細粒度ルールを以下の3つのプリミティブに三権分立させる。
+単一のパスの中に「エラー検査」「型や自由変数の計算」「構文木の書き換え」が混在するのを防ぐため、微細粒度ルールを「変換・解析・検査」の3つのプリミティブに分離する。
 
-| プリミティブ | 役割（三権分立） | 木構造の変更 | 属性（Metadata）の変更 | 戻り値セマンティクス |
+| プリミティブ | 役割（変換・解析・検査） | 木構造の変更 | 属性（Metadata）の変更 | 戻り値セマンティクス |
 | :--- | :--- | :---: | :---: | :--- |
 | **`define-picopass`** | **立法・変換（Transform）** | **あり** | 生成ノードへの継承のみ | マッチ時は変換後の新しい S 式テンプレート、非マッチ時は `#f`（フォールスルー） |
 | **`define-femtopass`** | **行政・解析（Analyze / Annotate）** | **禁止** | **あり（計算・注釈）** | 計算された属性値（自由変数集合、利用回数、型タグ、生存区間、SourceSpan） |
@@ -628,7 +628,7 @@ flowchart TD
         T1_1 --> T1_2 --> T1_3
     end
 
-    subgraph Phase2 ["Phase 2: Picopass 三権分立 DSL & コンビネータ実装"]
+    subgraph Phase2 ["Phase 2: Picopass（変換・解析・検査）DSL & コンビネータ実装"]
         T2_1["T2.1: Rule Descriptor と define-picopass / femtopass / attopass 実装"]
         T2_2["T2.2: 合成コンビネータ (seq / choice / fixpoint / when) 実装"]
         T2_3["T2.3: Pass 015 (015_dsl_expander.scm) への新 DSL 展開統合"]
@@ -677,7 +677,7 @@ flowchart TD
 | **T1.2** | [#754](../issues/closed/754-refactor-catamorphism-to-schema-driven-traversal.md) | カタモルフィズムの HIR ハードコード撤去・スキーマ駆動化 | `compiler/nanopass_meta.scm`<br>`frontend/028_desugar_bindings.scm` | ・`nanopass-catamorphism-step` 内の8構文ハードコードと暗黙の `lambda`/`let` ボディ `begin` 化を撤去（`028` 側の明示ルールに統一）。<br>・`define-language` の生成規則メタデータから非終端記号位置を判定する汎用再帰走査を実装。<br>・`nanopass-production-matches?` から `L_lifted` ハードコードを分離。 |
 | **T1.3** | [#755](../issues/closed/755-implement-catamorphism-structural-sharing-and-unify-trace-hooks.md) | 未変更部分木の構造共有（Smart Reconstruction）と重複 Trace 整理 | `compiler/nanopass_meta.scm`<br>`compiler/nanopass.scm`<br>`compiler/pass_manager.scm` | ・カタモルフィズム再帰で子ノードがすべて `eq?` の場合に元のセル `ir` をそのまま返す構造共有を実装。<br>・`define-pass` 内と `pass_manager.scm` で重複していた `nanopass-display-ast-diff` 呼び出しを一元化。 |
 
-#### Phase 2：Picopass 三権分立 DSL（`pico` / `femto` / `atto`）＆ コンビネータ実装
+#### Phase 2：Picopass（変換・解析・検査）DSL（`pico` / `femto` / `atto`）＆ コンビネータ実装
 微細粒度ルールを第一級オブジェクトとして定義・合成するプリミティブ群を実装する。
 
 | タスク ID | Issue ID | タスク名 | 対象ファイル | 主な実装内容と完了条件 (DoD) |

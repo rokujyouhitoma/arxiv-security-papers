@@ -1,4 +1,4 @@
-# [DSN-33-13] ULisp 型付き機械語 LIR・2層 Dialect 分離・ゼロコスト ABI ＆ 多重バックエンド（x86-64 / Portable C / ELF リンカ / 参照 VM）アーキテクチャ設計書
+# [DSN-33-13] ULisp 型付き機械語 LIR・2層 Dialect 分離・ゼロコスト ABI ＆ 多重ターゲットバックエンド（x86-64 / Portable C / ELF リンカ）アーキテクチャ設計書
 ## 〜 Pure Scheme / C99 / ステージ多相メタコンパイラを統一的に支える Core Machine LIR 最適化・実行バックエンド基盤 〜
 
 - **文書番号**: `DSN-33-13` *(旧 `DSN-33-08`)*
@@ -9,16 +9,17 @@
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
   - [[DSN-33-22] ULisp 言語ワークベンチ（Language Workbench）: ゲスト言語オブジェクトモデル・PEG構文解析フロントエンド・Direct Cogen コンパイラ自動生成 ＆ デバッグ透過性アーキテクチャ設計書](DSN-33-22-ulisp_language_workbench_interpreter_generator_and_guest_runtime_architecture.md)
   - [[DSN-33-23] ULisp 内因的メタトレーシング JIT アーキテクチャ包括設計書](DSN-33-23-ulisp_endogenous_meta_tracing_jit_architecture.md)
-  - [[DSN-33-24] ULisp 三位一体・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-24-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
+  - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-31] ULisp Zero-libc / Freestanding Pure Scheme ベアメタルランタイム包括設計書](DSN-33-31-ulisp_zero_libc_pure_scheme_bare_metal_runtime.md)
-  - [[DSN-33-32] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-32-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価・ベンチマーク基盤設計書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
+  - [[DSN-33-42] ULisp LIR 実行可能形式意味論・参照 VM（<lir-vm>）＆ 翻訳検証・性質検証アーキテクチャ設計書](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)
 - **文書ステータス**: `APPROVED / ARCHITECTURE-BLUEPRINT`
 - **対象サブシステム**:
   - `ulisp/compiler/` (`pass_manager.scm`, `value_repr.scm`, `sbi.scm`)
   - `ulisp/lir/` (`lir_lang.scm`, `lir_verifier.scm`, `131_lower_managed_dialect.scm`, `132_braun_ssa.scm`, `133_lir_peephole.scm`)
   - `ulisp/backend/` (`140_backend_x86.scm`, `144a_assembler.scm`, `144_linker.scm`, `160_backend_c.scm`)
-  - `ulisp/vm/` (`lir_interpreter.scm` - LIR 参照仮想マシン)
+  *(注: LIR 参照仮想マシン `ulisp/vm/lir_interpreter.scm` の仕様は `DSN-33-42` へ移管)*
 - **関連設計書**:
   - [[DSN-31] ILisp R7RS Core Architecture Specification](DSN-31-ilisp_r7rs_intelligence_lisp_architecture_specification.md)
   - [[DSN-37] Synapse Dual-Plane Concurrent Runtime Architecture](DSN-37-synapse_dual_plane_concurrent_runtime_architecture.md)
@@ -32,7 +33,7 @@
 
 - [1. エグゼクティブサマリー ＆ 設計哲学](#1-エグゼクティブサマリー--設計哲学)
   - [1.1 目的：多言語フロントエンドを単一の型付き機械語バックエンドへ収束させる](#11-目的多言語フロントエンドを単一の型付き機械語バックエンドへ収束させる)
-  - [1.2 責務境界：DSN-33-11（フロントエンド）および DSN-33-32（Lua C コンパイル）との分離](#12-責務境界dsn-33-02フロントエンドおよび-dsn-33-09lua-c-コンパイルとの分離)
+  - [1.2 責務境界：DSN-33-11（フロントエンド）、DSN-33-42（参照 VM）および DSN-33-44（Lua C コンパイル）との分離](#12-責務境界dsn-33-11フロントエンドdsn-33-42参照-vmおよび-dsn-33-44lua-c-コンパイルとの分離)
   - [1.3 LLVM ミドルエンド・バックエンド対比マトリクス](#13-llvm-ミドルエンドバックエンド対比マトリクス)
 - [2. 型付き機械語 LIR ＆ 2層方言（Dialect）分離仕様](#2-型付き機械語-lir--2層方言dialect分離仕様)
   - [2.1 Core Machine LIR の厳格な命令セットと型体系 (Issue #826)](#21-core-machine-lir-の厳格な命令セットと型体系-issue-826)
@@ -50,8 +51,8 @@
   - [5.1 Pass 140 (x86-64 Backend): 命令選択・XMM SSE2・レジスタ割当](#51-pass-140-x86-64-backend-命令選択xmm-sse2レジスタ割当)
   - [5.2 複数 ELF セクション (.text/.rodata/.data/.bss) と再配置抽象化 (Issue #830)](#52-複数-elf-セクション-textrodatadatabss-と再配置抽象化-issue-830)
   - [5.3 DSN-33-21 ステージ多相メタコンパイラとの LIR/ELF 統合ブリッジ (Issue #889, #890)](#53-dsn-33-03-ステージ多相メタコンパイラとの-lirelf-統合ブリッジ-issue-889-890)
-- [6. テスト・検証・リファレンス仮想マシン基盤](#6-テスト検証リファレンス仮想マシン基盤)
-  - [6.1 純粋 Scheme 製 LIR 参照仮想マシン (Reference VM) (Issue #834)](#61-純粋-scheme-製-lir-参照仮想マシン-reference-vm-issue-834)
+- [6. バックエンド差分検証 ＆ 決定論性基盤](#6-バックエンド差分検証--決定論性基盤)
+  - [6.1 参照 VM（DSN-33-42）との連携によるフロントエンド／バックエンド分離検証](#61-参照-vmdsn-33-42との連携によるフロントエンドバックエンド分離検証)
   - [6.2 Pass 160 Portable C バックエンドのセマンティクス同期 ＆ 差分ファジング (Issue #831)](#62-pass-160-portable-c-バックエンドのセマンティクス同期--差分ファジング-issue-831)
   - [6.3 出力の決定論性検証](#63-出力の決定論性検証)
 - [7. バックエンド関連 Issue トレーサビリティマトリクス](#7-バックエンド関連-issue-トレーサビリティマトリクス)
@@ -62,11 +63,11 @@
 
 ### 1.1 目的：多言語フロントエンドを単一の型付き機械語バックエンドへ収束させる
 
-本設計書（`DSN-33-13`）は、上位文書 [[DSN-33] ULISP 包括設計仕様書](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md) における **ミドルエンド後半（LIR 最適化層）からバックエンド（x86-64 ネイティブ機械語生成・ELF リンカ・Portable C 生成・LIR 参照 VM）** までの全体アーキテクチャを規定する。
+本設計書（`DSN-33-13`）は、上位文書 [[DSN-33] ULISP 包括設計仕様書](DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md) における **ミドルエンド後半（LIR 最適化層）からターゲットバックエンド（x86-64 ネイティブ機械語生成・ELF リンカ・Portable C 生成）** までの全体アーキテクチャを規定する（LIR の形式意味論と参照 VM `<lir-vm>` の詳細仕様は [[DSN-33-42]](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md) が担う）。
 
 Scheme、C99（[[DSN-33-11]](DSN-33-11-ulisp_multilingual_frontend_and_ctfe_architecture.md)）、およびステージ多相部分評価器（[[DSN-33-21]](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)）から出力される多様な中間表現を、**単一の型付き機械語 LIR（Core Machine LIR）** に収束させ、バックエンド側の重複実装やランタイム依存を排除する。
 
-### 1.2 責務境界：DSN-33-11（フロントエンド）および DSN-33-32（Lua C コンパイル）との分離
+### 1.2 責務境界：DSN-33-11（フロントエンド）、DSN-33-42（参照 VM）および DSN-33-44（Lua C コンパイル）との分離
 
 ```mermaid
 flowchart LR
@@ -79,14 +80,14 @@ flowchart LR
         ResANF["L-Residual-ANF ＆ freeze!"]
     end
 
-    subgraph Backend ["DSN-33-13 (本設計書: LIR ＆ 多重バックエンド層)"]
+    subgraph Backend ["DSN-33-13 (本設計書: LIR ＆ ターゲットバックエンド層)"]
         P131["Pass 131: Managed Dialect Lowering (#835)"]
         CoreLIR["Core Machine LIR (#826, #828, #838)<br/>＆ define-value-repr (#836)"]
         Opt["Pass 132 Braun SSA (#827)<br/>＆ PassManager Cache (#840) ＆ LTO (#839)"]
-        Targets["Pass 140 x86-64 / Pass 144a・144 ELF (#829, #830)<br/>Pass 160 Portable C (#831) / Reference VM (#834)"]
+        Targets["Pass 140 x86-64 / Pass 144a・144 ELF (#829, #830)<br/>Pass 160 Portable C (#831)"]
     end
 
-    subgraph LuaApp ["DSN-33-32 (Lua C コンパイル実証)"]
+    subgraph LuaApp ["DSN-33-44 (Lua C コンパイル実証)"]
         LuaC["Lua 5.x C ソース群 ＆ musl libc"]
     end
 
@@ -99,8 +100,8 @@ flowchart LR
 ```
 
 1. **フロントエンド（`DSN-33-11`）**: ソースコードの字句・構文・意味解析（Span、Binding ID、CTFE、C99 プリプロセッサ/型検査）を担い、Scheme は `Managed Dialect` へ、C99 は `Core Machine LIR` へ降格する。
-2. **バックエンド（`DSN-33-13`: 本書）**: 降格後の `Managed Dialect` / `Core Machine LIR` を受け取り、SSA 構築・レジスタ割り当て・SysV ABI 整合・ELF バイナリ生成または Portable C / Reference VM 実行を行う。
-3. **Lua C コンパイル（`DSN-33-32`）**: `DSN-33-11` と `DSN-33-13` の両基盤を組み合わせ、Lua 5.x の C ソース群と `musl libc` をビルド・検証する統合応用プロジェクトを規定する。
+2. **バックエンド（`DSN-33-13`: 本書）**: 降格後の `Managed Dialect` / `Core Machine LIR` を受け取り、SSA 構築・レジスタ割り当て・SysV ABI 整合・ELF バイナリ生成または Portable C 出力を行う（LIR 参照 VM `<lir-vm>` による意味論検証は `DSN-33-42` が担当）。
+3. **Lua C コンパイル実証（`DSN-33-44`）**: `DSN-33-11` と `DSN-33-13` の両基盤を組み合わせ、Lua 5.x の C ソース群と `musl libc` をビルド・検証する統合応用プロジェクトを規定する。
 
 ### 1.3 LLVM ミドルエンド・バックエンド対比マトリクス
 
@@ -313,13 +314,11 @@ Pass 144a（統合アセンブラ）および Pass 144（ELF リンカ）にお�
 
 ---
 
-## 6. テスト・検証・リファレンス仮想マシン基盤
+## 6. バックエンド差分検証 ＆ 決定論性基盤
 
-### 6.1 純粋 Scheme 製 LIR 参照仮想マシン (Reference VM) (Issue #834)
+### 6.1 参照 VM（DSN-33-42）との連携によるフロントエンド／バックエンド分離検証
 
-x86-64 アセンブラや C バックエンドを介さず、LIR 命令セットを直接解釈実行する純粋 Scheme 製 LIR 参照仮想マシン（`ulisp/vm/lir_interpreter.scm`）を配備する。
-- **フロントエンドとバックエンドの独立検証**: x86-64 コード生成の不具合とフロントエンドの Lowering 不具合を完全に切り分け、C99 フロントエンド出力 LIR の正しさを即座に実行検証できる。
-- **CTFE / バイトコード VM との連携**: LIR レベルでの正確なビット幅・符号拡張・オーバーフロー・メモリモデル参照オラクルとして機能する。
+LIR 命令セットを直接解釈実行する純粋 Scheme 製 LIR 参照仮想マシン（`<lir-vm>`, `ulisp/vm/lir_interpreter.scm`, Issue #834）の本体仕様は **[[DSN-33-42] ULisp LIR 実行可能形式意味論・参照 VM ＆ 翻訳検証アーキテクチャ設計書](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)** に規定されている。本バックエンド層では、`DSN-33-42` の参照 VM を独立オラクルとして利用し、x86-64 コード生成の不具合とフロントエンド Lowering の不具合を完全に切り分ける。
 
 ### 6.2 Pass 160 Portable C バックエンドのセマンティクス同期 ＆ 差分ファジング (Issue #831)
 
