@@ -18,7 +18,7 @@
   - `ulisp/backend/140_backend_x86_64.scm` (`140a_x86_isel.scm`, `140c_x86_layout.scm`, `140d_x86_emit.scm`, `140e_x86_runtime_stubs.scm`): Pass 140 x86-64 命令選択・レイアウト・アセンブリ出力
   - `ulisp/backend/141_backend_x86_gc.scm`: Pass 141 x86-64 GC ルーチン生成
   - `ulisp/backend/142_backend_x86_freestanding.scm`: Pass 142 ベアメタル ELF ランタイム
-  - `ulisp/backend/143_backend_x86_peephole.scm`: Pass 143 x86-64 機械語覗き穴最適化
+  - `ulisp/backend/143_backend_x86_peephole.scm` (`143a_x86_peephole_rules.scm`, `143b_x86_peephole_cf.scm`, `143c_x86_peephole_reg_mem.scm`): Pass 143 x86-64 機械語覗き穴最適化（Issue #1018 4分割構成）
   - `ulisp/backend/144_backend_x86_elf.scm`, `144a_x86_assembler.scm`, `elf64_builder.scm`: 内蔵アセンブラ & インメモリ ELF64 静的リンカ (Issue #999)
   - `ulisp/backend/150_backend_aarch64.scm`: Pass 150 AArch64 アセンブリ出力
   - `ulisp/backend/160_backend_c.scm`: Pass 160 Portable ANSI C99 ソース出力

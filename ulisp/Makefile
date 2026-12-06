@@ -167,6 +167,9 @@ BACKEND_PASSES = backend/backend_lang.scm \
                  backend/140_backend_x86_64.scm \
                  backend/141_backend_x86_gc.scm \
                  backend/142_backend_x86_freestanding.scm \
+                 backend/143a_x86_peephole_rules.scm \
+                 backend/143b_x86_peephole_cf.scm \
+                 backend/143c_x86_peephole_reg_mem.scm \
                  backend/143_backend_x86_peephole.scm \
                  backend/elf64_builder.scm \
                  backend/144a_x86_assembler.scm \

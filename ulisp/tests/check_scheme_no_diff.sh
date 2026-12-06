@@ -96,9 +96,20 @@ MK
 )"
   fi
   : > "$TMP_DIR/baseline_compiler.scm"
+  local missing_in_base=0
   for f in $passes_list; do
-    git -C "$ROOT_DIR" show "${BASE_REF}:ulisp/${f}" >> "$TMP_DIR/baseline_compiler.scm"
+    if ! git -C "$ROOT_DIR" cat-file -e "${BASE_REF}:ulisp/${f}" 2>/dev/null; then
+      missing_in_base=1
+      break
+    fi
   done
+  if [ "$missing_in_base" -eq 1 ] && git -C "$ROOT_DIR" cat-file -e "${BASE_REF}:ulisp/compiler.scm" 2>/dev/null; then
+    git -C "$ROOT_DIR" show "${BASE_REF}:ulisp/compiler.scm" > "$TMP_DIR/baseline_compiler.scm"
+  else
+    for f in $passes_list; do
+      git -C "$ROOT_DIR" show "${BASE_REF}:ulisp/${f}" >> "$TMP_DIR/baseline_compiler.scm"
+    done
+  fi
   BASELINE_COMPILER="$RUN_SCHEME $TMP_DIR/baseline_compiler.scm"
 }
 

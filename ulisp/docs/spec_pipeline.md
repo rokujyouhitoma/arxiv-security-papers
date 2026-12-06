@@ -269,8 +269,8 @@ graph TD
 
 ### 第 3 層: Backend コード生成層 (`ulisp/backend/`)
 
-#### Pass 140 / 140a〜e, 143, 144 / 144a: x86-64 ネイティブ AOT コード生成・ELF 直接生成 (`backend/140_backend_x86_64.scm` 他 - Issues #968, #999)
-- **責務**: 5 モジュール分割（`140a_x86_isel.scm` 命令選択、`140c_x86_layout.scm` レイアウト/スタックフレーム、`140d_x86_emit.scm` GNU アセンブラテキスト生成、`140e_x86_runtime_stubs.scm` ランタイム共有スタブ、`140_backend_x86_64.scm` 統合ドライバ）による x86-64 ネイティブコードおよび `%capture-cc` / `ulisp_continuation_invoke` 生成。さらに `143_backend_x86_peephole.scm` による機械語覗き穴最適化、および `144a_x86_assembler.scm` / `144_backend_x86_elf.scm` / `elf64_builder.scm` によるインメモリ ELF64 オブジェクト／実行バイナリ直接生成を行う。
+#### Pass 140 / 140a〜e, 143 / 143a〜c, 144 / 144a: x86-64 ネイティブ AOT コード生成・ELF 直接生成 (`backend/140_backend_x86_64.scm` 他 - Issues #968, #999, #1018)
+- **責務**: 5 モジュール分割（`140a_x86_isel.scm` 命令選択、`140c_x86_layout.scm` レイアウト/スタックフレーム、`140d_x86_emit.scm` GNU アセンブラテキスト生成、`140e_x86_runtime_stubs.scm` ランタイム共有スタブ、`140_backend_x86_64.scm` 統合ドライバ）による x86-64 ネイティブコードおよび `%capture-cc` / `ulisp_continuation_invoke` 生成。さらに 4 モジュール分割の Pass 143（`143a_x86_peephole_rules.scm` 24 picopass 規則・解析補助、`143b_x86_peephole_cf.scm` 分岐・Direct-Threaded Switch/UDiv 強還元、`143c_x86_peephole_reg_mem.scm` XMM・LEA・`[rsp]` 前方置換・Callee-saved 圧縮、`143_backend_x86_peephole.scm` `fuse-window-rules` 融合本体・ドライバ）による機械語覗き穴最適化、および `144a_x86_assembler.scm` / `144_backend_x86_elf.scm` / `elf64_builder.scm` によるインメモリ ELF64 オブジェクト／実行バイナリ直接生成を行う。
 
 #### Pass 141: x86 世代別コピー GC ルーチン (`backend/141_backend_x86_gc.scm` - Issue #569)
 - **責務**: x86-64 インラインGCコレクタ (`emit-gc-collector`)、スタック走査、成熟世代昇格、および OOM パニックルーチンのアセンブリ生成。

@@ -7,10 +7,9 @@
 | Issue ID | タイトル | 種別 | ステータス | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
-| **1018** | `143_backend_x86_peephole.scm`（6,445 行）の責務別モジュール分割と大型 x86 最適化の分離 | Feature | New | [1018-modularize-143-backend-x86-peephole.md](1018-modularize-143-backend-x86-peephole.md) |
-| **1019** | `132_lir_braun_ssa.scm`（3,774 行）の SSA 構築・C99 mem2reg・MIR 最適化・降格への責務別分割 | Feature | New | [1019-modularize-132-lir-braun-ssa.md](1019-modularize-132-lir-braun-ssa.md) |
-| **1020** | `run-c99-o2-fixpoint-pipeline` の未登録最適化関数を Pass Manager 宣言的スケジューリングへ統合 | Feature | New | [1020-register-c99-o2-passes-in-pass-manager.md](1020-register-c99-o2-passes-in-pass-manager.md) |
-| **1021** | 旧スキーマ IR（`L_lir_raw` / `L_lir_canonical`）の段階的廃止と `L_lir_core` / `L_lir_mach` への統一 | Feature | New | [1021-retire-legacy-lir-raw-and-lir-canonical.md](1021-retire-legacy-lir-raw-and-lir-canonical.md) |
+| **1019** | `132_lir_braun_ssa.scm`（3,774 行）の SSA 構築・C99 mem2reg・MIR 最適化・降格への責務別分割 | Feature | In Progress | [1019-modularize-132-lir-braun-ssa.md](1019-modularize-132-lir-braun-ssa.md) |
+| **1020** | `run-c99-o2-fixpoint-pipeline` の未登録最適化関数を Pass Manager 宣言的スケジューリングへ統合 | Feature | In Progress | [1020-register-c99-o2-passes-in-pass-manager.md](1020-register-c99-o2-passes-in-pass-manager.md) |
+| **1021** | 旧スキーマ IR（`L_lir_raw` / `L_lir_canonical`）の段階的廃止と `L_lir_core` / `L_lir_mach` への統一 | Feature | In Progress | [1021-retire-legacy-lir-raw-and-lir-canonical.md](1021-retire-legacy-lir-raw-and-lir-canonical.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
 | **1025** | 共通 R7RS フロントエンドの環境引数化と AOT / CNG フロントエンド 100% SSOT 化（SSOT Phase 1） | Feature | New | [1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md](1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md) |
 | **1026** | Core ANF ステージ多相評価器（意味論 SSOT）の確立と第 1・第 2・第 3 二村射影の統合（SSOT Phase 2） | Feature | New | [1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md](1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md) |
@@ -20,6 +19,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1018** | `143_backend_x86_peephole.scm`（6,445 行）の責務別モジュール分割と大型 x86 最適化の分離 | Feature | 2026-12-06 | [1018-modularize-143-backend-x86-peephole.md](closed/1018-modularize-143-backend-x86-peephole.md) |
 | **1017** | `L_lir_core` からの x86-64 物理レジスタ名分離とターゲット中立 IR の確立 | Feature | 2026-12-06 | [1017-decouple-x86-physical-registers-from-l-lir-core.md](closed/1017-decouple-x86-physical-registers-from-l-lir-core.md) |
 | **1016** | 内蔵証明検証器 v2：Lean 概念ベースの機械語・LIR 機能等価性検証、S 式証明書 ＆ Verified AI Superoptimization 基盤 | Feature | 2026-12-06 | [1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md](closed/1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) |
 | **1015** | 内蔵 SAST/DAST 高度化：MIR クロス言語テイント・Proof 連動計装・Pass 160 ハードニング C99 ＆ 四重オラクル統合 | Feature | 2026-12-06 | [1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md](closed/1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md) |
