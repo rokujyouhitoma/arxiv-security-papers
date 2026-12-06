@@ -20,6 +20,20 @@
 (define *cng-scratch-heap-bytes* 4194304)
 (define *cng-native-exec-enabled* (cons #f '()))
 (define *cng-pc-counter* (cons 0 '()))
+(define *cng-host-export-map* (cons #f '()))
+(define *cng-host-heap-hooks* (cons #f '()))
+
+(define (cng-set-host-export-map! sym-map)
+  (set-car! *cng-host-export-map* sym-map)
+  (if sym-map
+      (set-host-extern-symbol-pred!
+       (lambda (sym)
+         (and (symbol? sym)
+              (symbol-map-contains? sym-map (mangle-gvar-label sym)))))
+      (set-host-extern-symbol-pred! #f)))
+
+(define (cng-set-host-heap-hooks! hooks)
+  (set-car! *cng-host-heap-hooks* hooks))
 
 (define (%cng-next-pc!)
   (let ((n (car *cng-pc-counter*)))
@@ -128,19 +142,29 @@
 (define (%cng-compile-to-asm-lines wrapped-expr gc-mode)
   (let* ((ast0 (rewrite-top-level (list wrapped-expr)))
          (ast1 (desugar-all ast0))
-         (ast2 (cp0-optimize ast1))
+         (ast1b (scope-resolve-all ast1))
+         (ast2 (cp0-optimize ast1b))
          (ast3 (anf-all ast2))
          (ast4 (closure-convert ast3))
          (scheme-lir (generate-lir ast4))
          (lines-box (vector '()))
-         (prev-sm (car *emit-structured-mode*)))
+         (prev-sm (car *emit-structured-mode*))
+         (prev-ext (allow-extern-symbols?))
+         (prev-slab (cng-jit-slab-mode?))
+         (use-host? (if (car *cng-host-export-map*) #t #f)))
     (set-car! *emit-structured-mode* #f)
+    (if use-host?
+        (begin
+          (set-allow-extern-symbols! #t)
+          (set-cng-jit-slab-mode! #t)))
     (with-emit-line-sink
       (lambda (line)
         (if (string? line)
             (vector-set! lines-box 0 (cons line (vector-ref lines-box 0)))))
       (lambda ()
         (emit-x86-64 scheme-lir gc-mode)))
+    (set-allow-extern-symbols! prev-ext)
+    (set-cng-jit-slab-mode! prev-slab)
     (set-car! *emit-structured-mode* prev-sm)
     (list scheme-lir (reverse (vector-ref lines-box 0)))))
 
@@ -242,59 +266,90 @@
                     (make-case-a-error 'cng-mmap-error
                                        "sys-mmap-32bit failed for JIT slab"
                                        slab-addr))
-              (let* ((asm-res (assemble-x86-lines-at-base asm-lines slab-addr))
-                     (text-bv (list-ref asm-res 0))
-                     (rodata-bv (list-ref asm-res 1))
-                     (data-bv (list-ref asm-res 2))
-                     (entry-off (list-ref asm-res 4))
-                     (heap-limit-off (list-ref asm-res 7))
-                     (final-r12-off (list-ref asm-res 8)))
-                (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
-                (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
-                (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
-                (let ((mret (sys-mprotect slab-ptr rx-len 5)))
-                  (if (not (= mret 0))
-                      (begin
-                        (sys-munmap slab-ptr total-len)
-                        (list '%cng-error
-                              (make-case-a-error 'cng-mprotect-error
-                                                 "sys-mprotect(RX) failed for JIT slab"
-                                                 mret)))
-                      (list '%cng-native-compiled
-                            slab-ptr
-                            total-len
-                            entry-off
-                            text-bv
-                            heap-limit-off
-                            final-r12-off)))))))))
+              (let ((asm-res (assemble-x86-lines-at-base-with-externs
+                              asm-lines slab-addr (car *cng-host-export-map*))))
+                (if (and (pair? asm-res)
+                         (memq (car asm-res) '(%asm-unresolved-symbol %asm-reloc-overflow)))
+                    (begin
+                      (sys-munmap slab-ptr total-len)
+                      (list '%cng-error
+                            (make-case-a-error 'cng-reloc-error
+                                               (if (eq? (car asm-res) '%asm-unresolved-symbol)
+                                                   "CWE-829: Unresolved external symbol in JIT slab"
+                                                   "JIT slab 32-bit relocation overflow")
+                                               (cadr asm-res))))
+                    (let* ((text-bv (list-ref asm-res 0))
+                           (rodata-bv (list-ref asm-res 1))
+                           (data-bv (list-ref asm-res 2))
+                           (entry-off (list-ref asm-res 4))
+                           (heap-limit-off (list-ref asm-res 7))
+                           (final-r12-off (list-ref asm-res 8)))
+                      (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
+                      (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
+                      (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
+                      (let ((mret (sys-mprotect slab-ptr rx-len 5)))
+                        (if (not (= mret 0))
+                            (begin
+                              (sys-munmap slab-ptr total-len)
+                              (list '%cng-error
+                                    (make-case-a-error 'cng-mprotect-error
+                                                       "sys-mprotect(RX) failed for JIT slab"
+                                                       mret)))
+                            (list '%cng-native-compiled
+                                  slab-ptr
+                                  total-len
+                                  entry-off
+                                  text-bv
+                                  heap-limit-off
+                                  final-r12-off)))))))))))
 
 (define (%cng-exec-native-slab! session payload)
-  (let ((hs (%cng-session-ensure-heap! session)))
-    (if (not hs)
-        (make-case-a-error 'cng-heap-mmap-error
-                           "Failed to allocate Compile-and-Go scratch heap"
-                           #f)
-        (let* ((slab-ptr (list-ref payload 1))
-               (entry-off (list-ref payload 3))
-               (heap-limit-off (list-ref payload 5))
-               (final-r12-off (list-ref payload 6))
-               (heap-cur (list-ref hs 1))
-               (heap-end (list-ref hs 2)))
+  (let* ((hooks (car *cng-host-heap-hooks*))
+         (slab-ptr (list-ref payload 1))
+         (entry-off (list-ref payload 3))
+         (heap-limit-off (list-ref payload 5))
+         (final-r12-off (list-ref payload 6)))
+    (if (pair? hooks)
+        (let* ((get-heap-fn (car hooks))
+               (set-heap-fn (cadr hooks))
+               (get-limit-fn (caddr hooks))
+               (heap-cur (get-heap-fn))
+               (heap-end (get-limit-fn)))
           (if (integer? heap-limit-off)
               (%raw-store! (%ptr-add slab-ptr heap-limit-off) 0 heap-end))
           (let ((val (%jit-call-raw1 (%ptr-add slab-ptr entry-off) heap-cur)))
             (if (integer? final-r12-off)
                 (let* ((new-r12 (%raw-load slab-ptr final-r12-off))
                        (new-addr (%to-fixnum new-r12))
-                       (cur-addr (%to-fixnum heap-cur))
-                       (end-addr (%to-fixnum heap-end))
                        (rem (modulo new-addr 8))
                        (aligned-r12 (if (= rem 0)
                                         new-r12
                                         (%ptr-add new-r12 (- 8 rem)))))
-                  (if (and (>= new-addr cur-addr) (<= (+ new-addr 8) end-addr))
-                      (set-car! (cdr hs) aligned-r12))))
-            val)))))
+                  (if (not (= new-addr 0))
+                      (set-heap-fn aligned-r12))))
+            val))
+        (let ((hs (%cng-session-ensure-heap! session)))
+          (if (not hs)
+              (make-case-a-error 'cng-heap-mmap-error
+                                 "Failed to allocate Compile-and-Go scratch heap"
+                                 #f)
+              (let ((heap-cur (list-ref hs 1))
+                    (heap-end (list-ref hs 2)))
+                (if (integer? heap-limit-off)
+                    (%raw-store! (%ptr-add slab-ptr heap-limit-off) 0 heap-end))
+                (let ((val (%jit-call-raw1 (%ptr-add slab-ptr entry-off) heap-cur)))
+                  (if (integer? final-r12-off)
+                      (let* ((new-r12 (%raw-load slab-ptr final-r12-off))
+                             (new-addr (%to-fixnum new-r12))
+                             (cur-addr (%to-fixnum heap-cur))
+                             (end-addr (%to-fixnum heap-end))
+                             (rem (modulo new-addr 8))
+                             (aligned-r12 (if (= rem 0)
+                                              new-r12
+                                              (%ptr-add new-r12 (- 8 rem)))))
+                        (if (and (>= new-addr cur-addr) (<= (+ new-addr 8) end-addr))
+                            (set-car! (cdr hs) aligned-r12))))
+                  val)))))))
 
 (define (%cng-compile-expr-in-memory expr env-alist pc)
   (let* ((wrapped (if (null? env-alist)

@@ -261,6 +261,16 @@
 (define (allow-extern-symbols?) (car *allow-extern-symbols*))
 (define (set-allow-extern-symbols! val) (set-car! *allow-extern-symbols* val))
 
+(define *cng-jit-slab-mode* (cons #f '()))
+(define (cng-jit-slab-mode?) (car *cng-jit-slab-mode*))
+(define (set-cng-jit-slab-mode! val) (set-car! *cng-jit-slab-mode* (if val #t #f)))
+
+(define *host-extern-symbol-pred* (cons #f '()))
+(define (set-host-extern-symbol-pred! pred) (set-car! *host-extern-symbol-pred* pred))
+(define (host-extern-symbol? sym)
+  (let ((pred (car *host-extern-symbol-pred*)))
+    (if pred (pred sym) #f)))
+
 (define *stdlib-enabled* (cons #t '()))
 (define (stdlib-enabled?) (car *stdlib-enabled*))
 (define (set-stdlib-enabled! val) (set-car! *stdlib-enabled* val))

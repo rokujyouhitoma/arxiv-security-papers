@@ -21,6 +21,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1024** | `bin/ulisp-cng`・`bin/ulisp-jit` の `ulisp_stdlib` リンク・AOT パス整合・R7RS 適合率大幅向上 | Feature | 2026-12-06 | [1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md](closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) |
 | **1023** | DSN-33-43 Phase I5-1b: `bin/ulisp-cng` スタンドアロン AOT ビルドおよび W^X `mmap`/`mprotect` 真のネイティブ x86-64 実行化 | Feature | 2026-12-06 | [1023-build-ulisp-cng-binary-and-native-mmap-execution.md](closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md) |
 | **1013** | DSN-33-43 Phase I5-1: インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型高速 Scheme インタプリタの実装 | Feature | 2026-12-06 | [1013-implement-in-memory-compile-and-go-scheme-interpreter.md](closed/1013-implement-in-memory-compile-and-go-scheme-interpreter.md) |
 | **1011** | DSN-33-43 Phase I4-6: 3方式統合 Scheme インタプリタ多層セキュリティ防御（CWE-94/95/400/119/617）E2E 検証および台帳同期 | Feature | 2026-12-06 | [1011-verify-futamura-triad-security-defenses-and-sync-docs.md](closed/1011-verify-futamura-triad-security-defenses-and-sync-docs.md) |

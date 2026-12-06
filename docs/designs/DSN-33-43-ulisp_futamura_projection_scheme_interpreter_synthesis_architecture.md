@@ -471,7 +471,7 @@ $$\forall p \in L_{\text{core}}, \forall \rho \in \mathrm{Env}: \quad V_{\text{N
 | **Phase I2** | **ケースB基盤** | `jit-merge-point!` / `jit-guard-type!`、`auto_instrument.scm`、限定継続 `delimcc.scm`、トレース部分評価器 `pe.scm`、`driver/jit.scm` | #507, #511, #898, #899, #900, #901 | **完了** |
 | **Phase I3** | **ケースC基盤** | 4値 BTA 束、`stage-poly-lower`、`<guest-frame-descriptor>`、`ulisp/workbench/cogen.scm` (`derive-cogen-compiler`, `--cogen`)、`eval-in-stage-apply` × `specialize-or-widen` 接続 | #874, #877, #879, #885, #892, #895, #909, #942 | **完了** |
 | **Phase I4** | **3方式統合実証** | ケースA・B・C の3方式すべてを単一の Scheme サブセット評価器に対して一気通貫で駆動し、**四重差分オラクル（Quadruple-Differential Oracle）** と Tower Collapse・Self-Cogen 閉路を E2E で一括検証する統合ハーネスの構築 | #937 (設計) ＆ #1006 〜 #1011 | **完了** |
-| **Phase I5** | **実用高速インタプリタ二系統比較** | コンパイラ開発高速化のための「インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型」および「AOT 化高速バイトコード VM 型」の並行実装・Differential Testing・性能比較評価 | #1013, #1014 | **計画策定済み** |
+| **Phase I5** | **実用高速インタプリタ二系統比較** | コンパイラ開発高速化のための「インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go: `bin/ulisp-cng`）」および「AOT 化高速バイトコード VM 型」の並行実装・Differential Testing・性能比較・R7RS 準拠整合 | [#1013](../issues/closed/1013-implement-in-memory-compile-and-go-scheme-interpreter.md), [#1014](../issues/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md), [#1023](../issues/closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md), [#1024](../issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) | **I5-1/1b/R7RS 整合完了・I5-2 計画中** |
 
 ### 8.2 4大品質ゲート遵守規準
 
@@ -503,3 +503,19 @@ ULisp コンパイラ自身の開発・テスト・デバッグイテレーシ�
 3. **R7RS・ULisp 自己構文カバレッジ**: `define-syntax` / `syntax-rules` / `include` / `call/cc` 等の対応範囲。
 4. **メモリ使用量**: 実行時ヒープおよび生成コード／バイトコード領域の消費量。
 5. **二系統間の Differential Testing 一致率**: 同一入力に対する VM 実行結果と Compile-and-Go 実行結果の 100% 一致検証（バックエンド／最適化パスの正しさの検証オラクルとして機能）。
+
+### 9.5 Phase I5-1b / #1023–#1024 実測比較評価（`bin/ulisp-cng` W^X ネイティブ実行 vs `bin/ulisp-jit` vs ILisp vs AOT）
+
+[Issue #1023](../issues/closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md) で構築したスタンドアロン `bin/ulisp-cng`（W^X `sys-mmap-32bit` → `sys-mprotect(RX)` ネイティブ機械語実行）に対し、[Issue #1024](../issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) にてホスト `ulisp_stdlib` 動的リンクテーブル（`ulisp_host_export_table` / `%get-host-export-table`・`CWE-829` ホワイトリスト＋未解決外部シンボル fail-loud 検証）、`scope-resolve-all` フロントエンドパス整合、`stdlib_macros.scm` 展開規則シード、および共通コンパイラ／リーダーバグ修正（`'#( ... )` ベクタ、`>= 3` 引数比較、`bytevector?`/`procedure?` タグ分離、`make-string` 初期化）を統合し、合わせて `bin/ulisp-jit` のサイレント `0` フォールバック撤廃と `lib/eval.scm`（`letrec` 修正）接続を実施した。
+
+1. **5 回中央値ベンチマーク比較（`arith_let`, `fact_12`, `fib_15`, `loop_10k`）**:
+   - **ILisp (Python eval)**: `0.006 ms` / `0.099 ms` / `3.728 ms` / `18.808 ms`
+   - **`bin/ulisp-jit` (Cold CLI)**: `4.967 ms` (`60`) / `4.233 ms` (`479001600`) / `6.394 ms` (`610`) / `16.706 ms` (`49995000`)
+   - **`bin/ulisp-cng` (Cold CLI)**: `29.195 ms` / `29.747 ms` / `31.701 ms` / `31.019 ms`
+   - **`bin/ulisp-cng` (Warm Native W^X, 500x キャッシュヒット差分)**: **`0.0095 ms`** / **`0.0175 ms`** / **`0.0226 ms`** / **`0.0343 ms`**（`#1023`: `0.0120` / `0.0211` / `0.0402` / `0.0186 ms`。`fib_15` で ILisp 比 **165x**、`loop_10k` でトラップ無し・ILisp 比 **548x** を達成）
+2. **R7RS-small 923 件テストスイート (`ilisp/tests/r7rs_tests.scm`, `make -C ulisp test_r7rs_jit_cng`)**:
+   - **`bin/ulisp-jit`**: `#1023` `168 PASS / 747 FAIL / 0 ERR / 8 TO (4.86 s)` → `#1024` **`566 PASS / 210 FAIL / 136 ERR / 11 TO (9.25 s)`**（18.2% → **61.3%**、+398 PASS）
+   - **`bin/ulisp-cng`**: `#1023` `232 PASS / 11 FAIL / 556 ERR / 124 TO (103.35 s)` → `#1024` **`608 PASS / 100 FAIL / 206 ERR / 9 TO (22.26 s)`**（25.1% → **65.9%**、+376 PASS、タイムアウト **124 → 9 (-92.7%)**、エラー **556 → 206 (-62.9%)**）
+   - **両系統差分一致**: 両方 PASS = `455`、`ulisp-cng` のみ PASS = `153`、`ulisp-jit` のみ PASS = `111`。
+3. **AOT (`build/ulisp-modular` + `stdlib_macros.scm` + `build/ulisp_stdlib.o`) パリティ検証**:
+   - ネスト `let` シャドウイング (`35`), `(real? +inf.0)` (`#t`), `(vector? '#(1 2 3))` (`#t`), `(< 1 2 3)` (`#t`), `(bytevector? '())` (`#f`) の全 5 件で **AOT == CNG (5/5 = 100%)** を実証（詳細数値・セクション別内訳は [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md) §3.1 および [ref_r7rs_compliance.md](../../ulisp/docs/ref_r7rs_compliance.md) §4 を参照）。

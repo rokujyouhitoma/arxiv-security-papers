@@ -1689,6 +1689,12 @@
   *allow-extern-symbols*
   allow-extern-symbols?
   set-allow-extern-symbols!
+  *cng-jit-slab-mode*
+  cng-jit-slab-mode?
+  set-cng-jit-slab-mode!
+  *host-extern-symbol-pred*
+  host-extern-symbol?
+  set-host-extern-symbol-pred!
   *stdlib-enabled*
   stdlib-enabled?
   set-stdlib-enabled!
@@ -2945,7 +2951,11 @@
   assemble-inst-with-syms-core
   asm-copy-op-bytes!
   asm-resolve-aliases!
+  assemble-x86-lines-core
+  assemble-x86-lines-core-with-externs
   assemble-x86-lines
+  assemble-x86-lines-at-base
+  assemble-x86-lines-at-base-with-externs
   asm-sec->shndx
   asm-str-list-member?
   asm-copy-section-ops!

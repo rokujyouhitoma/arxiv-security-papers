@@ -2100,7 +2100,7 @@
 ;; - slab-base = #f      -> legacy fixed ELF addresses (11-element tuple)
 ;; - slab-base = 'measure -> size/offset probe only (9-element tuple, no bv alloc/reloc)
 ;; - slab-base = <int>   -> relocate relative to live slab-base (9-element tuple)
-(define (assemble-x86-lines-core raw-lines slab-base)
+(define (assemble-x86-lines-core-with-externs raw-lines slab-base ext-sym-map)
   (let ((lines (asm-expand-numeric-local-labels raw-lines))
         (file-table-box (cons '() '()))
         (line-table-box (cons '() '()))
@@ -2567,108 +2567,146 @@
                 #t))
 
           ;; Apply Relocations
-          (let reloc-loop ((rels relocs))
-            (if (pair? rels)
-                (let* ((rel (car rels))
-                       (type (car rel))
-                       (sec (cadr rel))
-                       (patch-off (caddr rel)))
-                  (if (eq? type 'sym_diff32)
-                      (let* ((sym1 (cadddr rel))
-                             (sym2 (car (cddddr rel)))
-                             (resolve-vaddr (lambda (s)
-                                              (let ((entry (symbol-map-get sym-map s)))
-                                                (if entry
-                                                    (let* ((val (cdr entry))
-                                                           (sec2 (car val))
-                                                           (o (cadr val)))
-                                                      (case sec2
-                                                        ((text) (+ vaddr-text-base o))
-                                                        ((rodata) (+ vaddr-rodata-base o))
-                                                        ((data) (+ vaddr-data-base o))
-                                                        ((bss) (+ vaddr-bss-base o))
-                                                        (else (+ vaddr-text-base o))))
-                                                    0))))
-                             (diff (- (resolve-vaddr sym1) (resolve-vaddr sym2)))
-                             (target-bv (case sec
-                                          ((text) text-bv)
-                                          ((data) data-bv)
-                                          (else rodata-bv))))
-                        (elf64-set-u32-le! target-bv patch-off diff)
-                        (reloc-loop (cdr rels)))
-                      (let* ((sym (cadddr rel))
-                             (addend (car (cddddr rel)))
-                             (adj (if (pair? (cdr (cddddr rel))) (cadr (cddddr rel)) 0))
-                             (sym-vaddr (let ((entry (symbol-map-get sym-map sym)))
-                                          (if entry
-                                              (let ((val (cdr entry)))
-                                                (let ((s (car val))
-                                                      (o (cadr val)))
-                                                  (case s
-                                                    ((text) (+ vaddr-text-base o))
-                                                    ((rodata) (+ vaddr-rodata-base o))
-                                                    ((data) (+ vaddr-data-base o))
-                                                    ((bss) (+ vaddr-bss-base o))
-                                                    (else (+ vaddr-text-base o)))))
-                                              0)))
-                             (target-vaddr (+ sym-vaddr addend)))
-                        (case type
-                          ((rel32)
-                           (let* ((patch-vaddr (+ vaddr-text-base patch-off))
-                                  (next-ip (+ patch-vaddr 4))
-                                  (diff (- target-vaddr next-ip)))
-                             (elf64-set-u32-le! text-bv patch-off diff)))
+          (let ((reloc-res
+                 (let reloc-loop ((rels relocs))
+                   (if (not (pair? rels))
+                       #t
+                       (let* ((rel (car rels))
+                              (type (car rel))
+                              (sec (cadr rel))
+                              (patch-off (caddr rel)))
+                         (if (eq? type 'sym_diff32)
+                             (let* ((sym1 (cadddr rel))
+                                    (sym2 (car (cddddr rel)))
+                                    (resolve-vaddr (lambda (s)
+                                                     (let ((entry (symbol-map-get sym-map s)))
+                                                       (if entry
+                                                           (let* ((val (cdr entry))
+                                                                  (sec2 (car val))
+                                                                  (o (cadr val)))
+                                                             (case sec2
+                                                               ((text) (+ vaddr-text-base o))
+                                                               ((rodata) (+ vaddr-rodata-base o))
+                                                               ((data) (+ vaddr-data-base o))
+                                                               ((bss) (+ vaddr-bss-base o))
+                                                               (else (+ vaddr-text-base o))))
+                                                           0))))
+                                    (diff (- (resolve-vaddr sym1) (resolve-vaddr sym2)))
+                                    (target-bv (case sec
+                                                 ((text) text-bv)
+                                                 ((data) data-bv)
+                                                 (else rodata-bv))))
+                               (elf64-set-u32-le! target-bv patch-off diff)
+                               (reloc-loop (cdr rels)))
+                             (let* ((sym (cadddr rel))
+                                    (addend (car (cddddr rel)))
+                                    (adj (if (pair? (cdr (cddddr rel))) (cadr (cddddr rel)) 0))
+                                    (local-entry (symbol-map-get sym-map sym))
+                                    (ext-entry (if (and (not local-entry) ext-sym-map)
+                                                   (symbol-map-get ext-sym-map sym)
+                                                   #f))
+                                    (unresolved-nonweak? (and (not local-entry)
+                                                              (not ext-entry)
+                                                              (integer? slab-base)
+                                                              (not (member sym (car weak-box))))))
+                               (if unresolved-nonweak?
+                                   (list '%asm-unresolved-symbol sym)
+                                   (let* ((sym-vaddr (cond
+                                                       (local-entry
+                                                        (let* ((val (cdr local-entry))
+                                                               (s (car val))
+                                                               (o (cadr val)))
+                                                          (case s
+                                                            ((text) (+ vaddr-text-base o))
+                                                            ((rodata) (+ vaddr-rodata-base o))
+                                                            ((data) (+ vaddr-data-base o))
+                                                            ((bss) (+ vaddr-bss-base o))
+                                                            (else (+ vaddr-text-base o)))))
+                                                       (ext-entry (cdr ext-entry))
+                                                       (else 0)))
+                                          (target-vaddr (+ sym-vaddr addend))
+                                          (reloc-err
+                                           (case type
+                                             ((rel32)
+                                              (let* ((patch-vaddr (+ vaddr-text-base patch-off))
+                                                     (next-ip (+ patch-vaddr 4))
+                                                     (diff (- target-vaddr next-ip)))
+                                                (if (and (integer? slab-base)
+                                                         (or (< diff -2147483648) (> diff 2147483647)))
+                                                    (list '%asm-reloc-overflow sym diff)
+                                                    (begin
+                                                      (elf64-set-u32-le! text-bv patch-off diff)
+                                                      #f))))
 
-                          ((rip_disp32)
-                           (let* ((patch-vaddr (+ vaddr-text-base patch-off))
-                                  (next-ip (+ (+ patch-vaddr 4) adj))
-                                  (diff (if (= sym-vaddr 0)
-                                            (- 0 next-ip)
-                                            (- target-vaddr next-ip))))
-                             (elf64-set-u32-le! text-bv patch-off diff)))
+                                             ((rip_disp32)
+                                              (let* ((patch-vaddr (+ vaddr-text-base patch-off))
+                                                     (next-ip (+ (+ patch-vaddr 4) adj))
+                                                     (diff (if (= sym-vaddr 0)
+                                                               (- 0 next-ip)
+                                                               (- target-vaddr next-ip))))
+                                                (if (and (integer? slab-base)
+                                                         (or (< diff -2147483648) (> diff 2147483647)))
+                                                    (list '%asm-reloc-overflow sym diff)
+                                                    (begin
+                                                      (elf64-set-u32-le! text-bv patch-off diff)
+                                                      #f))))
 
-                          ((abs64)
-                           (let ((target-bv (case sec
-                                              ((text) text-bv)
-                                              ((data) data-bv)
-                                              (else rodata-bv))))
-                             (elf64-set-u64-le! target-bv patch-off target-vaddr)))
+                                             ((abs64)
+                                              (let ((target-bv (case sec
+                                                                 ((text) text-bv)
+                                                                 ((data) data-bv)
+                                                                 (else rodata-bv))))
+                                                (elf64-set-u64-le! target-bv patch-off target-vaddr)
+                                                #f))
 
-                          ((abs32 abs32s)
-                           (let ((target-bv (case sec
-                                              ((text) text-bv)
-                                              ((data) data-bv)
-                                              (else rodata-bv))))
-                             (elf64-set-u32-le! target-bv patch-off target-vaddr))))
-                        (reloc-loop (cdr rels)))))
-                #t))
+                                             ((abs32 abs32s)
+                                              (let ((target-bv (case sec
+                                                                 ((text) text-bv)
+                                                                 ((data) data-bv)
+                                                                 (else rodata-bv))))
+                                                (elf64-set-u32-le! target-bv patch-off target-vaddr)
+                                                #f))
 
-          ;; Return tuple
-          (if slab-base
-              (list text-bv rodata-bv data-bv bss-len
-                    (or (slab-offset-for "scheme_entry") 0)
-                    rx-len rw-len
-                    (slab-offset-for "ulisp_heap_limit")
-                    (slab-offset-for "ulisp_final_r12"))
-              (list text-bv rodata-bv data-bv bss-len (if (= entry-off -1) 0 entry-off)
-                    (reverse (car file-table-box))
-                    (reverse (car line-table-box))
-                    sym-table
-                    (reverse (car globl-box))
-                    (reverse (car weak-box))
-                    (reverse (car types-box)))))))))))
+                                             (else #f))))
+                                     (if reloc-err
+                                         reloc-err
+                                         (reloc-loop (cdr rels))))))))))))
+
+            ;; Return tuple
+            (if (pair? reloc-res)
+                reloc-res
+                (if slab-base
+                    (list text-bv rodata-bv data-bv bss-len
+                          (or (slab-offset-for "scheme_entry") 0)
+                          rx-len rw-len
+                          (slab-offset-for "ulisp_heap_limit")
+                          (slab-offset-for "ulisp_final_r12"))
+                    (list text-bv rodata-bv data-bv bss-len (if (= entry-off -1) 0 entry-off)
+                          (reverse (car file-table-box))
+                          (reverse (car line-table-box))
+                          sym-table
+                          (reverse (car globl-box))
+                          (reverse (car weak-box))
+                          (reverse (car types-box)))))))))))))
+
+(define (assemble-x86-lines-core raw-lines slab-base)
+  (assemble-x86-lines-core-with-externs raw-lines slab-base #f))
 
 ;; Main interface:
 ;; (assemble-x86-lines lines)
 ;; Returns: (list text-bv rodata-bv data-bv bss-size entry-offset [file-table line-table sym-table])
 (define (assemble-x86-lines raw-lines)
-  (assemble-x86-lines-core raw-lines #f))
+  (assemble-x86-lines-core-with-externs raw-lines #f #f))
 
 ;; Live-base contiguous JIT slab interface:
 ;; slab-base may be 'measure or an integer virtual base address.
 ;; Returns: (list text-bv rodata-bv data-bv bss-len scheme-entry-off rx-len rw-len heap-limit-off final-r12-off)
+;; or (%asm-unresolved-symbol sym) / (%asm-reloc-overflow sym diff).
+(define (assemble-x86-lines-at-base-with-externs raw-lines slab-base ext-sym-map)
+  (assemble-x86-lines-core-with-externs raw-lines slab-base ext-sym-map))
+
 (define (assemble-x86-lines-at-base raw-lines slab-base)
-  (assemble-x86-lines-core raw-lines slab-base))
+  (assemble-x86-lines-core-with-externs raw-lines slab-base #f))
 
 ;; -----------------------------------------------------------------------
 ;; 6. Relocatable ELF64 Object (ET_REL) 2-Pass Assembler (Issue #783)

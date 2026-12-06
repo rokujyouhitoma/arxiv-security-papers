@@ -43,64 +43,142 @@
              (loop (cdr xs) 'file a quiet?)))))))
 
 (define *cng-r7rs-core-prelude*
-  '((define (caar x) (car (car x)))
-    (define (cadr x) (car (cdr x)))
-    (define (cdar x) (cdr (car x)))
-    (define (cddr x) (cdr (cdr x)))
-    (define (caaar x) (car (car (car x))))
-    (define (caddr x) (car (cdr (cdr x))))
-    (define (cdddr x) (cdr (cdr (cdr x))))
-    (define (length ls)
-      (let lp ((xs ls) (n 0))
-        (if (null? xs) n (lp (cdr xs) (+ n 1)))))
-    (define (append a b)
-      (if (null? a) b (cons (car a) (append (cdr a) b))))
-    (define (reverse ls)
-      (let lp ((xs ls) (acc '()))
-        (if (null? xs) acc (lp (cdr xs) (cons (car xs) acc)))))
-    (define (list-ref ls n)
-      (if (= n 0) (car ls) (list-ref (cdr ls) (- n 1))))
-    (define (memq x ls)
-      (cond ((null? ls) #f) ((eq? x (car ls)) ls) (else (memq x (cdr ls)))))
-    (define (memv x ls)
-      (cond ((null? ls) #f) ((eqv? x (car ls)) ls) (else (memv x (cdr ls)))))
-    (define (assq k ls)
-      (cond ((null? ls) #f) ((eq? k (caar ls)) (car ls)) (else (assq k (cdr ls)))))
-    (define (assv k ls)
-      (cond ((null? ls) #f) ((eqv? k (caar ls)) (car ls)) (else (assv k (cdr ls)))))
-    (define (equal? a b)
-      (cond ((eqv? a b) #t)
-            ((and (pair? a) (pair? b))
-             (and (equal? (car a) (car b)) (equal? (cdr a) (cdr b))))
-            ((and (string? a) (string? b))
-             (and (= (string-length a) (string-length b))
-                  (let lp ((i 0) (n (string-length a)))
-                    (or (= i n) (and (char=? (string-ref a i) (string-ref b i)) (lp (+ i 1) n))))))
-            ((and (vector? a) (vector? b))
-             (and (= (vector-length a) (vector-length b))
-                  (let lp ((i 0) (n (vector-length a)))
-                    (or (= i n) (and (equal? (vector-ref a i) (vector-ref b i)) (lp (+ i 1) n))))))
-            (else #f)))
-    (define (member x ls)
-      (cond ((null? ls) #f) ((equal? x (car ls)) ls) (else (member x (cdr ls)))))
-    (define (assoc k ls)
-      (cond ((null? ls) #f) ((equal? k (caar ls)) (car ls)) (else (assoc k (cdr ls)))))
-    (define (map f ls)
-      (if (null? ls) '() (cons (f (car ls)) (map f (cdr ls)))))
-    (define (for-each f ls)
-      (if (null? ls) #t (begin (f (car ls)) (for-each f (cdr ls)))))
-    (define (abs x) (if (< x 0) (- 0 x) x))
-    (define (even? x) (= (modulo x 2) 0))
-    (define (odd? x) (not (= (modulo x 2) 0)))
-    (define (newline) (write-char #\newline))
-    (define (display x)
-      (cond ((string? x) (write-string x))
-            ((char? x) (write-char x))
-            ((boolean? x) (write-string (if x "#t" "#f")))
-            ((null? x) (write-string "()"))
-            (else (write-string "#<obj>"))))
+  '((define-syntax newline
+      (syntax-rules ()
+        ((newline) (port-newline *stdout-port*))
+        ((newline p) (port-newline p))))
+    (define-syntax display
+      (syntax-rules ()
+        ((display val) (port-display val *stdout-port*))
+        ((display val p) (port-display val p))))
+    (define-syntax write
+      (syntax-rules ()
+        ((write val) (port-write val *stdout-port*))
+        ((write val p) (port-write val p))))
+    (define-syntax write-char
+      (syntax-rules ()
+        ((write-char c) (port-write-char c (current-output-port)))
+        ((write-char c p) (port-write-char c p))))
+    (define-syntax write-u8
+      (syntax-rules ()
+        ((write-u8 byte) (port-write-u8 byte (current-output-port)))
+        ((write-u8 byte p) (port-write-u8 byte p))))
+    (define-syntax write-string
+      (syntax-rules ()
+        ((write-string s) (port-write-string s (current-output-port)))
+        ((write-string s p) (port-write-string s p))))
+    (define-syntax write-bytevector
+      (syntax-rules ()
+        ((write-bytevector bv)
+         (let ((b bv))
+           (port-write-bytevector-range b (current-output-port) 0 (bytevector-length b))))
+        ((write-bytevector bv p)
+         (let ((b bv))
+           (port-write-bytevector-range b p 0 (bytevector-length b))))
+        ((write-bytevector bv p start)
+         (let ((b bv))
+           (port-write-bytevector-range b p start (bytevector-length b))))
+        ((write-bytevector bv p start end)
+         (port-write-bytevector-range bv p start end))))
+    (define-syntax flush-output-port
+      (syntax-rules ()
+        ((flush-output-port) (port-flush-output (current-output-port)))
+        ((flush-output-port p) (port-flush-output p))))
+    (define-syntax read
+      (syntax-rules ()
+        ((read) (port-read *stdin-port*))
+        ((read p) (port-read p))))
+    (define-syntax read-char
+      (syntax-rules ()
+        ((read-char) (port-read-char (current-input-port)))
+        ((read-char p) (port-read-char p))))
+    (define-syntax peek-char
+      (syntax-rules ()
+        ((peek-char) (port-peek-char (current-input-port)))
+        ((peek-char p) (port-peek-char p))))
+    (define-syntax read-line
+      (syntax-rules ()
+        ((read-line) (port-read-line (current-input-port)))
+        ((read-line p) (port-read-line p))))
+    (define-syntax read-u8
+      (syntax-rules ()
+        ((read-u8) (port-read-u8 (current-input-port)))
+        ((read-u8 p) (port-read-u8 p))))
+    (define-syntax peek-u8
+      (syntax-rules ()
+        ((peek-u8) (port-peek-u8 (current-input-port)))
+        ((peek-u8 p) (port-peek-u8 p))))
+    (define-syntax char-ready?
+      (syntax-rules ()
+        ((char-ready?) (port-char-ready? (current-input-port)))
+        ((char-ready? p) (port-char-ready? p))))
+    (define-syntax u8-ready?
+      (syntax-rules ()
+        ((u8-ready?) (port-u8-ready? (current-input-port)))
+        ((u8-ready? p) (port-u8-ready? p))))
+    (define-syntax string->number
+      (syntax-rules ()
+        ((string->number s) (string->number-core s 10 #f))
+        ((string->number s r) (string->number-core s r #t))))
+    (define-syntax eqv?
+      (syntax-rules ()
+        ((_ a b) (%eqv? a b))))
+    (define-syntax number?
+      (syntax-rules ()
+        ((_ x) (%number? x))))
+    (define-syntax complex?
+      (syntax-rules ()
+        ((_ x) (%complex? x))))
+    (define-syntax real?
+      (syntax-rules ()
+        ((_ x) (%real? x))))
+    (define-syntax rational?
+      (syntax-rules ()
+        ((_ x) (%rational? x))))
+    (define-syntax integer?
+      (syntax-rules ()
+        ((_ x) (%integer? x))))
+    (define-syntax exact?
+      (syntax-rules ()
+        ((_ x) (%exact? x))))
+    (define-syntax inexact?
+      (syntax-rules ()
+        ((_ x) (%inexact? x))))
+    (define-syntax exact-integer?
+      (syntax-rules ()
+        ((_ x) (%exact-integer? x))))
     (define (test-begin . o) #t)
     (define (test-end . o) #t)))
+
+(define (%cng-read-cstr ptr)
+  (let len-loop ((n 0))
+    (if (= (%raw-load-u8 ptr n) 0)
+        (let ((s (make-string n)))
+          (let cpy ((i 0))
+            (if (< i n)
+                (begin
+                  (string-set! s i (integer->char (%raw-load-u8 ptr i)))
+                  (cpy (+ i 1)))
+                s)))
+        (len-loop (+ n 1)))))
+
+(define (cng-load-host-export-map!)
+  (let ((tbl (%get-host-export-table)))
+    (if (= tbl 0)
+        #f
+        (let ((cnt (%to-fixnum (%raw-load tbl 0))))
+          (if (<= cnt 0)
+              #f
+              (let ((m (make-symbol-map 8192)))
+                (let loop ((i 0))
+                  (if (< i cnt)
+                      (let* ((off (+ 8 (* i 16)))
+                             (name-ptr (%raw-load tbl off))
+                             (addr (%to-fixnum (%raw-load tbl (+ off 8)))))
+                        (if (and (not (= name-ptr 0)) (not (= addr 0)))
+                            (symbol-map-set! m (%cng-read-cstr name-ptr) addr))
+                        (loop (+ i 1)))
+                      m))))))))
 
 (define (cng-seed-r7rs-core! sess)
   (let ((env (%cng-session-env sess)))
@@ -112,7 +190,26 @@
             (loop (cdr fs)))))))
 
 (define (cng-main)
+  (if (eq? *cng-pc-counter* 'never-prune-stdlib)
+      (list (interaction-environment)
+            (scheme-report-environment 5)
+            port-newline port-display port-write port-write-simple port-write-shared
+            port-write-char port-write-u8 port-write-string port-write-string-range
+            port-write-bytevector-range port-write-bytevector port-flush-output
+            port-read port-read-char port-peek-char port-read-line port-read-string
+            port-read-u8 port-peek-u8 port-char-ready? port-u8-ready?
+            port-read-bytevector port-read-bytevector! port-open?
+            string->number-core %number? %complex? %real? %rational? %integer?
+            %exact? %inexact? %exact-integer? %eqv?
+            bytevector-copy-range bytevector-copy-range! bytevector-append2
+            string-copy-range string-copy-range! string-fill-range!
+            vector-copy-range vector-copy-range! make-vector-fill make-bytevector-fill
+            string-downcase string-upcase string-foldcase
+            string-ci=? string-ci<? string-ci<=? string-ci>? string-ci>=?
+            exact-integer-sqrt digit-value nan? infinite? finite?
+            make-polar make-rectangular real-part imag-part magnitude angle rationalize square))
   (set-car! *cng-native-exec-enabled* #t)
+  (cng-set-host-export-map! (cng-load-host-export-map!))
   (let* ((parsed (cng-parse-cli-args (command-line)))
          (mode (car parsed))
          (target (cadr parsed))

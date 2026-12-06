@@ -629,7 +629,16 @@
                       (port-read-char p)
                       (read-num-token (cons next acc)))))))
            ((ulisp-char=? c2 #\() ; Vector literal #( ... )
-            (cons 'vector (ulisp-read-seq-elems p "read: unexpected EOF while reading vector literal")))
+            (let* ((elems (ulisp-read-seq-elems p "read: unexpected EOF while reading vector literal"))
+                   (n (let count-lp ((xs elems) (k 0))
+                        (if (null? xs) k (count-lp (cdr xs) (+ k 1)))))
+                   (v (make-vector n)))
+              (let fill-lp ((xs elems) (i 0))
+                (if (null? xs)
+                    v
+                    (begin
+                      (vector-set! v i (car xs))
+                      (fill-lp (cdr xs) (+ i 1)))))))
            ((and (ulisp-char=? c2 #\u) (ulisp-char=? (port-peek-char p) #\8))
             (port-read-char p) ; consume '8'
             (let ((c3 (ulisp-skip-ws-port p)))

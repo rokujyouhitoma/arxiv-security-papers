@@ -115,7 +115,7 @@
 (define (lir-compile-variable var env)
   (let ((binding (assq var env)))
     (if (not binding)
-        (if (or (allow-extern-symbols?) (stdlib-symbol? var))
+        (if (or (allow-extern-symbols?) (stdlib-symbol? var) (host-extern-symbol? var))
             (emit-lir! (list '%global-ref '%rax var))
             (begin
               (dump-lir-unbound-variable-diagnostic var env)
@@ -159,6 +159,8 @@
         (lir-compile-immediate expr))
        ((number? expr)
         (lir-compile-expr (list 'string->number-core (number->string expr) 10 #f) si env tail?))
+       ((vector? expr)
+        (lir-compile-expr (list 'quote expr) si env tail?))
        ((symbol? expr)
         (lir-compile-variable expr env))
        ((pair? expr)

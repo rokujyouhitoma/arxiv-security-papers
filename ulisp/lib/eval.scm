@@ -641,7 +641,7 @@
     (cons 'peek-char %eval-peek-char)
     (cons 'read-line %eval-read-line)
     (cons 'eof-object? (lambda (x) (eof-object? x)))
-    (cons 'eof-object (lambda () *eof-object*))
+    (cons 'eof-object (lambda () (eof-object)))
     (cons 'char-ready? %eval-char-ready?)
     (cons 'read-u8 %eval-read-u8)
     (cons 'peek-u8 %eval-peek-u8)
@@ -1313,9 +1313,11 @@
                  (body (cddr expr))
                  (cells (map (lambda (b) (cons (car b) #f)) bindings))
                  (new-lex-env (append cells lex-env)))
-            (for-each (lambda (b cell)
-                        (set-cdr! cell (%eval-core (cadr b) new-lex-env dyn-env)))
-                      bindings cells)
+            (let loop ((bs bindings) (cs cells))
+              (if (pair? bs)
+                  (begin
+                    (set-cdr! (car cs) (%eval-core (cadar bs) new-lex-env dyn-env))
+                    (loop (cdr bs) (cdr cs)))))
             (%eval-sequence body new-lex-env dyn-env)))
 
          ;; (let-values (((var ...) expr) ...) body ...)

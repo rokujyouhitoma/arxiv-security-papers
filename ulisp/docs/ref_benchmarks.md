@@ -203,6 +203,32 @@ xychart-beta
 
 ---
 
+### 3.1 Compile-and-Go (`bin/ulisp-cng`) / メタトレーシング JIT (`bin/ulisp-jit`) / ILisp 比較計測 (Issue #1023 → #1024)
+
+同一の Scheme マイクロベンチマーク 4 種について、5 回計測中央値による性能比較および `#1023`（初期 W^X ネイティブ化）→ `#1024`（ホスト `ulisp_stdlib` 動的リンク・`scope-resolve-all` 整合・`ulisp-jit` R7RS 評価器接続後）の改善実績を以下に示す。
+
+| ワークロード | 期待値 | ILisp (Python eval) | `bin/ulisp-jit` (Cold CLI) | `#1023` `bin/ulisp-cng` Cold (CLI) | `#1024` `bin/ulisp-cng` Cold (CLI) | `#1023` `bin/ulisp-cng` Warm (Native W^X) | `#1024` `bin/ulisp-cng` Warm (Native W^X) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`arith_let`** | `60` | `0.006 ms` | `4.967 ms` (`60`) | `27.108 ms` | `29.195 ms` (`60`) | `0.0120 ms` | **`0.0095 ms`** (`60`) |
+| **`fact_12`** | `479001600` | `0.099 ms` | **`4.233 ms`** (`479001600`, `#1023`: 未対応 `0`) | `29.503 ms` | `29.747 ms` (`479001600`) | `0.0211 ms` | **`0.0175 ms`** (`479001600`, 対 ILisp **5.7x**) |
+| **`fib_15`** | `610` | `3.728 ms` | **`6.394 ms`** (`610`, `#1023`: 未対応 `0`) | `27.995 ms` | `31.701 ms` (`610`) | `0.0402 ms` | **`0.0226 ms`** (`610`, 対 ILisp **165x**) |
+| **`loop_10k`** | `49995000` | `18.808 ms` | `16.706 ms` (`49995000`) | `27.406 ms` | `31.019 ms` (`49995000`) | `0.0186 ms` | **`0.0343 ms`** (`49995000`, 対 ILisp **548x**) |
+
+> [!NOTE]
+> `#1024` の `bin/ulisp-cng` Warm 値は `N=500` 回キャッシュヒット評価（`--stats` で `hits=500` 確認）と `N=1` の CLI 差分を 5 回計測した中央値である。`bin/ulisp-jit` は `letrec`（`fact_12`, `fib_15`）を含めサイレント `0` フォールバックを完全に排除して正答を返すようになった。
+
+#### AOT (`ulisp-modular` + `ulisp_stdlib.o`) vs `bin/ulisp-cng` セマンティクス・パリティ (Issue #1024)
+
+| テスト式 | 期待値 | `#1023` CNG | `#1024` AOT (`stdlib_macros` 込) | `#1024` `bin/ulisp-cng` | パリティ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `(let ((x 2) (y 3)) (let ((x 7) (z (+ x y))) (* z x)))` | `35` | `70` (バグ) | `35` | **`35`** | **一致 (PASS)** |
+| `(real? +inf.0)` | `#t` | `TIMEOUT` | `#t` | **`#t`** | **一致 (PASS)** |
+| `(vector? '#(1 2 3))` | `#t` | `#f` (バグ) | `#t` | **`#t`** | **一致 (PASS)** |
+| `(< 1 2 3)` | `#t` | `ARITY ERROR` | `#t` | **`#t`** | **一致 (PASS)** |
+| `(bytevector? '())` | `#f` | `#t` (バグ) | `#f` | **`#f`** | **一致 (PASS)** |
+
+---
+
 ## 4. ベンチマーク再現コマンド一覧 / Reproduction Commands
 
 ```bash
@@ -215,4 +241,7 @@ python3 ulisp/benchmarks/benchmark_c_vs_x86.py --iterations 30 --warmup 5 --incl
 
 # 3. Synapse 並行処理ベンチマーク (10万マイクロタスク / STW-GC ゼロ遅延 / スケーリング / 回帰ゲート)
 make -C ulisp bench_concurrency bench_scaling bench_concurrency_gate
+
+# 4. bin/ulisp-jit / bin/ulisp-cng R7RS-small 923件両系統コンプライアンス計測
+make -C ulisp test_r7rs_jit_cng
 ```
