@@ -837,3 +837,19 @@
 
 (define (case-c-offline-futamura-scheme-eval expr env)
   (case-c-offline-futamura-cogen-eval expr env))
+
+;;; -----------------------------------------------------------------------
+;;; 7. Quadruple Differential Oracle (Now / Case-A / Case-B / Case-C)
+;;;    Conforms to DSN-33-43 §6.1 & Issue #1010
+;;; -----------------------------------------------------------------------
+
+(define (run-quadruple-futamura-oracle expr . opt-env)
+  (let* ((env      (if (pair? opt-env) (car opt-env) '()))
+         (v-now    (eval-with-now-oracle-opt expr env *ctfe-default-step-limit* *ctfe-default-depth-limit*))
+         (v-case-a (case-a-compositional-eval expr env))
+         (v-case-b (case-b-meta-tracing-jit-eval expr env))
+         (v-case-c (case-c-offline-futamura-cogen-eval expr env))
+         (all-eq?  (and (equal? v-now v-case-a)
+                        (equal? v-case-a v-case-b)
+                        (equal? v-case-b v-case-c))))
+    (list all-eq? v-now v-case-a v-case-b v-case-c)))
