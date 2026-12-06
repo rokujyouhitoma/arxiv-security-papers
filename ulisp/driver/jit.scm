@@ -677,7 +677,12 @@
     (define-syntax write-string
       (syntax-rules ()
         ((write-string s) (port-write-string s (current-output-port)))
-        ((write-string s p) (port-write-string s p))))
+        ((write-string s p) (port-write-string s p))
+        ((write-string s p start)
+         (let ((str s))
+           (port-write-string-range str p start (string-length str))))
+        ((write-string s p start end)
+         (port-write-string-range s p start end))))
     (define-syntax write-bytevector
       (syntax-rules ()
         ((write-bytevector bv)
@@ -711,6 +716,10 @@
       (syntax-rules ()
         ((read-line) (port-read-line (current-input-port)))
         ((read-line p) (port-read-line p))))
+    (define-syntax read-string
+      (syntax-rules ()
+        ((read-string k) (port-read-string k (current-input-port)))
+        ((read-string k p) (port-read-string k p))))
     (define-syntax read-u8
       (syntax-rules ()
         ((read-u8) (port-read-u8 (current-input-port)))
@@ -719,6 +728,10 @@
       (syntax-rules ()
         ((peek-u8) (port-peek-u8 (current-input-port)))
         ((peek-u8 p) (port-peek-u8 p))))
+    (define-syntax read-bytevector
+      (syntax-rules ()
+        ((read-bytevector k) (port-read-bytevector k (current-input-port)))
+        ((read-bytevector k p) (port-read-bytevector k p))))
     (define-syntax char-ready?
       (syntax-rules ()
         ((char-ready?) (port-char-ready? (current-input-port)))
@@ -734,6 +747,9 @@
     (define-syntax eqv?
       (syntax-rules ()
         ((_ a b) (%eqv? a b))))
+    (define-syntax equal?
+      (syntax-rules ()
+        ((_ a b) (%eval-equal? a b))))
     (define-syntax number?
       (syntax-rules ()
         ((_ x) (%number? x))))
@@ -994,7 +1010,7 @@
             port-read-u8 port-peek-u8 port-char-ready? port-u8-ready?
             port-read-bytevector port-read-bytevector! port-open?
             string->number-core %number? %complex? %real? %rational? %integer?
-            %exact? %inexact? %exact-integer? %eqv?
+            %exact? %inexact? %exact-integer? %eqv? %eval-equal?
             bytevector-copy-range bytevector-copy-range! bytevector-append2
             string-copy-range string-copy-range! string-fill-range!
             vector-copy-range vector-copy-range! make-vector-fill make-bytevector-fill
@@ -1010,30 +1026,60 @@
     (lambda (e env) (%eval-core e '() env))))
   (let* ((flat-forms (cng-flatten-begins forms))
          (sess (cng-make-session))
-         (_seed (cng-seed-r7rs-core! sess))
-         (res (cng-eval-program! sess flat-forms))
-         (err? (case-a-error? res))
-         (stats (cng-session-stats sess)))
-    (if (not quiet?)
-        (begin
-          (display "=> Result: ")
-          (write res)
-          (newline)
-          (display " [CNG Native Stats] hits=")
-          (display (cdr (assq 'cache-hits stats)))
-          (display " misses=")
-          (display (cdr (assq 'cache-misses stats)))
-          (display " code-bytes=")
-          (display (cdr (assq 'total-code-bytes stats)))
-          (newline))
-        (begin
-          (write res)
-          (newline)))
-    (flush-output-port)
-    (cng-close-session! sess)
-    (if err?
-        (exit 1)
-        0)))
+         (ssot-env-box (cons #f '()))
+         (synced-box (cons '() '()))
+         (fallback-fn
+          (lambda (s expr raw-env-alist)
+            (let ((senv (or (car ssot-env-box)
+                            (let ((e (make-interaction-environment)))
+                              (eval '(define (test-begin . o) #t) e)
+                              (eval '(define (test-end . o) #t) e)
+                              (set-car! ssot-env-box e)
+                              e))))
+              (let sync ((bs raw-env-alist))
+                (if (pair? bs)
+                    (let* ((sym (caar bs))
+                           (val (cdar bs)))
+                      (if (not (memq sym '(test-begin test-end)))
+                          (let ((prev (assq sym (car synced-box))))
+                            (if (not (and prev (eq? (cdr prev) val)))
+                                (begin
+                                  (if (and (pair? val) (eq? (car val) '%case-a-lambda))
+                                      (eval (list 'define sym (list 'lambda (cadr val) (caddr val))) senv)
+                                      (%r7rs-env-define! senv sym val))
+                                  (set-car! synced-box (cons (cons sym val) (car synced-box)))))))
+                      (sync (cdr bs)))))
+              (eval expr senv))))
+         (_seed (cng-seed-r7rs-core! sess)))
+    (cng-set-ssot-fallback-hook! fallback-fn)
+    (let* ((res (guard (ex (else
+                            (cng-set-ssot-fallback-hook! #f)
+                            (cng-close-session! sess)
+                            (raise ex)))
+                  (cng-eval-program! sess flat-forms)))
+           (err? (case-a-error? res))
+           (stats (cng-session-stats sess)))
+      (cng-set-ssot-fallback-hook! #f)
+      (if (not quiet?)
+          (begin
+            (display "=> Result: ")
+            (write res)
+            (newline)
+            (display " [CNG Native Stats] hits=")
+            (display (cdr (assq 'cache-hits stats)))
+            (display " misses=")
+            (display (cdr (assq 'cache-misses stats)))
+            (display " code-bytes=")
+            (display (cdr (assq 'total-code-bytes stats)))
+            (newline))
+          (begin
+            (write res)
+            (newline)))
+      (flush-output-port)
+      (cng-close-session! sess)
+      (if err?
+          (exit 1)
+          0))))
 
 (define *ssot-fuel-exhausted-token* (cons '%ssot-fuel-exhausted '()))
 

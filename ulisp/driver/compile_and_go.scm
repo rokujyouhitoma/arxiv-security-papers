@@ -22,6 +22,23 @@
 (define *cng-pc-counter* (cons 0 '()))
 (define *cng-host-export-map* (cons #f '()))
 (define *cng-host-heap-hooks* (cons #f '()))
+(define *cng-ssot-fallback-hook* (cons #f '()))
+
+(define (cng-set-ssot-fallback-hook! fn)
+  (set-car! *cng-ssot-fallback-hook* fn))
+
+(define (%cng-invoke-ssot-fallback! session expr raw-env-alist)
+  (let ((fn (car *cng-ssot-fallback-hook*)))
+    (if (not (procedure? fn))
+        (error "cng SSOT fallback hook is not registered" expr)
+        (begin
+          (set-car! *cng-ssot-fallback-hook* #f)
+          (let ((res (guard (ex (else
+                                 (set-car! *cng-ssot-fallback-hook* fn)
+                                 (raise ex)))
+                       (fn session expr raw-env-alist))))
+            (set-car! *cng-ssot-fallback-hook* fn)
+            res)))))
 
 (define (cng-set-host-export-map! sym-map)
   (set-car! *cng-host-export-map* sym-map)
@@ -266,8 +283,36 @@
     ((pair? x) (or (%cng-expr-may-output? (car x)) (%cng-expr-may-output? (cdr x))))
     (else #f)))
 
-(define (%cng-compile-native-slab-with-fenv expr env-alist fenv)
-  (let* ((filtered-env (%cng-filter-env-alist expr env-alist))
+(define (%cng-bytevector->list bv)
+  (let ((n (bytevector-length bv)))
+    (let loop ((i (- n 1)) (acc '()))
+      (if (< i 0)
+          acc
+          (loop (- i 1) (cons (bytevector-u8-ref bv i) acc))))))
+
+(define (%cng-normalize-literals x)
+  (cond
+    ((bytevector? x)
+     (if (= (bytevector-length x) 0)
+         '(make-bytevector 0 0)
+         (cons 'bytevector (%cng-bytevector->list x))))
+    ((pair? x)
+     (cond
+       ((and (eq? (car x) 'quote) (pair? (cdr x)) (null? (cddr x)))
+        (if (bytevector? (cadr x))
+            (%cng-normalize-literals (cadr x))
+            x))
+       (else
+        (let ((a (%cng-normalize-literals (car x)))
+              (d (%cng-normalize-literals (cdr x))))
+          (if (and (eq? a (car x)) (eq? d (cdr x)))
+              x
+              (cons a d))))))
+    (else x)))
+
+(define (%cng-compile-native-slab-with-fenv raw-expr env-alist fenv)
+  (let* ((expr (%cng-normalize-literals raw-expr))
+         (filtered-env (%cng-filter-env-alist expr env-alist))
          (wrapped (if (null? filtered-env)
                       expr
                       (case-a-wrap-env-bindings expr filtered-env)))
@@ -277,71 +322,86 @@
                             '(flush-output-port)
                             '__cng_r)
                       wrapped))
-         (comp (%cng-compile-to-asm-lines-with-fenv flushed 'none fenv))
-         (asm-lines (cadr comp))
          (slab-box (cons #f '()))
          (len-box (cons 0 '()))
-         (alloc-cb
-          (lambda (rx-len rw-len total-len)
-            (if (or (<= rx-len 0) (> rx-len *cng-max-code-bytes*)
-                    (<= total-len 0) (> total-len *cng-max-slab-bytes*))
-                (list '%cng-error
-                      (make-case-a-error 'cng-code-limit
-                                         "CWE-400: Compile-and-Go slab size exceeds bound"
-                                         total-len))
-                (let* ((slab-ptr (sys-mmap-32bit total-len))
-                       (slab-addr (%to-fixnum slab-ptr)))
-                  (if (<= slab-addr 0)
-                      (list '%cng-error
-                            (make-case-a-error 'cng-mmap-error
-                                               "sys-mmap-32bit failed for JIT slab"
-                                               slab-addr))
-                      (begin
-                        (set-car! slab-box slab-ptr)
-                        (set-car! len-box total-len)
-                        (list '%cng-slab slab-ptr slab-addr)))))))
-         (asm-res (assemble-x86-lines-at-base-with-externs
-                   asm-lines alloc-cb (car *cng-host-export-map*))))
-    (if (and (pair? asm-res)
-             (memq (car asm-res) '(%cng-error %asm-unresolved-symbol %asm-reloc-overflow)))
-        (begin
-          (if (and (car slab-box) (> (car len-box) 0))
-              (sys-munmap (car slab-box) (car len-box)))
-          (if (eq? (car asm-res) '%cng-error)
-              asm-res
-              (list '%cng-error
-                    (make-case-a-error 'cng-reloc-error
-                                       (if (eq? (car asm-res) '%asm-unresolved-symbol)
-                                           "CWE-829: Unresolved external symbol in JIT slab"
-                                           "JIT slab 32-bit relocation overflow")
-                                       (cadr asm-res)))))
-        (let* ((slab-ptr (car slab-box))
-               (total-len (car len-box))
-               (text-bv (list-ref asm-res 0))
-               (rodata-bv (list-ref asm-res 1))
-               (data-bv (list-ref asm-res 2))
-               (entry-off (list-ref asm-res 4))
-               (rx-len (list-ref asm-res 5))
-               (heap-limit-off (list-ref asm-res 7))
-               (final-r12-off (list-ref asm-res 8)))
-          (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
-          (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
-          (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
-          (let ((mret (sys-mprotect slab-ptr rx-len 5)))
-            (if (not (= mret 0))
-                (begin
-                  (sys-munmap slab-ptr total-len)
-                  (list '%cng-error
-                        (make-case-a-error 'cng-mprotect-error
-                                           "sys-mprotect(RX) failed for JIT slab"
-                                           mret)))
-                (list '%cng-native-compiled
-                      slab-ptr
-                      total-len
-                      entry-off
-                      text-bv
-                      heap-limit-off
-                      final-r12-off)))))))
+         (prev-sup (car *compiler-suppress-diagnostics*))
+         (suppress? (if (procedure? (car *cng-ssot-fallback-hook*)) #t prev-sup)))
+    (set-car! *compiler-suppress-diagnostics* suppress?)
+    (let ((compile-out
+           (guard (ex (else
+                       (set-car! *compiler-suppress-diagnostics* prev-sup)
+                       (if (and (car slab-box) (> (car len-box) 0))
+                           (sys-munmap (car slab-box) (car len-box)))
+                       (list '%cng-error
+                             (make-case-a-error 'cng-compile-error
+                                                "Compile-and-Go native compilation failed"
+                                                ex))))
+             (let* ((comp (%cng-compile-to-asm-lines-with-fenv flushed 'none fenv))
+                    (asm-lines (cadr comp))
+                    (alloc-cb
+                     (lambda (rx-len rw-len total-len)
+                       (if (or (<= rx-len 0) (> rx-len *cng-max-code-bytes*)
+                               (<= total-len 0) (> total-len *cng-max-slab-bytes*))
+                           (list '%cng-error
+                                 (make-case-a-error 'cng-code-limit
+                                                    "CWE-400: Compile-and-Go slab size exceeds bound"
+                                                    total-len))
+                           (let* ((slab-ptr (sys-mmap-32bit total-len))
+                                  (slab-addr (%to-fixnum slab-ptr)))
+                             (if (<= slab-addr 0)
+                                 (list '%cng-error
+                                       (make-case-a-error 'cng-mmap-error
+                                                          "sys-mmap-32bit failed for JIT slab"
+                                                          slab-addr))
+                                 (begin
+                                   (set-car! slab-box slab-ptr)
+                                   (set-car! len-box total-len)
+                                   (list '%cng-slab slab-ptr slab-addr)))))))
+                    (asm-res (assemble-x86-lines-at-base-with-externs
+                              asm-lines alloc-cb (car *cng-host-export-map*))))
+               (set-car! *compiler-suppress-diagnostics* prev-sup)
+               (if (and (pair? asm-res)
+                        (memq (car asm-res) '(%cng-error %asm-unresolved-symbol %asm-reloc-overflow)))
+                   (begin
+                     (if (and (car slab-box) (> (car len-box) 0))
+                         (sys-munmap (car slab-box) (car len-box)))
+                     (if (eq? (car asm-res) '%cng-error)
+                         asm-res
+                         (list '%cng-error
+                               (make-case-a-error 'cng-reloc-error
+                                                  (if (eq? (car asm-res) '%asm-unresolved-symbol)
+                                                      "CWE-829: Unresolved external symbol in JIT slab"
+                                                      "JIT slab 32-bit relocation overflow")
+                                                  (cadr asm-res)))))
+                   (let* ((slab-ptr (car slab-box))
+                          (total-len (car len-box))
+                          (text-bv (list-ref asm-res 0))
+                          (rodata-bv (list-ref asm-res 1))
+                          (data-bv (list-ref asm-res 2))
+                          (entry-off (list-ref asm-res 4))
+                          (rx-len (list-ref asm-res 5))
+                          (heap-limit-off (list-ref asm-res 7))
+                          (final-r12-off (list-ref asm-res 8)))
+                     (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
+                     (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
+                     (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
+                     (let ((mret (sys-mprotect slab-ptr rx-len 5)))
+                       (if (not (= mret 0))
+                           (begin
+                             (sys-munmap slab-ptr total-len)
+                             (list '%cng-error
+                                   (make-case-a-error 'cng-mprotect-error
+                                                      "sys-mprotect(RX) failed for JIT slab"
+                                                      mret)))
+                           (list '%cng-native-compiled
+                                 slab-ptr
+                                 total-len
+                                 entry-off
+                                 text-bv
+                                 heap-limit-off
+                                 final-r12-off)))))))))
+      (set-car! *compiler-suppress-diagnostics* prev-sup)
+      compile-out)))
 
 (define (%cng-compile-native-slab expr env-alist)
   (%cng-compile-native-slab-with-fenv expr env-alist #f))
@@ -450,89 +510,147 @@
                           (iloop (cdr isets))))))
               (%cng-make-stats #t #f 0 'none #f #f))
         (if (and (pair? expr)
-                 (memq (car expr) '(define define-syntax set!)))
-            (let* ((fenv (%cng-session-fenv session))
-                   (handled-expr
-                    (if (and (car *cng-native-exec-enabled*)
-                             (eq? (car expr) 'define)
-                             (pair? (cdr expr))
-                             (symbol? (cadr expr))
-                             (pair? (cddr expr))
-                             (null? (cdddr expr))
-                             (not (and (pair? (caddr expr))
-                                       (eq? (car (caddr expr)) 'lambda))))
-                        (let ((rhs-val (cng-eval! session (caddr expr) opts)))
-                          (if (case-a-error? rhs-val)
-                              rhs-val
-                              (list 'define (cadr expr)
-                                    (if (or (number? rhs-val)
-                                            (boolean? rhs-val)
-                                            (char? rhs-val)
-                                            (string? rhs-val))
-                                        rhs-val
-                                        (list 'quote rhs-val)))))
-                        expr))
-                   (_seed-syn (if (and fenv
-                                       (not (case-a-error? handled-expr))
-                                       (pair? handled-expr)
-                                       (eq? (car handled-expr) 'define-syntax))
-                                  (frontend-env-seed-macros! fenv (list handled-expr))
-                                  #f))
-                   (top-res (if (case-a-error? handled-expr)
-                                handled-expr
-                                (case-a-handle-mutable-top-form
-                                 handled-expr r7rs-env 'tier3-vm *ctfe-default-step-limit* *ctfe-default-depth-limit*))))
-              (%cng-make-stats top-res #f 0 'none #f #f))
-            (let* ((fenv (%cng-session-fenv session))
-                   (expanded (case-a-r7rs-env-expand-macros expr r7rs-env))
-                   (raw-env-alist (case-a-r7rs-env->alist r7rs-env))
-                   (env-alist (if (car *cng-native-exec-enabled*)
-                                  (%cng-filter-env-alist expanded raw-env-alist)
-                                  raw-env-alist))
-                   (cache-key (sbi-canonical-expr->string (list expanded env-alist)))
-                   (cached (%cng-cache-lookup session cache-key)))
+                 (if (car *cng-native-exec-enabled*)
+                     (memq (car expr) '(define define-syntax set! define-values define-record-type))
+                     (memq (car expr) '(define define-syntax set!))))
+            (let ((fenv (%cng-session-fenv session)))
               (if (car *cng-native-exec-enabled*)
-                  (if (and cached (eq? (car cached) '%cng-native-compiled))
-                      (let* ((text-bv (list-ref cached 4))
-                             (val (%cng-exec-native-slab! session cached)))
-                        (set-car! (%cng-session-hits-box session)
-                                  (+ (car (%cng-session-hits-box session)) 1))
-                        (%cng-make-stats val #t (bytevector-length text-bv) *JIT-BUFFER-STATUS-EXECUTABLE* #f text-bv))
-                      (let ((compiled (%cng-compile-native-slab-with-fenv expanded env-alist fenv)))
-                        (if (eq? (car compiled) '%cng-error)
-                            (%cng-make-stats (cadr compiled) #f 0 'none #f #f)
-                            (let* ((text-bv (list-ref compiled 4))
-                                   (code-len (bytevector-length text-bv))
-                                   (val (%cng-exec-native-slab! session compiled)))
-                              (set-car! (%cng-session-misses-box session)
-                                        (+ (car (%cng-session-misses-box session)) 1))
-                              (set-car! (%cng-session-bytes-box session)
-                                        (+ (car (%cng-session-bytes-box session)) code-len))
-                              (%cng-cache-insert! session cache-key compiled)
-                              (%cng-make-stats val #f code-len *JIT-BUFFER-STATUS-EXECUTABLE* #f text-bv)))))
-                  (if cached
-                      (let* ((vm-lir (cadr cached))
-                             (text-bv (caddr cached))
-                             (jit-buf (cadddr cached))
-                             (val (case-a-eval-tier3-vm-from-lir vm-lir vm-fuel)))
-                        (set-car! (%cng-session-hits-box session)
-                                  (+ (car (%cng-session-hits-box session)) 1))
-                        (%cng-make-stats val #t (bytevector-length text-bv) (jit-buffer-status jit-buf) vm-lir text-bv))
-                      (let* ((pc (%cng-next-pc!))
-                             (compiled (%cng-compile-expr-in-memory-with-fenv expanded env-alist pc fenv)))
-                        (if (eq? (car compiled) '%cng-error)
-                            (%cng-make-stats (cadr compiled) #f 0 'none #f #f)
-                            (let* ((vm-lir (cadr compiled))
-                                   (text-bv (caddr compiled))
-                                   (jit-buf (cadddr compiled))
-                                   (code-len (bytevector-length text-bv))
+                  (let ((head (car expr)))
+                    (cond
+                      ((memq head '(define-values define-record-type))
+                       (if (procedure? (car *cng-ssot-fallback-hook*))
+                           (let ((fb-val (%cng-invoke-ssot-fallback! session expr (case-a-r7rs-env->alist r7rs-env))))
+                             (%cng-make-stats fb-val #f 0 'ssot-fallback #f #f))
+                           (%cng-make-stats
+                            (make-case-a-error 'cng-unsupported-top-form
+                                               "Top-level syntax requires SSOT fallback hook"
+                                               head)
+                            #f 0 'none #f #f)))
+                      ((eq? head 'define-syntax)
+                       (let ((syn-res
+                              (guard (ex (else (list '%cng-syn-err ex)))
+                                (if fenv (frontend-env-seed-macros! fenv (list expr)))
+                                (case-a-r7rs-env-define-macro! r7rs-env (cadr expr) (caddr expr))
+                                (cadr expr))))
+                         (if (and (pair? syn-res) (eq? (car syn-res) '%cng-syn-err))
+                             (if (procedure? (car *cng-ssot-fallback-hook*))
+                                 (%cng-make-stats (%cng-invoke-ssot-fallback! session expr (case-a-r7rs-env->alist r7rs-env))
+                                                  #f 0 'ssot-fallback #f #f)
+                                 (error "define-syntax failed" (cadr syn-res)))
+                             (%cng-make-stats syn-res #f 0 'none #f #f))))
+                      ((eq? head 'define)
+                       (let ((target (cadr expr)))
+                         (cond
+                           ((pair? target)
+                            (let* ((fn-name (car target))
+                                   (params (cdr target))
+                                   (body-forms (cddr expr))
+                                   (body (if (= (length body-forms) 1) (car body-forms) (cons 'begin body-forms))))
+                              (case-a-r7rs-env-define! r7rs-env fn-name (list '%case-a-lambda params body))
+                              (%cng-make-stats fn-name #f 0 'none #f #f)))
+                           ((and (symbol? target)
+                                 (pair? (cddr expr))
+                                 (null? (cdddr expr))
+                                 (pair? (caddr expr))
+                                 (eq? (car (caddr expr)) 'lambda)
+                                 (pair? (cdr (caddr expr)))
+                                 (pair? (cddr (caddr expr))))
+                            (let* ((lam (caddr expr))
+                                   (params (cadr lam))
+                                   (body-forms (cddr lam))
+                                   (body (if (= (length body-forms) 1) (car body-forms) (cons 'begin body-forms))))
+                              (case-a-r7rs-env-define! r7rs-env target (list '%case-a-lambda params body))
+                              (%cng-make-stats target #f 0 'none #f #f)))
+                           ((and (symbol? target) (pair? (cddr expr)) (null? (cdddr expr)))
+                            (let ((rhs-val (cng-eval! session (caddr expr) opts)))
+                              (if (case-a-error? rhs-val)
+                                  (%cng-make-stats rhs-val #f 0 'none #f #f)
+                                  (begin
+                                    (case-a-r7rs-env-define! r7rs-env target rhs-val)
+                                    (%cng-make-stats target #f 0 'none #f #f)))))
+                           (else
+                            (if (procedure? (car *cng-ssot-fallback-hook*))
+                                (%cng-make-stats (%cng-invoke-ssot-fallback! session expr (case-a-r7rs-env->alist r7rs-env))
+                                                 #f 0 'ssot-fallback #f #f)
+                                (%cng-make-stats
+                                 (make-case-a-error 'cng-invalid-define "Malformed top-level define" expr)
+                                 #f 0 'none #f #f))))))
+                      (else ;; set!
+                       (let ((rhs-val (cng-eval! session (caddr expr) opts)))
+                         (if (case-a-error? rhs-val)
+                             (%cng-make-stats rhs-val #f 0 'none #f #f)
+                             (%cng-make-stats (case-a-r7rs-env-set! r7rs-env (cadr expr) rhs-val)
+                                              #f 0 'none #f #f))))))
+                  (let* ((_seed-syn (if (eq? (car expr) 'define-syntax)
+                                        (if fenv (frontend-env-seed-macros! fenv (list expr)) #f)
+                                        #f))
+                         (top-res (case-a-handle-mutable-top-form
+                                   expr r7rs-env 'tier3-vm *ctfe-default-step-limit* *ctfe-default-depth-limit*)))
+                    (%cng-make-stats top-res #f 0 'none #f #f))))
+            (let* ((fenv (%cng-session-fenv session))
+                   (expanded (guard (ex (else (list '%cng-macro-error ex)))
+                               (case-a-r7rs-env-expand-macros expr r7rs-env))))
+              (if (and (pair? expanded) (eq? (car expanded) '%cng-macro-error))
+                  (if (and (car *cng-native-exec-enabled*)
+                           (procedure? (car *cng-ssot-fallback-hook*)))
+                      (%cng-make-stats (%cng-invoke-ssot-fallback! session expr (case-a-r7rs-env->alist r7rs-env))
+                                       #f 0 'ssot-fallback #f #f)
+                      (error "Macro expansion failed" (cadr expanded)))
+                  (let* ((norm-expanded (%cng-normalize-literals expanded))
+                         (raw-env-alist (case-a-r7rs-env->alist r7rs-env))
+                         (env-alist (if (car *cng-native-exec-enabled*)
+                                        (%cng-filter-env-alist norm-expanded raw-env-alist)
+                                        raw-env-alist))
+                         (cache-key (sbi-canonical-expr->string (list norm-expanded env-alist)))
+                         (cached (%cng-cache-lookup session cache-key)))
+                    (if (car *cng-native-exec-enabled*)
+                        (if (and cached (eq? (car cached) '%cng-native-compiled))
+                            (let* ((text-bv (list-ref cached 4))
+                                   (val (%cng-exec-native-slab! session cached)))
+                              (set-car! (%cng-session-hits-box session)
+                                        (+ (car (%cng-session-hits-box session)) 1))
+                              (%cng-make-stats val #t (bytevector-length text-bv) *JIT-BUFFER-STATUS-EXECUTABLE* #f text-bv))
+                            (let ((compiled (%cng-compile-native-slab-with-fenv norm-expanded env-alist fenv)))
+                              (if (eq? (car compiled) '%cng-error)
+                                  (let ((err (cadr compiled)))
+                                    (if (and (procedure? (car *cng-ssot-fallback-hook*))
+                                             (not (memq (case-a-error-code err)
+                                                        '(cng-code-limit cng-mmap-error cng-mprotect-error))))
+                                        (%cng-make-stats (%cng-invoke-ssot-fallback! session expr raw-env-alist)
+                                                         #f 0 'ssot-fallback #f #f)
+                                        (%cng-make-stats err #f 0 'none #f #f)))
+                                  (let* ((text-bv (list-ref compiled 4))
+                                         (code-len (bytevector-length text-bv))
+                                         (val (%cng-exec-native-slab! session compiled)))
+                                    (set-car! (%cng-session-misses-box session)
+                                              (+ (car (%cng-session-misses-box session)) 1))
+                                    (set-car! (%cng-session-bytes-box session)
+                                              (+ (car (%cng-session-bytes-box session)) code-len))
+                                    (%cng-cache-insert! session cache-key compiled)
+                                    (%cng-make-stats val #f code-len *JIT-BUFFER-STATUS-EXECUTABLE* #f text-bv)))))
+                        (if cached
+                            (let* ((vm-lir (cadr cached))
+                                   (text-bv (caddr cached))
+                                   (jit-buf (cadddr cached))
                                    (val (case-a-eval-tier3-vm-from-lir vm-lir vm-fuel)))
-                              (set-car! (%cng-session-misses-box session)
-                                        (+ (car (%cng-session-misses-box session)) 1))
-                              (set-car! (%cng-session-bytes-box session)
-                                        (+ (car (%cng-session-bytes-box session)) code-len))
-                              (%cng-cache-insert! session cache-key compiled)
-                              (%cng-make-stats val #f code-len (jit-buffer-status jit-buf) vm-lir text-bv))))))))))))
+                              (set-car! (%cng-session-hits-box session)
+                                        (+ (car (%cng-session-hits-box session)) 1))
+                              (%cng-make-stats val #t (bytevector-length text-bv) (jit-buffer-status jit-buf) vm-lir text-bv))
+                            (let* ((pc (%cng-next-pc!))
+                                   (compiled (%cng-compile-expr-in-memory-with-fenv norm-expanded env-alist pc fenv)))
+                              (if (eq? (car compiled) '%cng-error)
+                                  (%cng-make-stats (cadr compiled) #f 0 'none #f #f)
+                                  (let* ((vm-lir (cadr compiled))
+                                         (text-bv (caddr compiled))
+                                         (jit-buf (cadddr compiled))
+                                         (code-len (bytevector-length text-bv))
+                                         (val (case-a-eval-tier3-vm-from-lir vm-lir vm-fuel)))
+                                    (set-car! (%cng-session-misses-box session)
+                                              (+ (car (%cng-session-misses-box session)) 1))
+                                    (set-car! (%cng-session-bytes-box session)
+                                              (+ (car (%cng-session-bytes-box session)) code-len))
+                                    (%cng-cache-insert! session cache-key compiled)
+                                    (%cng-make-stats val #f code-len (jit-buffer-status jit-buf) vm-lir text-bv))))))))))))))
 
 (define (cng-eval! session expr . opt-opts)
   (let* ((opts (if (pair? opt-opts) (car opt-opts) '()))
