@@ -23,6 +23,9 @@
 (register-sast-rule! 'PROOF-CUTPOINT-FAIL  "CWE-345" "Loop Cut Point or Relational Invariant Verification Failed" "")
 (register-sast-rule! 'PROOF-OBS-SPEC-FAIL  "CWE-20"  "Invalid or Unknown ABI ObsSpec in Proof Kernel" "")
 (register-sast-rule! 'AXIOM-EQUIV-CEX      "CWE-345" "Bitvector Counterexample Found for Equivalence Obligation" "")
+(register-sast-rule! 'AXIOM-SEC-001        "CWE-787" "LIR Stack Out-of-Bounds / Unbalanced Stack Modification" "")
+(register-sast-rule! 'AXIOM-SEC-002        "CWE-94"  "Unauthorized Managed/GC Opcode or Indirect Control-Flow Target in L_lir_core" "")
+(register-sast-rule! 'AXIOM-SEC-003        "CWE-208" "Secret-Dependent Branch or Memory Access (Constant-Time Violation)" "")
 
 ;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))
@@ -843,6 +846,15 @@
         "Cannot certify TotalEquiv on loop without define/total seal or loop certificate"
         "Provide a define-equiv-certificate or define/total termination witness."
         '(total-equiv termination) fn-name))
+      ((eq? reason 'security-violation)
+       (let ((sec-code (if (and (pair? detail) (symbol? (car detail)))
+                           (car detail)
+                           'AXIOM-SEC-001)))
+         (%equiv-report-counterexample!
+          sec-code opt-insts
+          "L_lir_core security / ABI safety or constant-time invariant violated"
+          "Remove below-frame writes, managed opcodes, unauthorized jumps, or :secret-dependent branches/loads."
+          '(total-equiv security) detail)))
       (else
        (%equiv-report-counterexample!
         'PROOF-EQUIV-FAIL opt-insts
