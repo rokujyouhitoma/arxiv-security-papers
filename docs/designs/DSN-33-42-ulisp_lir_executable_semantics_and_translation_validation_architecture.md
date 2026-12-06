@@ -10,6 +10,7 @@
   - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
   - [[DSN-33-45] ULisp コンパイラ内蔵 SAST / DAST・多層差分オラクル ＆ ハードニング C99 パイプラインアーキテクチャ設計書](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)
+  - [[DSN-33-46] ULisp コンパイラ内蔵証明検証器（Lean 型契約・機能等価性検証 ＆ Verified AI Superoptimization）アーキテクチャ設計書](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価基盤 設計仕様書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **対象サブシステム**: `ulisp/vm/lir_interpreter.scm`, `ulisp/lir/lir_semantics.scm`, `ulisp/lir/lir_verifier.scm`
 - **関連正典仕様**: [ULisp Canonical 低レベル IR (LIR) 正典仕様書](../../ulisp/docs/spec_lir.md) / [テスト実行ガイド](../../ulisp/docs/guide_testing.md)
@@ -28,7 +29,7 @@ ULisp は [fuzz_lir_differential.scm](../../ulisp/tests/fuzz_lir_differential.sc
 | **書換え規則の網羅検証不在** | Pass `133` や [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm) の局所書換えが全入力・全フラグ（`ZF`/`SF`/`OF`/`CF`）について等価であるかの網羅的裏付けがない。 |
 | **未定義動作 (UB) モデルの未定義** | C99 の符号付きオーバーフローやシフト範囲外、Scheme の 2 の補数ラップアラウンドに対する `%poison` / 即時 `%ub` の境界が未明文化で、LICM（[#976](../issues/closed/976-implement-ssa-loop-analysis-and-licm-pass.md)）や GVN（[#973](../issues/closed/973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md)）の健全性基準が曖昧。 |
 
-本設計書では、外部ツールチェイン非依存（Zero-Dependency セルフホスト原則）を維持しつつ段階的に形式検証へ近づける 4 段構成のアーキテクチャを定義する。なお、本仕様が担う「LIR 実行可能形式意味論・参照 VM・パス単位翻訳検証」を土台とし、フロントエンド表層 CST 監査・共通 MIR テイント追跡・PEG ファジング・Pass 160 ハードニング C99 出力を統合したコンパイラ内蔵 SAST/DAST 全体仕様は **[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)** に分離・正本化する。
+本設計書では、外部ツールチェイン非依存（Zero-Dependency セルフホスト原則）を維持しつつ段階的に形式検証へ近づける 4 段構成のアーキテクチャを定義する。なお、本仕様が担う「LIR 実行可能形式意味論・参照 VM・パス単位翻訳検証」を土台とし、フロントエンド表層 CST 監査・共通 MIR テイント追跡・PEG ファジング・Pass 160 ハードニング C99 出力を統合したコンパイラ内蔵 SAST/DAST 全体仕様は **[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)** に、また Lean 言語の概念をベースとした契約検証・記号実行による静的機能等価性検証および Verified AI Superoptimization の全体仕様は **[DSN-33-46](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)** にそれぞれ分離・正本化する。
 
 ---
 
@@ -163,7 +164,7 @@ Pass `133`（`133b` ウィンドウ / `133c` 拡張畳み込み）および Pass
 3. **GC スタックマップ生存ポインタチェッカー (`verify-safepoint-stackmaps`)**:
    全 `%safepoint` 命令で生存解析上ライブな管理ポインタ集合と生成された `stackmaps` ビットマップとの包含一致を検証する。
 
-> **非目標 (Non-Goals)**: CompCert のような Coq / Lean によるコンパイラ本体の完全機械化証明（定理証明器上への全コンパイラ再実装）は、保守コストおよびセルフホスト制約・外部依存ゼロ原則と相容れないため採用しない。外部証明支援系を用いるとしても、LIR コア意味論（§2）の小サブセットを照合する補助仕様に留める。
+> **非目標 (Non-Goals)**: CompCert のような Coq / Lean によるコンパイラ本体の完全機械化証明（定理証明器上への全コンパイラ再実装）は、保守コストおよびセルフホスト制約・外部依存ゼロ原則と相容れないため採用しない。外部証明支援系を用いるとしても、LIR コア意味論（§2）の小サブセットを照合する補助仕様に留める（なお、純粋 Scheme で完結する内蔵 Lean 型契約・静的機能等価性証明検証器の詳細は [DSN-33-46](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md) を参照）。
 
 ---
 

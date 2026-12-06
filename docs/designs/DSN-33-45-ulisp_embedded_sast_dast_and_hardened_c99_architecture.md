@@ -13,6 +13,7 @@
   - [DSN-33-42 (LIR 実行可能形式意味論・参照 VM・翻訳検証)](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)
   - [DSN-33-43 (3 方式統合 Scheme インタプリタ・四重オラクル)](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [DSN-33-44 (Lua C コードベース ＆ セルフホスト実証)](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [DSN-33-46 (内蔵証明検証器：Lean 型契約・機能等価性 ＆ AI Superopt)](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)
 - **関連 Issue**:
   - [Issue #993 (Self-SAST 品質ゲート：Fused attopass ＆ SARIF)](../issues/closed/993-implement-self-sast-fused-attopass-and-sarif-gate.md) *(実装済み基盤)*
   - [Issue #996 (Self-DAST 品質ゲート：PEG ファザー・3 重差分オラクル・Shrinker)](../issues/closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md) *(実装済み基盤)*
@@ -120,7 +121,7 @@ ULisp の全フロントエンド（R7RS Scheme、ALisp、C99、Python サブセ
   - `SAST-CSP-001`: ステージ多相評価（Cross-Stage Persistence）におけるクロージャ／ボックス／継続の越境リフト禁止。
 - **二重マシン可読出力**: `--self-sast` 起動時、`--diag-format=human|sexpr|sarif` および `--sarif-out <path>` により、構造化 S 式および OASIS SARIF 2.1.0 JSON を生成する（パス走査防止と JSON エスケープ適用済み）。
 - **低レベル LIR 検証（[lir_verifier.scm](../../ulisp/lir/lir_verifier.scm)）**: Managed Dialect 命令（`%alloc`, `%managed-write-barrier`, `%capture-cc` 等）の Core LIR への残留ゼロ検証および生メモリ演算・レジスタ契約検証を実施。
-- **契約・証明検証器（[proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm)）**: 偽造不能トークン `*proof-seal-cap*`（`eq?` 検証、`PROOF-CWE-807`）に基づく `define/total` 停止性証明、`define-theorem` 検証、配列境界チェック省略封緘（`:bounds-checked`）、および CTFE `:terminating` 証明を統合済み。
+- **契約・証明検証器連携（[proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm) / [DSN-33-46](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)）**: 偽造不能トークン `*proof-seal-cap*`（`eq?` 検証、`PROOF-CWE-807`）を契約境界として `define/total` 停止性証明、`define-theorem` 検証、配列境界チェック省略封緘（`:bounds-checked`）、および CTFE `:terminating` 証明を疎結合連携済み。
 
 ### 2.2 拡張アーキテクチャ：表層 CST × 共通 MIR テイント × Proof-Guided 計装
 
@@ -143,7 +144,7 @@ ULisp の全フロントエンド（R7RS Scheme、ALisp、C99、Python サブセ
 - **クロス言語追跡**: Scheme/DSL 側で汚染された変数が C99 関数（または逆方向）へ FFI 経由で渡された場合も、同一の `L_mir_ssa` 値フローグラフ上で到達可能性を 1 度だけ解析して検知する。
 
 #### Layer 3: SAST 駆動の選択的計装（Proof-Guided Instrumentation）
-SAST と証明検証器（[proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm)）を密結合し、セキュリティと実行性能を両立する。
+SAST と証明検証器（[proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm)、詳細は [DSN-33-46](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)）を `*proof-seal-cap*` 契約経由で疎結合に連携させ、セキュリティと実行性能を両立する。
 - **証明済み安全箇所**: `define/total`・`define/verified`・区間解析により境界内／非オーバーフロー／停止性が静的に証明された箇所には `:bounds-checked` / `:terminating` 封緘を付与し、**実行時チェックをゼロオーバーヘッドで省略**する。
 - **未証明・テイント到達箇所**: 証明に失敗した箇所、または外部テイントが到達しうる Sink にのみ、選択的に境界検査・整数オーバーフロー検知・Fuel 減算命令を自動注入する。
 
@@ -246,3 +247,7 @@ ULisp の 3 段階セルフホスティング（[bootstrap.sh](../../ulisp/boots
 | **Phase 1** | **基礎 Self-SAST ＆ Self-DAST 確立**：`define-attopass-suite`（CWE-119/843/400, Self-Host 001〜006, CSP-001）、SARIF 2.1.0 出力、PEG 反転ファザー（15 文法）、3 重差分オラクル＋Shrinker | **完了** ([Issue #993](../issues/closed/993-implement-self-sast-fused-attopass-and-sarif-gate.md), [Issue #996](../issues/closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md)) | `test_self_sast` / `test_self_dast` 全 PASS、違反 0 件 |
 | **Phase 2** | **C99 `frontend-attopass` ＆ MIR クロス言語テイント ＆ Pass 160 ハードニング出力**：表層 C99 監査（CWE-134/190/195）、`dataflow.scm` テイント格子、Proof-Guided 選択的計装、`--emit-hardened-c99` / `--emit-libfuzzer-harness` | **起票・計画中** ([Issue #1015](../issues/1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md)) | クロス言語テイント検出テスト PASS、libFuzzer ハーネス正常ビルド・動作 |
 | **Phase 3** | **ブートストラップ完全閉ループ化 ＆ 四重差分・自動修復**：`bootstrap.sh` への Self-SAST + 時間制限 Self-DAST 必須組込、Pass 160 経由 4 経路差分オラクル＋メタモルフィック摂動、`diagnostic.scm` `(patch ...)` 自動修復ループ | **起票・計画中** ([Issue #1015](../issues/1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md)) | `Stage 2 == Stage 3` 一致＋Self-SAST/Self-DAST ゲート通過、CI 常時回帰ゼロ |
+
+### 5.1 将来の個別製品切り出しを見据えた疎結合設計方針
+
+SAST・DAST（本書 `DSN-33-45`）および証明検証器（[DSN-33-46](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md)）は、まずは ULisp コンパイラ内蔵機能として高速に開発・自己適用を進めるが、将来的にそれぞれ **独立した単体製品（スタンドアロン SAST/DAST ツール、独立検証器）として切り出す可能性が大きい**。そのため、コンパイラ本体とのインターフェースは **共通 IR（`L_mir_ssa` / `L_lir_core`）S 式、`(diagnostic ...)` / SARIF 2.1.0 出力、および `*proof-seal-cap*` 封緘トークン契約** のみに限定し、コンパイラ内部の可変状態へ直接依存しない疎結合構成を維持する（詳細は [DSN-33-46 §5](DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md#5-将来の個別製品切り出しを見据えた疎結合モジュール設計) を参照）。
