@@ -56,10 +56,24 @@
 
 ;; -----------------------------------------------------------------------
 ;; Proto Representation:
-;;   #( %vm-proto name code-vec const-vec arity rest? num-locals max-stack gcache-vec )
+;;   #( %vm-proto name code-vec const-vec arity rest? num-locals max-stack gcache-vec escapes? )
 ;; -----------------------------------------------------------------------
+(define (%vm-code-has-closure? code-vec)
+  (if (not (vector? code-vec))
+      #t
+      (let ((n (vector-length code-vec)))
+        (let loop ((pc 0))
+          (if (>= pc n)
+              #f
+              (let ((op (vector-ref code-vec pc)))
+                (if (not (and (integer? op) (>= op 0) (<= op *vm-op-max*)))
+                    #t
+                    (if (= op *vm-op-closure*)
+                        #t
+                        (loop (+ pc (vm-op-size op)))))))))))
+
 (define (vm-make-proto name code-vec const-vec arity rest? num-locals max-stack)
-  (let ((v (make-vector 9 #f)))
+  (let ((v (make-vector 10 #f)))
     (vector-set! v 0 '%vm-proto)
     (vector-set! v 1 name)
     (vector-set! v 2 code-vec)
@@ -69,11 +83,12 @@
     (vector-set! v 6 num-locals)
     (vector-set! v 7 max-stack)
     (vector-set! v 8 (make-vector (if (vector? const-vec) (vector-length const-vec) 0) #f))
+    (vector-set! v 9 (%vm-code-has-closure? code-vec))
     v))
 
 (define (vm-proto? x)
   (and (vector? x)
-       (= (vector-length x) 9)
+       (= (vector-length x) 10)
        (eq? (vector-ref x 0) '%vm-proto)))
 
 (define (vm-proto-name p)       (vector-ref p 1))
@@ -84,6 +99,7 @@
 (define (vm-proto-num-locals p) (vector-ref p 6))
 (define (vm-proto-max-stack p)  (vector-ref p 7))
 (define (vm-proto-gcache p)     (vector-ref p 8))
+(define (vm-proto-escapes? p)   (vector-ref p 9))
 
 ;; -----------------------------------------------------------------------
 ;; Whitelisted Host Primitive Table (CWE-829 Prevention)

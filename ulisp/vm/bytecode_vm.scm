@@ -11,16 +11,37 @@
 (define *vm-max-call-depth* 4096)
 (define *vm-max-stack-size* 16384)
 
-(define (%vm-make-frame ret-pc p c k gc e rbase)
-  (let ((v (make-vector 7 #f)))
-    (vector-set! v 0 ret-pc)
-    (vector-set! v 1 p)
-    (vector-set! v 2 c)
-    (vector-set! v 3 k)
-    (vector-set! v 4 gc)
-    (vector-set! v 5 e)
-    (vector-set! v 6 rbase)
-    v))
+(define *vm-frame-stride* 5)
+
+(define (%vm-clear-stack-range! stack lo hi)
+  (let loop ((i lo))
+    (if (< i hi)
+        (begin
+          (vector-set! stack i #f)
+          (loop (+ i 1))))))
+
+(define (%vm-grow-vector old new-len)
+  (let ((nv (make-vector new-len #f))
+        (olen (vector-length old)))
+    (let loop ((i 0))
+      (if (< i olen)
+          (begin
+            (vector-set! nv i (vector-ref old i))
+            (loop (+ i 1)))))
+    nv))
+
+(define (%vm-fuel-exhausted! vstate)
+  (set-car! (vector-ref vstate 6) 0)
+  (error "ulisp-vm: fuel limit exceeded" *vm-default-fuel*))
+
+(define (%vm-gref-miss! vstate ci glob-env)
+  (let* ((sym (vector-ref (vector-ref vstate 1) ci))
+         (cell (%r7rs-env-find-cell glob-env sym)))
+    (if cell
+        (begin
+          (vector-set! (vector-ref vstate 2) ci cell)
+          (cdr cell))
+        (error "ulisp-vm: unbound variable" sym))))
 
 (define (vm-make-closure proto env)
   (let ((v (make-vector 3 #f)))
@@ -186,292 +207,454 @@
         (vector-set! (car cur) slot val)
         (loop (cdr cur) (- d 1)))))
 
+(define (%vm-sync-fuel-out! vstate)
+  (set-car! (vector-ref vstate 6) (vector-ref vstate 5)))
+
+(define (%vm-sync-fuel-in! vstate)
+  (vector-set! vstate 5 (car (vector-ref vstate 6))))
+
+(define (%vm-ensure-stack! stack need-sp)
+  (let ((cap (vector-length stack)))
+    (if (<= need-sp (- cap 16))
+        stack
+        (if (> need-sp (- *vm-max-stack-size* 16))
+            (error "ulisp-vm: operand stack limit exceeded" *vm-max-stack-size*)
+            (let ((next-cap (let dbl ((c cap))
+                              (if (>= c *vm-max-stack-size*)
+                                  *vm-max-stack-size*
+                                  (if (> (+ need-sp 256) c)
+                                      (dbl (* c 2))
+                                      c)))))
+              (%vm-grow-vector stack next-cap))))))
+
 ;; -----------------------------------------------------------------------
-;; Flat Bytecode Dispatch Engine (SSA named-let registers)
+;; Flat Bytecode Dispatch Engine (6-reg SSA named-let + binary decode)
+;; vstate: #(cur-proto consts gcache cur-env frames fuel fuel-box)
 ;; -----------------------------------------------------------------------
 (define (vm-execute-proto-with-env proto init-env glob-env fuel-box)
   (let* ((prim-tbl (%vm-init-prim-procs!))
-         (stack (make-vector *vm-max-stack-size* #f))
-         (frames (make-vector 4097 #f)))
+         (init-fuel (car fuel-box))
+         (init-stack (make-vector 512 #f))
+         (init-frames (make-vector (* 64 *vm-frame-stride*) #f))
+         (vstate (vector proto
+                         (vm-proto-consts proto)
+                         (vm-proto-gcache proto)
+                         init-env
+                         init-frames
+                         init-fuel
+                         fuel-box)))
+    (if (<= init-fuel 0)
+        (error "ulisp-vm: fuel limit exceeded" *vm-default-fuel*))
     (let loop ((sp 0)
                (fp 0)
-               (cur-proto proto)
+               (stack init-stack)
                (code (vm-proto-code proto))
-               (consts (vm-proto-consts proto))
-               (gcache (vm-proto-gcache proto))
-               (cur-env init-env)
+               (loc-base -1)
                (pc 0))
-      (let ((f-left (car fuel-box)))
-        (if (<= f-left 0)
-            (error "ulisp-vm: fuel limit exceeded" *vm-default-fuel*)
-            (set-car! fuel-box (- f-left 1))))
-      (if (>= sp (- *vm-max-stack-size* 16))
-          (error "ulisp-vm: operand stack limit exceeded" *vm-max-stack-size*))
       (let ((op (vector-ref code pc)))
-        (cond
-          ;; 0: CONST [const-idx]
-          ((= op 0)
-           (vector-set! stack sp (vector-ref consts (vector-ref code (+ pc 1))))
-           (loop (+ sp 1) fp cur-proto code consts gcache cur-env (+ pc 2)))
-
-          ;; 3: LREF0 [slot]
-          ((= op 3)
-           (vector-set! stack sp (vector-ref (car cur-env) (vector-ref code (+ pc 1))))
-           (loop (+ sp 1) fp cur-proto code consts gcache cur-env (+ pc 2)))
-
-          ;; 4: LSET0 [slot] (leaves value on TOS)
-          ((= op 4)
-           (vector-set! (car cur-env) (vector-ref code (+ pc 1)) (vector-ref stack (- sp 1)))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 2)))
-
-          ;; 1: LREF [depth slot]
-          ((= op 1)
-           (vector-set! stack sp
-                        (%vm-env-walk-ref cur-env (vector-ref code (+ pc 1)) (vector-ref code (+ pc 2))))
-           (loop (+ sp 1) fp cur-proto code consts gcache cur-env (+ pc 3)))
-
-          ;; 2: LSET [depth slot] (leaves value on TOS)
-          ((= op 2)
-           (%vm-env-walk-set! cur-env
-                              (vector-ref code (+ pc 1))
-                              (vector-ref code (+ pc 2))
-                              (vector-ref stack (- sp 1)))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 3)))
-
-          ;; 16..30: Specialized fast primitives
-          ((= op 16) ; ADD2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (+ a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 17) ; SUB2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (- a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 18) ; MUL2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (* a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 19) ; LT2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (< a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 20) ; LE2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (<= a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 21) ; GT2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (> a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 22) ; GE2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (>= a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 23) ; NUM-EQ2
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (= a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 24) ; CONS
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (cons a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ((= op 25) ; CAR
-           (vector-set! stack (- sp 1) (car (vector-ref stack (- sp 1))))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 1)))
-
-          ((= op 26) ; CDR
-           (vector-set! stack (- sp 1) (cdr (vector-ref stack (- sp 1))))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 1)))
-
-          ((= op 27) ; NULLP
-           (vector-set! stack (- sp 1) (null? (vector-ref stack (- sp 1))))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 1)))
-
-          ((= op 28) ; PAIRP
-           (vector-set! stack (- sp 1) (pair? (vector-ref stack (- sp 1))))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 1)))
-
-          ((= op 29) ; NOT
-           (vector-set! stack (- sp 1) (not (vector-ref stack (- sp 1))))
-           (loop sp fp cur-proto code consts gcache cur-env (+ pc 1)))
-
-          ((= op 30) ; EQP
-           (let ((b (vector-ref stack (- sp 1)))
-                 (a (vector-ref stack (- sp 2))))
-             (vector-set! stack (- sp 2) (eq? a b))
-             (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1))))
-
-          ;; 8: POP
-          ((= op 8)
-           (loop (- sp 1) fp cur-proto code consts gcache cur-env (+ pc 1)))
-
-          ;; 9: JMP [target-pc]
-          ((= op 9)
-           (loop sp fp cur-proto code consts gcache cur-env (vector-ref code (+ pc 1))))
-
-          ;; 10: JMPF [target-pc]
-          ((= op 10)
-           (let ((v (vector-ref stack (- sp 1))))
-             (loop (- sp 1)
-                   fp cur-proto code consts gcache cur-env
-                   (if v (+ pc 2) (vector-ref code (+ pc 1))))))
-
-          ;; 11: CLOSURE [const-idx]
-          ((= op 11)
-           (let ((cproto (vector-ref consts (vector-ref code (+ pc 1)))))
-             (vector-set! stack sp (vm-make-closure cproto cur-env))
-             (loop (+ sp 1) fp cur-proto code consts gcache cur-env (+ pc 2))))
-
-          ;; 5: GREF [const-idx]
-          ((= op 5)
-           (let* ((ci (vector-ref code (+ pc 1)))
-                  (cached (vector-ref gcache ci)))
-             (if cached
-                 (begin
-                   (vector-set! stack sp (cdr cached))
-                   (loop (+ sp 1) fp cur-proto code consts gcache cur-env (+ pc 2)))
-                 (let* ((sym (vector-ref consts ci))
-                        (cell (%r7rs-env-find-cell glob-env sym)))
-                   (if cell
-                       (begin
-                         (vector-set! gcache ci cell)
-                         (vector-set! stack sp (cdr cell))
-                         (loop (+ sp 1) fp cur-proto code consts gcache cur-env (+ pc 2)))
-                       (error "ulisp-vm: unbound variable" sym))))))
-
-          ;; 6: GSET [const-idx] (leaves value on TOS)
-          ((= op 6)
-           (let* ((ci (vector-ref code (+ pc 1)))
-                  (sym (vector-ref consts ci))
-                  (val (vector-ref stack (- sp 1))))
-             (%r7rs-env-set! glob-env sym val)
-             (loop sp fp cur-proto code consts gcache cur-env (+ pc 2))))
-
-          ;; 7: GDEF [const-idx] (leaves value on TOS)
-          ((= op 7)
-           (let* ((ci (vector-ref code (+ pc 1)))
-                  (sym (vector-ref consts ci))
-                  (val (vector-ref stack (- sp 1))))
-             (%r7rs-env-define! glob-env sym val)
-             (loop sp fp cur-proto code consts gcache cur-env (+ pc 2))))
-
-          ;; 31: PRIM [prim-id argc]
-          ((= op 31)
-           (let* ((pid (vector-ref code (+ pc 1)))
-                  (argc (vector-ref code (+ pc 2)))
-                  (arg-base (- sp argc))
-                  (proc (vector-ref prim-tbl pid))
-                  (args (let mk ((i (- argc 1)) (acc '()))
-                          (if (< i 0) acc
-                              (mk (- i 1) (cons (vector-ref stack (+ arg-base i)) acc)))))
-                  (res (%vm-call-host proc args)))
-             (vector-set! stack arg-base res)
-             (loop (+ arg-base 1) fp cur-proto code consts gcache cur-env (+ pc 3))))
-
-          ;; 12: CALL [argc]
-          ((= op 12)
-           (let* ((argc (vector-ref code (+ pc 1)))
-                  (arg-base (- sp argc))
-                  (callee (vector-ref stack (- arg-base 1))))
-             (cond
-               ((vm-closure? callee)
-                (if (>= fp 4096)
-                    (error "ulisp-vm: call stack depth limit exceeded" 4096))
-                (let* ((cproto (vm-closure-proto callee))
-                       (new-env (%vm-bind-closure-frame cproto stack arg-base argc (vm-closure-env callee)))
-                       (save-vec (%vm-make-frame (+ pc 2) cur-proto code consts gcache cur-env (- arg-base 1))))
-                  (vector-set! frames fp save-vec)
-                  (loop (- arg-base 1)
-                        (+ fp 1)
-                        cproto
-                        (vm-proto-code cproto)
-                        (vm-proto-consts cproto)
-                        (vm-proto-gcache cproto)
-                        new-env
-                        0)))
-               ((procedure? callee)
-                (let ((res (%vm-call-host-with-bridge callee argc stack arg-base glob-env fuel-box)))
-                  (vector-set! stack (- arg-base 1) res)
-                  (loop arg-base fp cur-proto code consts gcache cur-env (+ pc 2))))
-               (else
-                (error "ulisp-vm: attempt to call non-procedure" callee)))))
-
-          ;; 13: TAILCALL [argc] (O(1) stack tail call)
-          ((= op 13)
-           (let* ((argc (vector-ref code (+ pc 1)))
-                  (arg-base (- sp argc))
-                  (callee (vector-ref stack (- arg-base 1))))
-             (cond
-               ((vm-closure? callee)
-                (let* ((cproto (vm-closure-proto callee))
-                       (new-env (%vm-bind-closure-frame cproto stack arg-base argc (vm-closure-env callee))))
-                  (loop (- arg-base 1)
-                        fp
-                        cproto
-                        (vm-proto-code cproto)
-                        (vm-proto-consts cproto)
-                        (vm-proto-gcache cproto)
-                        new-env
-                        0)))
-               ((procedure? callee)
-                (let ((res (%vm-call-host-with-bridge callee argc stack arg-base glob-env fuel-box)))
-                  (if (= fp 0)
-                      res
-                      (let* ((fv (vector-ref frames (- fp 1)))
-                             (ret-base (vector-ref fv 6)))
-                        (vector-set! stack ret-base res)
-                        (loop (+ ret-base 1)
-                              (- fp 1)
-                              (vector-ref fv 1)
-                              (vector-ref fv 2)
-                              (vector-ref fv 3)
-                              (vector-ref fv 4)
-                              (vector-ref fv 5)
-                              (vector-ref fv 0))))))
-               (else
-                (error "ulisp-vm: attempt to tail-call non-procedure" callee)))))
-
-          ;; 14: RET
-          ((= op 14)
-           (let ((res (vector-ref stack (- sp 1))))
-             (if (= fp 0)
-                 res
-                 (let* ((fv (vector-ref frames (- fp 1)))
-                        (ret-base (vector-ref fv 6)))
-                   (vector-set! stack ret-base res)
-                   (loop (+ ret-base 1)
-                         (- fp 1)
-                         (vector-ref fv 1)
-                         (vector-ref fv 2)
-                         (vector-ref fv 3)
-                         (vector-ref fv 4)
-                         (vector-ref fv 5)
-                         (vector-ref fv 0))))))
-
-          ;; 15: HALT
-          ((= op 15)
-           (if (> sp 0) (vector-ref stack (- sp 1)) (if #f #f)))
-
-          (else
-           (error "ulisp-vm: illegal opcode in runtime dispatch" op)))))))
+        (if (< op 16)
+            (if (< op 8)
+                (if (< op 4)
+                    (cond
+                      ;; 0: CONST [const-idx]
+                      ((= op 0)
+                       (vector-set! stack sp
+                                    (vector-ref (vector-ref vstate 1) (vector-ref code (+ pc 1))))
+                       (loop (+ sp 1) fp stack code loc-base (+ pc 2)))
+                      ;; 1: LREF [depth slot]
+                      ((= op 1)
+                       (let ((depth (vector-ref code (+ pc 1)))
+                             (slot (vector-ref code (+ pc 2))))
+                         (vector-set! stack sp
+                                      (if (>= loc-base 0)
+                                          (if (= depth 0)
+                                              (vector-ref stack (+ loc-base slot))
+                                              (%vm-env-walk-ref (vector-ref vstate 3) (- depth 1) slot))
+                                          (%vm-env-walk-ref (vector-ref vstate 3) depth slot)))
+                         (loop (+ sp 1) fp stack code loc-base (+ pc 3))))
+                      ;; 2: LSET [depth slot]
+                      ((= op 2)
+                       (let ((depth (vector-ref code (+ pc 1)))
+                             (slot (vector-ref code (+ pc 2)))
+                             (val (vector-ref stack (- sp 1))))
+                         (if (>= loc-base 0)
+                             (if (= depth 0)
+                                 (vector-set! stack (+ loc-base slot) val)
+                                 (%vm-env-walk-set! (vector-ref vstate 3) (- depth 1) slot val))
+                             (%vm-env-walk-set! (vector-ref vstate 3) depth slot val))
+                         (loop sp fp stack code loc-base (+ pc 3))))
+                      ;; 3: LREF0 [slot]
+                      (else
+                       (let ((slot (vector-ref code (+ pc 1))))
+                         (vector-set! stack sp
+                                      (if (>= loc-base 0)
+                                          (vector-ref stack (+ loc-base slot))
+                                          (vector-ref (car (vector-ref vstate 3)) slot)))
+                         (loop (+ sp 1) fp stack code loc-base (+ pc 2)))))
+                    (cond
+                      ;; 4: LSET0 [slot]
+                      ((= op 4)
+                       (let ((slot (vector-ref code (+ pc 1)))
+                             (val (vector-ref stack (- sp 1))))
+                         (if (>= loc-base 0)
+                             (vector-set! stack (+ loc-base slot) val)
+                             (vector-set! (car (vector-ref vstate 3)) slot val))
+                         (loop sp fp stack code loc-base (+ pc 2))))
+                      ;; 5: GREF [const-idx]
+                      ((= op 5)
+                       (let* ((ci (vector-ref code (+ pc 1)))
+                              (gcache (vector-ref vstate 2))
+                              (cached (vector-ref gcache ci)))
+                         (vector-set! stack sp
+                                      (if cached
+                                          (cdr cached)
+                                          (%vm-gref-miss! vstate ci glob-env)))
+                         (loop (+ sp 1) fp stack code loc-base (+ pc 2))))
+                      ;; 6: GSET [const-idx]
+                      ((= op 6)
+                       (let* ((ci (vector-ref code (+ pc 1)))
+                              (sym (vector-ref (vector-ref vstate 1) ci))
+                              (val (vector-ref stack (- sp 1))))
+                         (%r7rs-env-set! glob-env sym val)
+                         (loop sp fp stack code loc-base (+ pc 2))))
+                      ;; 7: GDEF [const-idx]
+                      (else
+                       (let* ((ci (vector-ref code (+ pc 1)))
+                              (sym (vector-ref (vector-ref vstate 1) ci))
+                              (val (vector-ref stack (- sp 1))))
+                         (%r7rs-env-define! glob-env sym val)
+                         (loop sp fp stack code loc-base (+ pc 2))))))
+                (if (< op 12)
+                    (cond
+                      ;; 8: POP
+                      ((= op 8)
+                       (loop (- sp 1) fp stack code loc-base (+ pc 1)))
+                      ;; 9: JMP [target-pc]
+                      ((= op 9)
+                       (let ((tgt (vector-ref code (+ pc 1))))
+                         (if (<= tgt pc)
+                             (let ((f (- (vector-ref vstate 5) 1)))
+                               (if (<= f 0)
+                                   (%vm-fuel-exhausted! vstate)
+                                   (vector-set! vstate 5 f))))
+                         (loop sp fp stack code loc-base tgt)))
+                      ;; 10: JMPF [target-pc]
+                      ((= op 10)
+                       (let ((v (vector-ref stack (- sp 1))))
+                         (if v
+                             (loop (- sp 1) fp stack code loc-base (+ pc 2))
+                             (let ((tgt (vector-ref code (+ pc 1))))
+                               (if (<= tgt pc)
+                                   (let ((f (- (vector-ref vstate 5) 1)))
+                                     (if (<= f 0)
+                                         (%vm-fuel-exhausted! vstate)
+                                         (vector-set! vstate 5 f))))
+                               (loop (- sp 1) fp stack code loc-base tgt)))))
+                      ;; 11: CLOSURE [const-idx]
+                      (else
+                       (let ((cproto (vector-ref (vector-ref vstate 1) (vector-ref code (+ pc 1)))))
+                         (vector-set! stack sp (vm-make-closure cproto (vector-ref vstate 3)))
+                         (loop (+ sp 1) fp stack code loc-base (+ pc 2)))))
+                    (cond
+                      ;; 12: CALL [argc]
+                      ((= op 12)
+                       (let ((f (- (vector-ref vstate 5) 1)))
+                         (if (<= f 0)
+                             (%vm-fuel-exhausted! vstate)
+                             (vector-set! vstate 5 f)))
+                       (let* ((argc (vector-ref code (+ pc 1)))
+                              (arg-base (- sp argc))
+                              (callee (vector-ref stack (- arg-base 1))))
+                         (cond
+                           ((vm-closure? callee)
+                            (if (>= fp *vm-max-call-depth*)
+                                (error "ulisp-vm: call stack depth limit exceeded" *vm-max-call-depth*))
+                            (let* ((frames-cur (vector-ref vstate 4))
+                                   (fcap-slots (vector-length frames-cur))
+                                   (fb (* fp *vm-frame-stride*))
+                                   (frames (if (> (+ fb *vm-frame-stride*) fcap-slots)
+                                               (let ((nf (%vm-grow-vector frames-cur (* fcap-slots 2))))
+                                                 (vector-set! vstate 4 nf)
+                                                 nf)
+                                               frames-cur))
+                                   (cur-proto (vector-ref vstate 0))
+                                   (cur-env (vector-ref vstate 3))
+                                   (cproto (vm-closure-proto callee))
+                                   (c-env (vm-closure-env callee)))
+                              (vector-set! frames fb (+ pc 2))
+                              (vector-set! frames (+ fb 1) cur-proto)
+                              (vector-set! frames (+ fb 2) cur-env)
+                              (vector-set! frames (+ fb 3) (- arg-base 1))
+                              (vector-set! frames (+ fb 4) loc-base)
+                              (if (not (eq? cproto cur-proto))
+                                  (begin
+                                    (vector-set! vstate 0 cproto)
+                                    (vector-set! vstate 1 (vm-proto-consts cproto))
+                                    (vector-set! vstate 2 (vm-proto-gcache cproto))))
+                              (if (not (eq? c-env cur-env))
+                                  (vector-set! vstate 3 c-env))
+                              (let ((next-code (if (eq? cproto cur-proto) code (vm-proto-code cproto))))
+                                (if (and (not (vm-proto-escapes? cproto))
+                                         (not (vm-proto-rest? cproto)))
+                                    (let ((arity (vm-proto-arity cproto))
+                                          (num-locals (vm-proto-num-locals cproto)))
+                                      (if (not (= argc arity))
+                                          (error "ulisp-vm: arity mismatch" (vm-proto-name cproto)))
+                                      (let* ((new-sp (+ arg-base num-locals))
+                                             (st2 (if (< (+ new-sp 272) (vector-length stack))
+                                                      stack
+                                                      (%vm-ensure-stack! stack (+ new-sp 256)))))
+                                        (if (> new-sp sp)
+                                            (%vm-clear-stack-range! st2 sp new-sp))
+                                        (loop new-sp
+                                              (+ fp 1)
+                                              st2
+                                              next-code
+                                              arg-base
+                                              0)))
+                                    (let ((new-env (%vm-bind-closure-frame cproto stack arg-base argc c-env))
+                                          (st2 (if (< (+ arg-base 272) (vector-length stack))
+                                                   stack
+                                                   (%vm-ensure-stack! stack (+ arg-base 256)))))
+                                      (vector-set! vstate 3 new-env)
+                                      (loop (- arg-base 1)
+                                            (+ fp 1)
+                                            st2
+                                            next-code
+                                            -1
+                                            0))))))
+                           ((procedure? callee)
+                            (%vm-sync-fuel-out! vstate)
+                            (let ((res (%vm-call-host-with-bridge callee argc stack arg-base glob-env fuel-box)))
+                              (%vm-sync-fuel-in! vstate)
+                              (vector-set! stack (- arg-base 1) res)
+                              (loop arg-base fp stack code loc-base (+ pc 2))))
+                           (else
+                            (error "ulisp-vm: attempt to call non-procedure" callee)))))
+                      ;; 13: TAILCALL [argc]
+                      ((= op 13)
+                       (let ((f (- (vector-ref vstate 5) 1)))
+                         (if (<= f 0)
+                             (%vm-fuel-exhausted! vstate)
+                             (vector-set! vstate 5 f)))
+                       (let* ((argc (vector-ref code (+ pc 1)))
+                              (arg-base (- sp argc))
+                              (callee (vector-ref stack (- arg-base 1))))
+                         (cond
+                           ((vm-closure? callee)
+                            (let* ((frames (vector-ref vstate 4))
+                                   (cur-proto (vector-ref vstate 0))
+                                   (cur-env (vector-ref vstate 3))
+                                   (cproto (vm-closure-proto callee))
+                                   (ret-slot (if (= fp 0) 0 (vector-ref frames (+ (* (- fp 1) *vm-frame-stride*) 3))))
+                                   (c-env (vm-closure-env callee)))
+                              (if (not (eq? cproto cur-proto))
+                                  (begin
+                                    (vector-set! vstate 0 cproto)
+                                    (vector-set! vstate 1 (vm-proto-consts cproto))
+                                    (vector-set! vstate 2 (vm-proto-gcache cproto))))
+                              (if (not (eq? c-env cur-env))
+                                  (vector-set! vstate 3 c-env))
+                              (let ((next-code (if (eq? cproto cur-proto) code (vm-proto-code cproto))))
+                                (if (and (not (vm-proto-escapes? cproto))
+                                         (not (vm-proto-rest? cproto)))
+                                    (let ((arity (vm-proto-arity cproto))
+                                          (num-locals (vm-proto-num-locals cproto))
+                                          (dest-base (if (= fp 0) 0 (+ ret-slot 1))))
+                                      (if (not (= argc arity))
+                                          (error "ulisp-vm: arity mismatch" (vm-proto-name cproto)))
+                                      (let* ((new-sp (+ dest-base num-locals))
+                                             (st2 (if (< (+ new-sp 272) (vector-length stack))
+                                                      stack
+                                                      (%vm-ensure-stack! stack (+ new-sp 256)))))
+                                        (let copy-args ((i 0))
+                                          (if (< i argc)
+                                              (begin
+                                                (vector-set! st2 (+ dest-base i) (vector-ref st2 (+ arg-base i)))
+                                                (copy-args (+ i 1)))))
+                                        (if (> sp (+ dest-base argc))
+                                            (%vm-clear-stack-range! st2 (+ dest-base argc) sp))
+                                        (loop new-sp
+                                              fp
+                                              st2
+                                              next-code
+                                              dest-base
+                                              0)))
+                                    (let ((new-env (%vm-bind-closure-frame cproto stack arg-base argc c-env)))
+                                      (vector-set! vstate 3 new-env)
+                                      (if (> sp ret-slot)
+                                          (%vm-clear-stack-range! stack ret-slot sp))
+                                      (loop ret-slot
+                                            fp
+                                            stack
+                                            next-code
+                                            -1
+                                            0))))))
+                           ((procedure? callee)
+                            (%vm-sync-fuel-out! vstate)
+                            (let ((res (%vm-call-host-with-bridge callee argc stack arg-base glob-env fuel-box)))
+                              (%vm-sync-fuel-in! vstate)
+                              (if (= fp 0)
+                                  res
+                                  (let* ((frames (vector-ref vstate 4))
+                                         (fb (* (- fp 1) *vm-frame-stride*))
+                                         (rpc (vector-ref frames fb))
+                                         (pproto (vector-ref frames (+ fb 1)))
+                                         (penv (vector-ref frames (+ fb 2)))
+                                         (ret-base (vector-ref frames (+ fb 3)))
+                                         (ploc (vector-ref frames (+ fb 4)))
+                                         (pcode (if (eq? pproto (vector-ref vstate 0))
+                                                    code
+                                                    (begin
+                                                      (vector-set! vstate 0 pproto)
+                                                      (vector-set! vstate 1 (vm-proto-consts pproto))
+                                                      (vector-set! vstate 2 (vm-proto-gcache pproto))
+                                                      (vm-proto-code pproto)))))
+                                    (if (not (eq? penv (vector-ref vstate 3)))
+                                        (vector-set! vstate 3 penv))
+                                    (vector-set! frames (+ fb 1) #f)
+                                    (vector-set! frames (+ fb 2) #f)
+                                    (let clr ((i (+ ret-base 1)))
+                                      (if (< i sp)
+                                          (begin
+                                            (vector-set! stack i #f)
+                                            (clr (+ i 1)))))
+                                    (vector-set! stack ret-base res)
+                                    (loop (+ ret-base 1) (- fp 1) stack pcode ploc rpc)))))
+                           (else
+                            (error "ulisp-vm: attempt to tail-call non-procedure" callee)))))
+                      ;; 14: RET
+                      ((= op 14)
+                       (let ((res (vector-ref stack (- sp 1))))
+                         (if (= fp 0)
+                             (begin
+                               (%vm-sync-fuel-out! vstate)
+                               res)
+                             (let* ((frames (vector-ref vstate 4))
+                                    (fb (* (- fp 1) *vm-frame-stride*))
+                                    (rpc (vector-ref frames fb))
+                                    (pproto (vector-ref frames (+ fb 1)))
+                                    (penv (vector-ref frames (+ fb 2)))
+                                    (ret-base (vector-ref frames (+ fb 3)))
+                                    (ploc (vector-ref frames (+ fb 4)))
+                                    (pcode (if (eq? pproto (vector-ref vstate 0))
+                                               code
+                                               (begin
+                                                 (vector-set! vstate 0 pproto)
+                                                 (vector-set! vstate 1 (vm-proto-consts pproto))
+                                                 (vector-set! vstate 2 (vm-proto-gcache pproto))
+                                                 (vm-proto-code pproto)))))
+                               (if (not (eq? penv (vector-ref vstate 3)))
+                                   (vector-set! vstate 3 penv))
+                               (vector-set! stack ret-base res)
+                               (loop (+ ret-base 1) (- fp 1) stack pcode ploc rpc)))))
+                      ;; 15: HALT
+                      (else
+                       (%vm-sync-fuel-out! vstate)
+                       (if (> sp 0) (vector-ref stack (- sp 1)) (if #f #f))))))
+            (if (< op 24)
+                (if (< op 20)
+                    (cond
+                      ;; 16: ADD2
+                      ((= op 16)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (+ a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 17: SUB2
+                      ((= op 17)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (- a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 18: MUL2
+                      ((= op 18)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (* a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 19: LT2
+                      (else
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (< a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1)))))
+                    (cond
+                      ;; 20: LE2
+                      ((= op 20)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (<= a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 21: GT2
+                      ((= op 21)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (> a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 22: GE2
+                      ((= op 22)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (>= a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 23: NUM-EQ2
+                      (else
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (= a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))))
+                (if (< op 28)
+                    (cond
+                      ;; 24: CONS
+                      ((= op 24)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (cons a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 25: CAR
+                      ((= op 25)
+                       (vector-set! stack (- sp 1) (car (vector-ref stack (- sp 1))))
+                       (loop sp fp stack code loc-base (+ pc 1)))
+                      ;; 26: CDR
+                      ((= op 26)
+                       (vector-set! stack (- sp 1) (cdr (vector-ref stack (- sp 1))))
+                       (loop sp fp stack code loc-base (+ pc 1)))
+                      ;; 27: NULLP
+                      (else
+                       (vector-set! stack (- sp 1) (null? (vector-ref stack (- sp 1))))
+                       (loop sp fp stack code loc-base (+ pc 1))))
+                    (cond
+                      ;; 28: PAIRP
+                      ((= op 28)
+                       (vector-set! stack (- sp 1) (pair? (vector-ref stack (- sp 1))))
+                       (loop sp fp stack code loc-base (+ pc 1)))
+                      ;; 29: NOT
+                      ((= op 29)
+                       (vector-set! stack (- sp 1) (not (vector-ref stack (- sp 1))))
+                       (loop sp fp stack code loc-base (+ pc 1)))
+                      ;; 30: EQP
+                      ((= op 30)
+                       (let ((b (vector-ref stack (- sp 1)))
+                             (a (vector-ref stack (- sp 2))))
+                         (vector-set! stack (- sp 2) (eq? a b))
+                         (loop (- sp 1) fp stack code loc-base (+ pc 1))))
+                      ;; 31: PRIM [prim-id argc]
+                      ((= op 31)
+                       (let* ((pid (vector-ref code (+ pc 1)))
+                              (argc (vector-ref code (+ pc 2)))
+                              (arg-base (- sp argc))
+                              (proc (vector-ref prim-tbl pid))
+                              (args (let mk ((i (- argc 1)) (acc '()))
+                                      (if (< i 0) acc
+                                          (mk (- i 1) (cons (vector-ref stack (+ arg-base i)) acc))))))
+                         (%vm-sync-fuel-out! vstate)
+                         (let ((res (%vm-call-host proc args)))
+                           (%vm-sync-fuel-in! vstate)
+                           (vector-set! stack arg-base res)
+                           (loop (+ arg-base 1) fp stack code loc-base (+ pc 3)))))
+                      (else
+                       (error "ulisp-vm: illegal opcode in runtime dispatch" op))))))))))
 
 (define (vm-apply-closure closure args glob-env fuel-box)
   (let* ((proto (vm-closure-proto closure))

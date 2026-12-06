@@ -96,4 +96,25 @@
   (my-when #t (set! res 123))
   (assert-eqv 'syntax-rules 123 res))
 
+;; 7. Mixed Escaping / Non-Escaping Frames & Deep Recursion (#1030)
+(assert-eqv 'fib-20 6765 (fib 20))
+
+(assert-eqv 'tail-100k 4999950000
+  (let loop ((i 0) (acc 0))
+    (if (< i 100000)
+        (loop (+ i 1) (+ acc i))
+        acc)))
+
+(define (make-adder k)
+  (let ((double (lambda (x) (+ x x))))
+    (lambda (y) (+ k (double y)))))
+(assert-eqv 'mixed-escape-non-escape 21 ((make-adder 5) 8))
+
+(let ((mk-nested
+       (lambda (base)
+         (letrec ((step (lambda (n acc)
+                          (if (<= n 0) acc (step (- n 1) (+ acc base n))))))
+           (step 5 0)))))
+  (assert-eqv 'nested-non-escaping-callee 115 (mk-nested 20)))
+
 'PASS

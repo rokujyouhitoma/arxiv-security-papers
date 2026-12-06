@@ -8,7 +8,6 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1030** | ULisp VM 呼び出しフレームのフラット配列・ゼロアロケーション化 | Feature | In Progress | [1030-zero-alloc-call-frames-for-ulisp-vm-bytecode-interpreter.md](1030-zero-alloc-call-frames-for-ulisp-vm-bytecode-interpreter.md) |
 | **1031** | 真の階層型 JIT（Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブ昇格）実装 | Feature | New | [1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md](1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md) |
 | **1032** | ULisp CNG モードの R7RS 適合率向上（610/923 → 730+/923） | Feature | New | [1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md](1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md) |
 | **1033** | `ulisp-jit --no-jit`（`eval-core-anf`）長時間ループ耐性強化と TCO 環境フレーム再利用 | Feature | New | [1033-eliminate-no-jit-eval-core-anf-loop-timeout-and-add-tco-reuse.md](1033-eliminate-no-jit-eval-core-anf-loop-timeout-and-add-tco-reuse.md) |
@@ -21,6 +20,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1030** | ULisp VM 呼び出しフレームのフラット配列・ゼロアロケーション化 | Feature | 2026-12-06 | [1030-zero-alloc-call-frames-for-ulisp-vm-bytecode-interpreter.md](closed/1030-zero-alloc-call-frames-for-ulisp-vm-bytecode-interpreter.md) |
 | **1029** | ULisp CNG (JIT) の初回起動・初期化固定コスト削減（~35ms → <8ms） | Feature | 2026-12-06 | [1029-reduce-ulisp-cng-cold-startup-overhead-below-8ms.md](closed/1029-reduce-ulisp-cng-cold-startup-overhead-below-8ms.md) |
 | **1028** | 統合ネイティブ実行系（`ulisp-jit` ⇄ `ulisp-cng` 統合）および JIT 着脱オプション実装 | Feature | 2026-12-06 | [1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md](closed/1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md) |
 | **1027** | `lib/eval.scm` および `bin/ulisp-jit`（`mini-eval` 廃止）の共通フロントエンド＋Core ANF 意味論 SSOT への移植（SSOT Phase 3） | Feature | 2026-12-06 | [1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md](closed/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md) |
