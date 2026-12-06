@@ -203,19 +203,23 @@ xychart-beta
 
 ---
 
-### 3.1 Compile-and-Go (`bin/ulisp-cng`) / メタトレーシング JIT (`bin/ulisp-jit`) / ILisp 比較計測 (Issue #1023 → #1024)
+### 3.1 高速インタプリタ3系統 (`bin/ulisp-vm` / `bin/ulisp-cng` / `bin/ulisp-jit`) / ILisp 比較計測 (Issue #1023 → #1024 → #1014)
 
-同一の Scheme マイクロベンチマーク 4 種について、5 回計測中央値による性能比較および `#1023`（初期 W^X ネイティブ化）→ `#1024`（ホスト `ulisp_stdlib` 動的リンク・`scope-resolve-all` 整合・`ulisp-jit` R7RS 評価器接続後）の改善実績を以下に示す。
+同一の Scheme マイクロベンチマーク 4 種について、5 回計測中央値による性能比較、Cold CLI 起動レイテンシ、ピーク RSS、およびバイナリサイズ比較を以下に示す。
 
-| ワークロード | 期待値 | ILisp (Python eval) | `bin/ulisp-jit` (Cold CLI) | `#1023` `bin/ulisp-cng` Cold (CLI) | `#1024` `bin/ulisp-cng` Cold (CLI) | `#1023` `bin/ulisp-cng` Warm (Native W^X) | `#1024` `bin/ulisp-cng` Warm (Native W^X) |
+#### Cold CLI 起動・実行レイテンシ / バイナリサイズ / ピーク RSS（5回中央値）
+
+| ワークロード | 期待値 | ILisp (Python eval) | `bin/ulisp-jit` (Cold CLI, `8.0 MB`) | `bin/ulisp-cng` (Cold CLI, `8.7 MB`) | **`bin/ulisp-vm` (Cold CLI, `1.3 MB`)** | `bin/ulisp-cng` (Warm W^X) | `bin/ulisp-vm` (Warm Dispatch) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`arith_let`** | `60` | `0.006 ms` | `4.967 ms` (`60`) | `27.108 ms` | `29.195 ms` (`60`) | `0.0120 ms` | **`0.0095 ms`** (`60`) |
-| **`fact_12`** | `479001600` | `0.099 ms` | **`4.233 ms`** (`479001600`, `#1023`: 未対応 `0`) | `29.503 ms` | `29.747 ms` (`479001600`) | `0.0211 ms` | **`0.0175 ms`** (`479001600`, 対 ILisp **5.7x**) |
-| **`fib_15`** | `610` | `3.728 ms` | **`6.394 ms`** (`610`, `#1023`: 未対応 `0`) | `27.995 ms` | `31.701 ms` (`610`) | `0.0402 ms` | **`0.0226 ms`** (`610`, 対 ILisp **165x**) |
-| **`loop_10k`** | `49995000` | `18.808 ms` | `16.706 ms` (`49995000`) | `27.406 ms` | `31.019 ms` (`49995000`) | `0.0186 ms` | **`0.0343 ms`** (`49995000`, 対 ILisp **548x**) |
+| **起動レイテンシ (`42`)** | `42` | `—` | `4.024 ms` (`13,732 KB`) | `29.735 ms` (`15,068 KB`) | **`1.030 ms`** (`13,732 KB`) | `—` | `—` |
+| **`arith_let`** | `60` | `0.006 ms` | `4.075 ms` (`60`) | `29.608 ms` (`60`) | **`1.113 ms`** (`60`) | `0.0095 ms` (`60`) | **`0.0001 ms`** (`60`) |
+| **`fact_12`** | `479001600` | `0.099 ms` | `4.093 ms` (`479001600`) | `29.981 ms` (`479001600`) | **`1.176 ms`** (`479001600`) | `0.0175 ms` (`479001600`) | **`0.0035 ms`** (`479001600`) |
+| **`fib_15`** | `610` | `3.728 ms` | `6.147 ms` (`610`) | `30.623 ms` (`610`) | **`1.528 ms`** (`610`) | **`0.0226 ms`** (`610`, 対 ILisp **165x**) | `0.4675 ms` (`610`, 対 ILisp **8.0x**) |
+| **`loop_10k`** | `49995000` | `18.808 ms` | `15.251 ms` (`49995000`) | `32.322 ms` (`49995000`) | **`2.608 ms`** (`49995000`) | **`0.0343 ms`** (`49995000`, 対 ILisp **548x**) | `1.5391 ms` (`49995000`, 対 ILisp **12.2x**) |
 
 > [!NOTE]
-> `#1024` の `bin/ulisp-cng` Warm 値は `N=500` 回キャッシュヒット評価（`--stats` で `hits=500` 確認）と `N=1` の CLI 差分を 5 回計測した中央値である。`bin/ulisp-jit` は `letrec`（`fact_12`, `fib_15`）を含めサイレント `0` フォールバックを完全に排除して正答を返すようになった。
+> - `bin/ulisp-vm`（[Issue #1014](../../docs/issues/closed/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md)）は `compiler_passes.scm` をリンクしないためバイナリサイズ **`1.3 MB`**（`bin/ulisp-cng` 比 **6.7x 小型**）、Cold 起動 **`1.030 ms`**（同 **28.9x 高速**）、ピーク RSS `13,732 KB` と軽量であり、小〜中規模スクリプト／単体テストで最速の Cold スループットを示す。
+> - `bin/ulisp-cng`（[Issue #1024](../../docs/issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md)）は初回コンパイル＋`ulisp_host_export_table` 解決に約 `29 ms` を要するが、Warm Native W^X では `fib_15`（`0.0226 ms` / ILisp 比 **165x**・`ulisp-vm` 比 **20.7x**）および `loop_10k`（`0.0343 ms` / ILisp 比 **548x**・`ulisp-vm` 比 **44.9x**）で圧倒的なネイティブ計算スループットを発揮する（`N=500` 差分計測）。`bin/ulisp-vm` の Warm Dispatch 値もループ N 回実行（`arith_let` N=1000 / `fact_12` N=500 / `fib_15` N=20 / `loop_10k` N=50）のベースライン差分 5 回中央値。
 
 #### AOT (`ulisp-modular` + `ulisp_stdlib.o`) vs `bin/ulisp-cng` セマンティクス・パリティ (Issue #1024)
 
@@ -242,6 +246,7 @@ python3 ulisp/benchmarks/benchmark_c_vs_x86.py --iterations 30 --warmup 5 --incl
 # 3. Synapse 並行処理ベンチマーク (10万マイクロタスク / STW-GC ゼロ遅延 / スケーリング / 回帰ゲート)
 make -C ulisp bench_concurrency bench_scaling bench_concurrency_gate
 
-# 4. bin/ulisp-jit / bin/ulisp-cng R7RS-small 923件両系統コンプライアンス計測
-make -C ulisp test_r7rs_jit_cng
+# 4. bin/ulisp-jit / bin/ulisp-cng / bin/ulisp-vm 3系統 R7RS-small 923件コンプライアンス＆バイトコードVM単体計測
+make -C ulisp test_bytecode_vm
+make -C ulisp test_r7rs_vm_cng
 ```

@@ -2745,8 +2745,58 @@ bin/ulisp-cng: build/ulisp_cng.o
 
 cng: bin/ulisp-cng
 
+# --- Standalone AOT Fast Bytecode VM Binary: bin/ulisp-vm (Issue #1014 / DSN-33-43 Phase I5-2) ---
+build/ulisp_vm_combined.scm: lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/char.scm lib/string.scm lib/port.scm lib/printer.scm lib/reader.scm lib/equality.scm lib/bytevector.scm lib/vector.scm lib/bignum.scm lib/bitwise.scm lib/ieee754.scm lib/promise.scm lib/exception.scm lib/values.scm lib/continuation.scm lib/parameter.scm lib/hashtable.scm lib/comparator.scm lib/format.scm lib/sort.scm lib/box.scm lib/ephemeron.scm lib/gc.scm lib/eval.scm vm/bytecode_isa.scm vm/bytecode_compiler.scm vm/bytecode_vm.scm driver/vm_main.scm
+	@mkdir -p build
+	cat $^ > $@
+
+build/ulisp_vm.s: build/ulisp_vm_combined.scm compiler.scm
+	@mkdir -p build
+	@if [ -x build/ulisp-modular ]; then \
+		echo "=== Compiling ulisp_vm using build/ulisp-modular ==="; \
+		env ULISP_GC_PROFILE=compiler ./build/ulisp-modular < build/ulisp_vm_combined.scm > $@; \
+	elif [ -x build/scheme-stage2 ]; then \
+		echo "=== Compiling ulisp_vm using Stage 2 compiler ==="; \
+		env ULISP_GC_PROFILE=compiler ./build/scheme-stage2 < build/ulisp_vm_combined.scm > $@; \
+	elif [ -x "$(ULISP_BOOT)" ]; then \
+		echo "=== Compiling ulisp_vm using native seed $(ULISP_BOOT) ==="; \
+		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) < build/ulisp_vm_combined.scm > $@; \
+	else \
+		echo "=== Compiling ulisp_vm with ILisp $(ILISP) ==="; \
+		$(RUN_SCHEME) compiler.scm < $< > $@; \
+	fi
+
+build/ulisp_vm.o: build/ulisp_vm.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+bin/ulisp-vm: build/ulisp_vm.o
+	@mkdir -p bin
+	$(LD) $(LDFLAGS) -o $@ $<
+	@echo "Successfully compiled native standalone ulisp-vm binary: $@"
+
+vm: bin/ulisp-vm
+
+test_bytecode_vm: bin/ulisp-vm vm/bytecode_isa.scm tests/test_bytecode_vm.scm tests/test_bytecode_vm_verifier.scm
+	@mkdir -p build
+	@echo "=== [1/3] Static Bytecode Verifier Security Tests (CWE-125/787/829) ==="
+	cat vm/bytecode_isa.scm tests/test_bytecode_vm_verifier.scm > build/test_bytecode_vm_verifier_runner.scm
+	@$(RUN_SCHEME) build/test_bytecode_vm_verifier_runner.scm
+	@echo "=== [2/3] Standalone bin/ulisp-vm E2E R7RS Functional Suite ==="
+	@res="$$(./bin/ulisp-vm -q tests/test_bytecode_vm.scm)"; \
+	echo "bin/ulisp-vm result: $$res"; \
+	test "$$res" = "PASS"
+	@echo "=== [3/3] Fuel Limit Exhaustion Check (CWE-400) ==="
+	@if ./bin/ulisp-vm --fuel 200 -q -e "(let loop () (loop))" >/dev/null 2>&1; then \
+		echo "ERROR: Expected --fuel 200 infinite loop to fail"; exit 1; \
+	else \
+		echo "PASS: Fuel limit cleanly halted infinite loop (CWE-400)"; \
+	fi
+
 test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng
 	$(PYTHON) tests/run_r7rs_jit_cng.py
+
+test_r7rs_vm_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
+	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm
 
 run_jit: bin/ulisp-jit
 	@echo "=== [1/2] Verifying ulisp-jit JIT Loop Execution ==="

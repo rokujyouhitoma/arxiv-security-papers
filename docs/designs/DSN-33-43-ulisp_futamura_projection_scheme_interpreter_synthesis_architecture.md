@@ -63,6 +63,7 @@
 - [7. セキュリティ脅威モデルと多層防御の統合適用（Security & Threat Attestation）](#7-セキュリティ脅威モデルと多層防御の統合適用security--threat-attestation)
 - [8. 段階的実装・検証ロードマップ ＆ 4大品質ゲート](#8-段階的実装検証ロードマップ--4大品質ゲート)
 - [9. 実用高速 Scheme インタプリタ二系統（インメモリ AOT/JIT 即実行型 ＆ AOT 化高速バイトコード VM 型）の並行実装と比較評価](#9-実用高速-scheme-インタプリタ二系統インメモリ-aotjit-即実行型--aot-化高速バイトコード-vm-型の並行実装と比較評価)
+- [10. 全実行系・二村射影の完全 SSOT 統合アーキテクチャ（Phase I6: #1025〜#1027）](#10-全実行系二村射影の完全-ssot-統合アーキテクチャphase-i6-10251027)
 
 ---
 
@@ -471,7 +472,8 @@ $$\forall p \in L_{\text{core}}, \forall \rho \in \mathrm{Env}: \quad V_{\text{N
 | **Phase I2** | **ケースB基盤** | `jit-merge-point!` / `jit-guard-type!`、`auto_instrument.scm`、限定継続 `delimcc.scm`、トレース部分評価器 `pe.scm`、`driver/jit.scm` | #507, #511, #898, #899, #900, #901 | **完了** |
 | **Phase I3** | **ケースC基盤** | 4値 BTA 束、`stage-poly-lower`、`<guest-frame-descriptor>`、`ulisp/workbench/cogen.scm` (`derive-cogen-compiler`, `--cogen`)、`eval-in-stage-apply` × `specialize-or-widen` 接続 | #874, #877, #879, #885, #892, #895, #909, #942 | **完了** |
 | **Phase I4** | **3方式統合実証** | ケースA・B・C の3方式すべてを単一の Scheme サブセット評価器に対して一気通貫で駆動し、**四重差分オラクル（Quadruple-Differential Oracle）** と Tower Collapse・Self-Cogen 閉路を E2E で一括検証する統合ハーネスの構築 | #937 (設計) ＆ #1006 〜 #1011 | **完了** |
-| **Phase I5** | **実用高速インタプリタ二系統比較** | コンパイラ開発高速化のための「インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go: `bin/ulisp-cng`）」および「AOT 化高速バイトコード VM 型」の並行実装・Differential Testing・性能比較・R7RS 準拠整合 | [#1013](../issues/closed/1013-implement-in-memory-compile-and-go-scheme-interpreter.md), [#1014](../issues/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md), [#1023](../issues/closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md), [#1024](../issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) | **I5-1/1b/R7RS 整合完了・I5-2 計画中** |
+| **Phase I5** | **実用高速インタプリタ二系統比較** | コンパイラ開発高速化のための「インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go: `bin/ulisp-cng`）」および「AOT 化高速バイトコード VM 型（`bin/ulisp-vm`）」の並行実装・Differential Testing・性能比較・R7RS 準拠整合 | [#1013](../issues/closed/1013-implement-in-memory-compile-and-go-scheme-interpreter.md), [#1014](../issues/closed/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md), [#1023](../issues/closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md), [#1024](../issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) | **完了 (I5-1/1b/I5-2 全完)** |
+| **Phase I6** | **全実行系・二村射影 完全 SSOT 統合** | 共通 R7RS フロントエンドの環境引数化（AOT/CNG 100% 共通化）、Core ANF ステージ多相評価器（`eval-core-anf`）による意味論 1 本化と第 1〜第 3 二村射影接続、および `lib/eval.scm`・`bin/ulisp-jit`（`mini-eval` 廃止）の移植 | [#1025](../issues/1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md), [#1026](../issues/1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md), [#1027](../issues/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md) | **計画中** |
 
 ### 8.2 4大品質ゲート遵守規準
 
@@ -519,3 +521,51 @@ ULisp コンパイラ自身の開発・テスト・デバッグイテレーシ�
    - **両系統差分一致**: 両方 PASS = `455`、`ulisp-cng` のみ PASS = `153`、`ulisp-jit` のみ PASS = `111`。
 3. **AOT (`build/ulisp-modular` + `stdlib_macros.scm` + `build/ulisp_stdlib.o`) パリティ検証**:
    - ネスト `let` シャドウイング (`35`), `(real? +inf.0)` (`#t`), `(vector? '#(1 2 3))` (`#t`), `(< 1 2 3)` (`#t`), `(bytevector? '())` (`#f`) の全 5 件で **AOT == CNG (5/5 = 100%)** を実証（詳細数値・セクション別内訳は [ref_benchmarks.md](../../ulisp/docs/ref_benchmarks.md) §3.1 および [ref_r7rs_compliance.md](../../ulisp/docs/ref_r7rs_compliance.md) §4 を参照）。
+
+### 9.6 Phase I5-2 / #1014 実測評価（`bin/ulisp-vm` 高速バイトコード VM vs `bin/ulisp-cng` vs `bin/ulisp-jit`）
+
+[Issue #1014](../issues/closed/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md) にて構築した AOT 化高速バイトコード VM `bin/ulisp-vm`（静的バイトコード検証・ステップ Fuel 上限・`ulisp_stdlib` ホワイトリスト・末尾呼び出し最適化・`define-record-type`/`syntax-rules` 統合）との 3 系統比較により、§9.1〜9.4 で設計した「軽量高速起動な VM 系統 vs 高スループットネイティブ CNG 系統」のトレードオフを定量的かつ完全に実証した：
+
+1. **バイナリサイズ・起動レイテンシ・ピーク RSS（5 回中央値）**:
+   - **`bin/ulisp-vm`**: **`1.3 MB`**（`compiler_passes.scm` 非リンク）、Cold 起動 **`1.030 ms`**（`bin/ulisp-cng` `29.735 ms` 比 **28.9x 高速**、`bin/ulisp-jit` `4.024 ms` 比 **3.9x 高速**）、ピーク RSS `13,732 KB`。
+   - **Cold CLI ベンチ (`arith_let`, `fact_12`, `fib_15`, `loop_10k`)**: `bin/ulisp-vm` が **`1.113 ms` / `1.176 ms` / `1.528 ms` / `2.608 ms`** と全 4 種で最速（`bin/ulisp-jit`: `4.075` / `4.093` / `6.147` / `15.251 ms`、`bin/ulisp-cng`: `29.608` / `29.981` / `30.623` / `32.322 ms`）。
+   - **Warm スループット**: `bin/ulisp-vm`（`0.0001` / `0.0035` / `0.4675` / `1.5391 ms`）に対し、定常計算は `bin/ulisp-cng` Warm W^X（`0.0095` / `0.0175` / **`0.0226`** / **`0.0343 ms`**）が `fib_15` **20.7x**・`loop_10k` **44.9x** 高速であり、両系統の役割分担が成立。
+2. **R7RS-small 923 件 3 系統テスト（`make -C ulisp test_r7rs_vm_cng`）**:
+   - **`bin/ulisp-vm`**: **`695 PASS / 77 FAIL / 147 ERR / 4 TO`**（準拠率 **75.3%**, 全 923 件 **`3.96 s`** — `bin/ulisp-cng` の `26.39 s` 比 **6.66x 高速**）。
+   - **3 系統差分一致**: 全 3 系統 PASS = `452`、`ulisp-vm + ulisp-cng` PASS = `570`、`ulisp-vm` 単独 PASS = `24`。
+
+---
+
+## 10. 全実行系・二村射影の完全 SSOT 統合アーキテクチャ（Phase I6: #1025〜#1027）
+
+### 10.1 現状の SSOT ギャップ（Phase I5 / #1024 時点）
+[Issue #1024](../issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) によって下位層（`ulisp/lir/*`・`ulisp/backend/*`・`ulisp_stdlib`）の共有と `bin/ulisp-cng` / `bin/ulisp-jit` の大幅な R7RS 適合率向上が達成された一方、上位層（構文展開・フロントエンド・動的意味論）は以下の 4 系統に分散したままとなっている：
+
+1. **AOT / CNG 手書きフロントエンド**（[driver.scm](../../ulisp/compiler/driver.scm), [compile_and_go.scm](../../ulisp/driver/compile_and_go.scm)）
+2. **R7RS 実行時ツリーウォーク評価器**（[eval.scm](../../ulisp/lib/eval.scm)）
+3. **`bin/ulisp-jit` の独自トレース対象評価器 `mini-eval`**（[jit.scm](../../ulisp/driver/jit.scm)）
+4. **二村射影用ステージ多相サブセット評価器**（[eval_in_language.scm](../../ulisp/compiler/eval_in_language.scm) の `stage-poly-lower` / `make-scheme-cogen-interp-spec`）
+
+### 10.2 二層 SSOT アーキテクチャ（共通 R7RS フロントエンド ＋ 単一 Core ANF ステージ多相評価器）
+巨大な R7RS 表面構文すべてを直接部分評価・二村射影の対象とするのではなく、フロントエンド共通化と極小 Core ANF 意味論 SSOT の二層構造へ段階的に収束させることで、インタプリタ・JIT・Compile-and-Go・第 1/2/3 二村射影・AOT 間の挙動乖離を構造的に根絶する：
+
+```mermaid
+flowchart TD
+    SRC["R7RS ソースコード"] --> FE["共通 R7RS フロントエンド SSOT<br/>(macro-expand / desugar / scope-resolve-all / Core ANF)"]
+    FE -->|"Core ANF (約8〜12構文)"| CORE["単一 Core ANF ステージ多相評価器<br/>(eval-core-anf: 意味論 SSOT)"]
+    CORE -->|"直接解釈"| INTERP["R7RS eval / REPL<br/>(ulisp/lib/eval.scm 置換)"]
+    CORE -->|"オンライン第1射影 (Meta-Tracing)"| JIT["bin/ulisp-jit<br/>(mini-eval 廃止 / Deopt ガード)"]
+    CORE -->|"第2・第3二村射影 (Cogen / LIR 降格)"| AOT["bin/ulisp-cng / AOT<br/>(LIR → x86-64 / ARM64 / C99)"]
+```
+
+### 10.3 3 段階統合ロードマップと移植時の設計要件
+
+1. **Phase I6-1 ([Issue #1025](../issues/1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md))**:
+   - **共通 R7RS フロントエンドの環境引数化**: `macro-expand` / `desugar` / `scope-resolve-all` / Core ANF 変換を、コンパイラグローバル変数へ暗黙依存しない明示的 `<environment>`・マクロテーブル引数型 API として切り出し、一括 AOT とインクリメンタルな `bin/ulisp-cng` / `eval` / REPL で 100% 同一フロントエンドを共有する。
+2. **Phase I6-2 ([Issue #1026](../issues/1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md))**:
+   - **Core ANF ステージ多相評価器（意味論 SSOT）の確立**: `#1025` が吐く約 8〜12 構文の Core ANF だけを対象とする `eval-core-anf` を定義し、[eval_in_language.scm](../../ulisp/compiler/eval_in_language.scm) の `stage-poly-lower`（第 1 射影）および Direct Cogen（第 2・第 3 射影）と LIR 降格を同一の意味論 SSOT に接続する。
+3. **Phase I6-3 ([Issue #1027](../issues/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md))**:
+   - **インタプリタ・JIT 側への移植要件**:
+     - [eval.scm](../../ulisp/lib/eval.scm) の重複ツリーウォーク評価器および [jit.scm](../../ulisp/driver/jit.scm) の `mini-eval` を廃止し、`#1025` 共通フロントエンド＋`#1026` `eval-core-anf` へ置換する。
+     - **`call/cc`・多値・例外の透過共有**: `eval-core-anf` 自身が ULisp ホストの継続・`values`・`raise` を透過利用し、JIT トレース中の捕捉・脱出に対して安全な deopt ガードを設ける。
+     - **モジュール分離リンク**: 全 AOT バイナリ肥大化を防ぐため、`(scheme eval)` 利用バイナリおよび `bin/ulisp-jit` / `bin/ulisp-cng` / REPL のみが共通フロントエンドをリンクする分離構成とする。

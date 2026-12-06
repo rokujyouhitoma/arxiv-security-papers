@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Dual-engine R7RS conformance test runner for bin/ulisp-jit and bin/ulisp-cng.
+"""Multi-engine R7RS conformance test runner for ulisp-jit, ulisp-cng, and ulisp-vm.
 
 Parses ilisp/tests/r7rs_tests.scm (Chibi-Scheme R7RS small test suite),
 rewrites top-level (test ...) and (test-assert ...) forms into minimal portable
-check expressions, and evaluates them across both native binaries with per-test
+check expressions, and evaluates them across native binaries with per-test
 timeout and section-level reporting.
 """
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import os
 import subprocess
@@ -23,6 +24,7 @@ ULISP_DIR = os.path.join(ROOT_DIR, "ulisp")
 R7RS_TESTS_PATH = os.path.join(ROOT_DIR, "ilisp", "tests", "r7rs_tests.scm")
 JIT_BIN = os.path.join(ULISP_DIR, "bin", "ulisp-jit")
 CNG_BIN = os.path.join(ULISP_DIR, "bin", "ulisp-cng")
+VM_BIN = os.path.join(ULISP_DIR, "bin", "ulisp-vm")
 
 
 @dataclass
@@ -223,19 +225,19 @@ def rewrite_test_item(item: SExprItem) -> str | None:
 
 
 def run_engine_expr(binary: str, context_defs: list[str], expr_raw: str, timeout_s: float) -> tuple[str, str]:
-    is_cng = binary.endswith("ulisp-cng")
+    uses_quiet_cli = binary.endswith("ulisp-cng") or binary.endswith("ulisp-vm")
     script = ("\n".join(context_defs) + "\n" if context_defs else "") + expr_raw + "\n"
     with tempfile.NamedTemporaryFile("w", suffix=".scm", delete=False) as tf:
         tf.write(script)
         path = tf.name
     try:
-        cmd = [binary, "-q", path] if is_cng else [binary, path]
+        cmd = [binary, "-q", path] if uses_quiet_cli else [binary, path]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
         out = proc.stdout + "\n" + proc.stderr
         if proc.returncode != 0 or "*** ERROR" in out or "%case-a-error" in out or "ERROR:" in out:
             first_err = next((l.strip() for l in out.splitlines() if "ERROR" in l or "error" in l), out.strip()[:120])
             return "ERROR", first_err
-        if is_cng:
+        if uses_quiet_cli:
             lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
             res = lines[-1] if lines else ""
         else:
@@ -306,7 +308,12 @@ def evaluate_engine(name: str, binary: str, items: list[SExprItem], per_test_tim
 
 
 def main() -> int:
-    for b in (JIT_BIN, CNG_BIN):
+    parser = argparse.ArgumentParser(description="R7RS conformance runner for ulisp-jit, ulisp-cng, and ulisp-vm.")
+    parser.add_argument("--include-vm", action="store_true", help="Also benchmark and compare bin/ulisp-vm.")
+    args = parser.parse_args()
+
+    req_bins = [JIT_BIN, CNG_BIN] + ([VM_BIN] if args.include_vm else [])
+    for b in req_bins:
         if not os.path.exists(b):
             print(f"ERROR: Missing binary {b}", file=sys.stderr)
             return 1
@@ -318,10 +325,15 @@ def main() -> int:
 
     jit_res = evaluate_engine("bin/ulisp-jit", JIT_BIN, items, per_test_timeout=1.5)
     cng_res = evaluate_engine("bin/ulisp-cng", CNG_BIN, items, per_test_timeout=3.0)
+    results = [jit_res, cng_res]
+    if args.include_vm:
+        vm_res = evaluate_engine("bin/ulisp-vm", VM_BIN, items, per_test_timeout=1.5)
+        results.append(vm_res)
 
-    print("\n=== R7RS Dual-Engine Summary (ilisp/tests/r7rs_tests.scm) ===")
+    header = "Multi-Engine" if args.include_vm else "Dual-Engine"
+    print(f"\n=== R7RS {header} Summary (ilisp/tests/r7rs_tests.scm) ===")
     print(f"{'Engine':<16} {'PASS':>6} {'FAIL':>6} {'ERROR':>6} {'TIMEOUT':>8} {'TOTAL':>7} {'Time(s)':>9}")
-    for r in (jit_res, cng_res):
+    for r in results:
         s = r["stats"]
         tot = s["PASS"] + s["FAIL"] + s["ERROR"] + s["TIMEOUT"]
         print(f"{r['name']:<16} {s['PASS']:>6} {s['FAIL']:>6} {s['ERROR']:>6} {s['TIMEOUT']:>8} {tot:>7} {r['elapsed']:>8.2f}s")
@@ -329,21 +341,53 @@ def main() -> int:
     both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) == "PASS")
     cng_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) != "PASS" and cng_res["per_idx"].get(i) == "PASS")
     jit_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) != "PASS")
-    print(f"\nDifferential Agreement: both PASS={both_pass}, ulisp-cng-only PASS={cng_only}, ulisp-jit-only PASS={jit_only}")
+    print(f"\nDifferential Agreement (jit vs cng): both PASS={both_pass}, ulisp-cng-only PASS={cng_only}, ulisp-jit-only PASS={jit_only}")
+
+    if args.include_vm:
+        all3 = sum(
+            1
+            for i in range(test_count)
+            if jit_res["per_idx"].get(i) == "PASS"
+            and cng_res["per_idx"].get(i) == "PASS"
+            and vm_res["per_idx"].get(i) == "PASS"
+        )
+        vm_cng = sum(
+            1
+            for i in range(test_count)
+            if vm_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) == "PASS"
+        )
+        vm_only = sum(
+            1
+            for i in range(test_count)
+            if vm_res["per_idx"].get(i) == "PASS"
+            and cng_res["per_idx"].get(i) != "PASS"
+            and jit_res["per_idx"].get(i) != "PASS"
+        )
+        print(f"Differential Agreement (3-way with ulisp-vm): all-3 PASS={all3}, vm+cng PASS={vm_cng}, vm-only PASS={vm_only}")
 
     print("\n=== Per-Section Breakdown (PASS / TOTAL) ===")
-    all_secs = list(dict.fromkeys(list(jit_res["sections"].keys()) + list(cng_res["sections"].keys())))
-    print(f"{'Section':<42} {'ulisp-jit':>12} {'ulisp-cng':>12}")
+    all_secs = list(dict.fromkeys(sum((list(r["sections"].keys()) for r in results), [])))
+    if args.include_vm:
+        print(f"{'Section':<42} {'ulisp-jit':>12} {'ulisp-cng':>12} {'ulisp-vm':>12}")
+    else:
+        print(f"{'Section':<42} {'ulisp-jit':>12} {'ulisp-cng':>12}")
     for sec in all_secs:
         js = jit_res["sections"].get(sec, {})
         cs = cng_res["sections"].get(sec, {})
         j_tot = sum(js.values())
         c_tot = sum(cs.values())
-        if j_tot == 0 and c_tot == 0:
-            continue
-        print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7}")
+        if args.include_vm:
+            vs = vm_res["sections"].get(sec, {})
+            v_tot = sum(vs.values())
+            if j_tot == 0 and c_tot == 0 and v_tot == 0:
+                continue
+            print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7} {vs.get('PASS', 0):>4}/{v_tot:<7}")
+        else:
+            if j_tot == 0 and c_tot == 0:
+                continue
+            print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7}")
 
-    if jit_res["stats"]["PASS"] == 0 or cng_res["stats"]["PASS"] == 0:
+    if any(r["stats"]["PASS"] == 0 for r in results):
         return 1
     return 0
 
