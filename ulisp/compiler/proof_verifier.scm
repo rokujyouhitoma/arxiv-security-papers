@@ -26,6 +26,7 @@
 (register-sast-rule! 'AXIOM-SEC-001        "CWE-787" "LIR Stack Out-of-Bounds / Unbalanced Stack Modification" "")
 (register-sast-rule! 'AXIOM-SEC-002        "CWE-94"  "Unauthorized Managed/GC Opcode or Indirect Control-Flow Target in L_lir_core" "")
 (register-sast-rule! 'AXIOM-SEC-003        "CWE-208" "Secret-Dependent Branch or Memory Access (Constant-Time Violation)" "")
+(register-sast-rule! 'AXIOM-INTERNAL-SPURIOUS-CEX "CWE-754" "Solver Counterexample Did Not Reproduce on Reference VM (Spurious CEX)" "")
 
 ;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))

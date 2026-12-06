@@ -1389,6 +1389,12 @@ test_axiom_security_check: build/compiler_passes.scm $(PASS_COMMON) tests/test_a
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_security_check.scm > build/test_axiom_security_check_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_security_check_runner.scm
 
+test_axiom_prefilter: build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_prefilter.scm
+	@mkdir -p build
+	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/prefilter.scm vm/lir_interpreter.scm tests/test_axiom_prefilter.scm
+	cat build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_prefilter.scm > build/test_axiom_prefilter_runner.scm
+	@$(RUN_SCHEME) build/test_axiom_prefilter_runner.scm
+
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build
 	@echo "=== Running Native Proof Contract & 0-Byte Theorem Erasure Verification (Issue #994) ==="
