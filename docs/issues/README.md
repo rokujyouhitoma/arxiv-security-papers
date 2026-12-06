@@ -21,6 +21,11 @@
 | **1014** | DSN-33-43 Phase I5-2: AOT 化された高速バイトコード VM 型 Scheme インタプリタの実装および二系統比較評価 | Feature | New | [1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md](1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md) |
 | **1015** | 内蔵 SAST/DAST 高度化：MIR クロス言語テイント・Proof 連動計装・Pass 160 ハードニング C99 ＆ 四重オラクル統合 | Feature | New | [1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md](1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md) |
 | **1016** | 内蔵証明検証器 v2：Lean 概念ベースの機械語・LIR 機能等価性検証、S 式証明書 ＆ Verified AI Superoptimization 基盤 | Feature | New | [1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md](1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) |
+| **1017** | `L_lir_core` からの x86-64 物理レジスタ名分離とターゲット中立 IR の確立 | Feature | New | [1017-decouple-x86-physical-registers-from-l-lir-core.md](1017-decouple-x86-physical-registers-from-l-lir-core.md) |
+| **1018** | `143_backend_x86_peephole.scm`（6,445 行）の責務別モジュール分割と大型 x86 最適化の分離 | Feature | New | [1018-modularize-143-backend-x86-peephole.md](1018-modularize-143-backend-x86-peephole.md) |
+| **1019** | `132_lir_braun_ssa.scm`（3,774 行）の SSA 構築・C99 mem2reg・MIR 最適化・降格への責務別分割 | Feature | New | [1019-modularize-132-lir-braun-ssa.md](1019-modularize-132-lir-braun-ssa.md) |
+| **1020** | `run-c99-o2-fixpoint-pipeline` の未登録最適化関数を Pass Manager 宣言的スケジューリングへ統合 | Feature | New | [1020-register-c99-o2-passes-in-pass-manager.md](1020-register-c99-o2-passes-in-pass-manager.md) |
+| **1021** | 旧スキーマ IR（`L_lir_raw` / `L_lir_canonical`）の段階的廃止と `L_lir_core` / `L_lir_mach` への統一 | Feature | New | [1021-retire-legacy-lir-raw-and-lir-canonical.md](1021-retire-legacy-lir-raw-and-lir-canonical.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
