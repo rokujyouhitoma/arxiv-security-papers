@@ -101,6 +101,7 @@ COMPILER_BASE = compiler/helpers.scm \
                 lib/ulisp/proof/tactics.scm \
                 axiom/equiv/obs_spec.scm \
                 axiom/equiv/normalize.scm \
+                axiom/equiv/bv_solver.scm \
                 axiom/equiv/symexec.scm \
                 axiom/equiv/simulation.scm \
                 axiom/equiv/kernel.scm \
@@ -1371,9 +1372,15 @@ test_axiom_kernel: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_ker
 
 test_axiom_simulation: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_simulation.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_simulation.scm
+	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_simulation.scm
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_simulation.scm > build/test_axiom_simulation_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_simulation_runner.scm
+
+test_axiom_bv_solver: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_bv_solver.scm
+	@mkdir -p build
+	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_bv_solver.scm
+	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_bv_solver.scm > build/test_axiom_bv_solver_runner.scm
+	@$(RUN_SCHEME) build/test_axiom_bv_solver_runner.scm
 
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build

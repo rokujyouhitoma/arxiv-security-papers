@@ -22,6 +22,7 @@
 (register-sast-rule! 'PROOF-EQUIV-BUDGET   "CWE-400" "Symbolic Equivalence DAG/Step Budget Exhausted" "")
 (register-sast-rule! 'PROOF-CUTPOINT-FAIL  "CWE-345" "Loop Cut Point or Relational Invariant Verification Failed" "")
 (register-sast-rule! 'PROOF-OBS-SPEC-FAIL  "CWE-20"  "Invalid or Unknown ABI ObsSpec in Proof Kernel" "")
+(register-sast-rule! 'AXIOM-EQUIV-CEX      "CWE-345" "Bitvector Counterexample Found for Equivalence Obligation" "")
 
 ;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))
@@ -773,6 +774,16 @@
         (diagnostic-set-fix-hint! diag fix-hint))
     (report-diagnostic diag)
     #f))
+
+(define (proof-format-bv-counterexample-diagnostic! fn-name mp-pair cex-model)
+  (%equiv-report-counterexample!
+   'AXIOM-EQUIV-CEX
+   (list fn-name mp-pair)
+   (string-append "Bitvector counterexample found for "
+                  (if (symbol? fn-name) (symbol->string fn-name) "target"))
+   "Inspect concrete register/memory assignment in fix-hint and fix candidate optimization."
+   (list 'equiv mp-pair)
+   (list 'counterexample cex-model)))
 
 
 

@@ -226,7 +226,7 @@
                 (loop (cdr xs) (cons (cons (car ev) norm-args) acc)))
               (loop (cdr xs) acc))))))
 
-(define (obs-spec-check-states spec-or-name st1 st2 frame-bytes norm-fn reg-ref-fn mem-fn trace-fn)
+(define (obs-spec-check-states-with-eq spec-or-name st1 st2 frame-bytes norm-fn eq-fn reg-ref-fn mem-fn trace-fn)
   (let ((spec (if (symbol? spec-or-name)
                   (lookup-obs-spec spec-or-name)
                   spec-or-name)))
@@ -234,7 +234,7 @@
       ((symbol? spec-or-name)
        (if (not spec)
            (list #f (list 'unknown-obs-spec spec-or-name))
-           (obs-spec-check-states spec st1 st2 frame-bytes norm-fn reg-ref-fn mem-fn trace-fn)))
+           (obs-spec-check-states-with-eq spec st1 st2 frame-bytes norm-fn eq-fn reg-ref-fn mem-fn trace-fn)))
       ((not (axiom-valid-obs-spec? spec))
        (list #f (list 'invalid-obs-spec spec)))
       (else
@@ -247,10 +247,14 @@
                      #t
                      (let* ((r (car rs))
                             (v1 (norm-fn (reg-ref-fn st1 r #f)))
-                            (v2 (norm-fn (reg-ref-fn st2 r #f))))
-                       (if (equal? v1 v2)
-                           (oloop (cdr rs))
-                           (list #f (list 'reg-mismatch r v1 v2))))))))
+                            (v2 (norm-fn (reg-ref-fn st2 r #f)))
+                            (eqr (eq-fn v1 v2)))
+                       (cond
+                         ((eq? eqr #t) (oloop (cdr rs)))
+                         ((and (pair? eqr) (eq? (car eqr) 'valid)) (oloop (cdr rs)))
+                         ((and (pair? eqr) (memq (car eqr) '(invalid unknown)))
+                          (list #f (list 'reg-mismatch r v1 v2 eqr)))
+                         (else (list #f (list 'reg-mismatch r v1 v2)))))))))
          (if (not (eq? outs-chk #t))
              outs-chk
              (let ((cs-chk
@@ -259,10 +263,14 @@
                           #t
                           (let* ((r (car rs))
                                  (v1 (norm-fn (reg-ref-fn st1 r #f)))
-                                 (v2 (norm-fn (reg-ref-fn st2 r #f))))
-                            (if (equal? v1 v2)
-                                (cloop (cdr rs))
-                                (list #f (list 'callee-saved-mismatch r v1 v2))))))))
+                                 (v2 (norm-fn (reg-ref-fn st2 r #f)))
+                                 (eqr (eq-fn v1 v2)))
+                            (cond
+                              ((eq? eqr #t) (cloop (cdr rs)))
+                              ((and (pair? eqr) (eq? (car eqr) 'valid)) (cloop (cdr rs)))
+                              ((and (pair? eqr) (memq (car eqr) '(invalid unknown)))
+                               (list #f (list 'callee-saved-mismatch r v1 v2 eqr)))
+                              (else (list #f (list 'callee-saved-mismatch r v1 v2)))))))))
                (if (not (eq? cs-chk #t))
                    cs-chk
                    (if (not (mem-eq-outside-scratch? (mem-fn st1)
@@ -278,3 +286,9 @@
                          (if (equal? t1 t2)
                              (list #t 'ok)
                              (list #f (list 'trace-mismatch t1 t2)))))))))))))
+
+(define (obs-spec-check-states spec-or-name st1 st2 frame-bytes norm-fn reg-ref-fn mem-fn trace-fn)
+  (obs-spec-check-states-with-eq
+   spec-or-name st1 st2 frame-bytes norm-fn
+   (lambda (a b) (equal? a b))
+   reg-ref-fn mem-fn trace-fn))

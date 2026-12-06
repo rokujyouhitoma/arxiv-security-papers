@@ -318,6 +318,7 @@
 
 (define (%sim-check-relation rel stL stR spec frame-bytes assumptions lemmas unary-facts fuel-box)
   (let* ((norm-fn (lambda (e) (equiv-norm-expr e lemmas unary-facts fuel-box)))
+         (imp-fn (lambda (a b) (axiom-check-implication assumptions a b lemmas unary-facts fuel-box)))
          (cs (%sim-conjuncts rel)))
     (let loop ((xs cs))
       (if (null? xs)
@@ -325,8 +326,8 @@
           (let ((c (car xs)))
             (cond
               ((and (pair? c) (eq? (car c) 'equal-machine-state?))
-               (let ((obs-res (obs-spec-check-states spec stL stR frame-bytes norm-fn
-                                                     %sym-reg-ref %sym-state-mem %sym-state-trace)))
+               (let ((obs-res (obs-spec-check-states-with-eq spec stL stR frame-bytes norm-fn imp-fn
+                                                             %sym-reg-ref %sym-state-mem %sym-state-trace)))
                  (if (not (car obs-res))
                      obs-res
                      (let rloop ((rs (%sim-collect-live-check-regs stL stR)))
@@ -338,7 +339,7 @@
                                   (imp (axiom-check-implication assumptions v1 v2 lemmas unary-facts fuel-box)))
                              (if (eq? (car imp) 'valid)
                                  (rloop (cdr rs))
-                                 (list #f (list 'state-reg-mismatch r v1 v2)))))))))
+                                 (list #f (list 'state-reg-mismatch r v1 v2 imp)))))))))
               ((and (pair? c) (eq? (car c) 'mem-eq-outside-scratch?))
                (if (mem-eq-outside-scratch? (%sym-state-mem stL)
                                             (%sym-state-mem stR)
@@ -353,7 +354,7 @@
                       (imp (axiom-check-implication assumptions v1 v2 lemmas unary-facts fuel-box)))
                  (if (eq? (car imp) 'valid)
                      (loop (cdr xs))
-                     (list #f (list 'rel-eq-failed (cadr c) (caddr c) v1 v2)))))
+                     (list #f (list 'rel-eq-failed (cadr c) (caddr c) v1 v2 imp)))))
               (else
                (list #f (list 'unsupported-relation c)))))))))
 
@@ -497,8 +498,11 @@
                                                        (assumps (append pc-L pc-R)))
                                                   (set-car! used-origins-box (cons orig-i (car used-origins-box)))
                                                   (if (eq? end-R '%return)
-                                                      (let ((obs-r (obs-spec-check-states spec st-L st-R frame-bytes norm-fn
-                                                                                          %sym-reg-ref %sym-state-mem %sym-state-trace)))
+                                                      (let* ((imp-fn (lambda (a b)
+                                                                       (axiom-check-implication assumps a b lemmas all-facts fuel-box)))
+                                                             (obs-r (obs-spec-check-states-with-eq
+                                                                     spec st-L st-R frame-bytes norm-fn imp-fn
+                                                                     %sym-reg-ref %sym-state-mem %sym-state-trace)))
                                                         (if (car obs-r)
                                                             (rloop (cdr rs))
                                                             (list #f (list 'obs-mismatch (list lbl-L lbl-R) (cadr obs-r)))))
