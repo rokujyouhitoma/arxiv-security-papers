@@ -213,6 +213,9 @@
             make-polar make-rectangular real-part imag-part magnitude angle rationalize square))
   (set-car! *cng-native-exec-enabled* #t)
   (cng-set-host-export-map! (cng-load-host-export-map!))
+  (%r7rs-set-eval-backend!
+   (make-r7rs-core-anf-eval-backend
+    (lambda (e env) (%eval-core e '() env))))
   (let* ((parsed (cng-parse-cli-args (command-line)))
          (mode (car parsed))
          (target (cadr parsed))

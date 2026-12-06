@@ -594,6 +594,8 @@
   futamura-second-projection
   futamura-third-projection
   verify-core-anf-five-way-equivalence
+  register-core-anf-trace-hook!
+  make-r7rs-core-anf-eval-backend
   with-spec-limits
   current-max-spec-instances
   current-max-spec-depth

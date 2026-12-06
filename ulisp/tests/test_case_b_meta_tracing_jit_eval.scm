@@ -218,4 +218,38 @@
        (assert-equal label case-a-val case-b-val)))
    parity-cases))
 
+;;; -----------------------------------------------------------------------
+;;; Group 6: Core ANF SSOT Bridge, Shared Frontend & call/cc Deopt (#1027)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 6: Case-B Core ANF SSOT & Fail-Closed Deopt (#1027) ---\n")
+
+(let ((res-anf '(let-anf ((a (+ x 2)))
+                  (if-anf (= a 12)
+                          (let-call ((f (lambda (v) (* v 3))))
+                            (call-anf f a))
+                          (atom-value 0)))))
+  (assert-equal "6.1a case-b-eval-core-anf matches eval-core-anf-value on L-Residual-ANF"
+                (eval-core-anf-value res-anf '((x . 10)))
+                (case-b-eval-core-anf res-anf '((x . 10)))))
+
+(let ((r7rs-forms '((define (sum-to n acc)
+                      (if (<= n 0) acc (sum-to (- n 1) (+ acc n))))
+                    (sum-to 10 0))))
+  (assert-equal "6.1b case-b-eval-r7rs-via-core-anf matches eval-r7rs-via-core-anf (#1025+#1026 SSOT)"
+                (eval-r7rs-via-core-anf r7rs-forms (make-frontend-env 'aot-static) (make-now-dict))
+                (case-b-eval-r7rs-via-core-anf r7rs-forms (make-frontend-env 'aot-static))))
+
+(let* ((loop-with-callcc
+        '(let loop ((i 0))
+           (if (< i 5)
+               (if (= i 2)
+                   (call/cc (lambda (k) (+ 1 (k 99))))
+                   (loop (+ i 1)))
+               0)))
+       (stats (case-b-meta-tracing-jit-eval-with-stats loop-with-callcc '())))
+  (assert-equal "6.2a call/cc inside hot loop produces exact value 99"
+                99 (cdr (assq 'result stats)))
+  (assert-true "6.2b call/cc while trace recording triggers Fail-Closed deopt (>= 1)"
+               (>= (cdr (assq 'deopt-count stats)) 1)))
+
 (assert-report)

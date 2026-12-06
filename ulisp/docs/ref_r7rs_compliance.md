@@ -553,6 +553,7 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
    - [Issue #1023](../../docs/issues/closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md): `bin/ulisp-cng` スタンドアロン AOT ビルドおよび W^X `mmap`/`mprotect` ネイティブ実行・R7RS リーダー強化
    - [Issue #1024](../../docs/issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md): `bin/ulisp-cng` ホスト `ulisp_stdlib` 動的リンク・`scope-resolve-all` 整合・`'#( ... )` / 多引数比較 / タグ識別バグ修正・`bin/ulisp-jit` R7RS 整合
    - [Issue #1014](../../docs/issues/closed/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md): AOT 化高速バイトコード VM インタプリタ（`bin/ulisp-vm`, 静的バイトコード検証・Fuel 上限・末尾呼び出し最適化・3系統差分検証）実装
+   - [Issue #1025](../../docs/issues/closed/1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md) / [Issue #1026](../../docs/issues/closed/1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md) / [Issue #1027](../../docs/issues/closed/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md): 共通 R7RS フロントエンド SSOT（`r7rs-frontend-compile-to-core-anf`）・Core ANF ステージ多相評価器 SSOT（`eval-core-anf`）・`bin/ulisp-jit` からの `mini-eval` 完全廃止と SSOT 統合（`bin/ulisp-jit` **`697/923` = `75.5%`** 達成）
 3. **アーキテクチャ特性に基づく設計の進化**:
    - `eval`, `load`, `repl` などの動的実行系は、メタサーキュラー評価器および `open-input-file` / `port-read` 動的ロード機構により、Issue #716-#718 にて **R7RS-small 全 16 標準ライブラリの 100% 完全準拠 (◎)** を達成。
    - 数値塔（Number Tower）は、62-bit 即値 Fixnum、ヒープ有理数 (`<ratnum>`)、倍精度浮動小数点数 (`<flonum>`)、および直交・極形式複素数 (`<compnum>`) を完備し、Issue #711-#715 にて完全準拠を達成。
@@ -562,27 +563,28 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
 | エンジン | マイルストーン | PASS | FAIL | ERROR | TIMEOUT | TOTAL | 準拠率 | 実行時間 | 主な位置づけ・改善内容 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | `bin/ulisp-jit` | `#1023` (ベースライン) | `168` | `747` | `0` | `8` | `923` | `18.2%` | `4.86 s` | `mini-eval` の `(else 0)` による偽陽性含む |
-| `bin/ulisp-jit` | **`#1024` (最新)** | **`566`** | **`210`** | **`136`** | **`11`** | **`923`** | **`61.3%`** | `9.22 s` | サイレント `0` 撤廃・ホットループ JIT 維持＋`lib/eval.scm` (`letrec` 修正) 接続（**+398 PASS**） |
+| `bin/ulisp-jit` | `#1024` | `566` | `210` | `136` | `11` | `923` | `61.3%` | `9.22 s` | サイレント `0` 撤廃・ホットループ JIT 維持＋`lib/eval.scm` (`letrec` 修正) 接続（+398 PASS） |
+| **`bin/ulisp-jit`** | **`#1027` (最新)** | **`697`** | **`78`** | **`135`** | **`13`** | **`923`** | **`75.5%`** | `17.53 s` | `mini-eval` 完全廃止・共通フロントエンド (`#1025`)＋`eval-core-anf` SSOT (`#1026`)＋メタトレーシング JIT 統合（**+131 PASS vs `#1024`、3系統中最高準拠率**） |
 | `bin/ulisp-cng` | `#1023` (ベースライン) | `232` | `11` | `556` | `124` | `923` | `25.1%` | `103.35 s` | 未リンク `call 0x0` による `SIGSEGV` ループタイムアウト 124 件・`stdlib` 未解決 540 件 |
-| `bin/ulisp-cng` | **`#1024` (最新)** | **`608`** | **`100`** | **`206`** | **`9`** | **`923`** | **`65.9%`** | `26.39 s` | `ulisp_host_export_table` 接続・`scope-resolve-all`・`'#( ... )` / 多引数比較 / タグ識別修正（**+376 PASS, TO -92.7%**） |
-| **`bin/ulisp-vm`** | **`#1014` (新規)** | **`695`** | **`77`** | **`147`** | **`4`** | **`923`** | **`75.3%`** | **`3.96 s`** | AOT 化高速バイトコード VM（静的検証・Fuel 上限・O(1) TCO・`define-record-type`/`syntax-rules` 対応）。**3系統中最高の準拠率・最速完了 (`3.96 s`)** |
+| `bin/ulisp-cng` | **`#1027` (最新)** | **`610`** | **`102`** | **`202`** | **`9`** | **`923`** | **`66.1%`** | `30.60 s` | `ulisp_host_export_table` 接続・共通フロントエンド (`#1025`)＋SSOT `eval` バックエンド接続（**+378 PASS vs `#1023`**） |
+| **`bin/ulisp-vm`** | **`#1014`** | **`695`** | **`77`** | **`147`** | **`4`** | **`923`** | **`75.3%`** | **`3.96 s`** | AOT 化高速バイトコード VM（静的検証・Fuel 上限・O(1) TCO・`define-record-type`/`syntax-rules` 対応）。最速完了 (`3.96 s`) |
 
-   - **3 系統差分一致率 (`#1014` 実測)**:
-     - `ulisp-jit` vs `ulisp-cng`: 両方 PASS = **`455`**、`ulisp-cng` のみ PASS = `153`、`ulisp-jit` のみ PASS = `111`。
-     - 3 系統統合（`ulisp-vm` 込み）: **全 3 系統 PASS = `452`**、**`ulisp-vm` + `ulisp-cng` 両方 PASS = `570`**、`ulisp-vm` のみ単独 PASS = **`24`**。
-   - **セクション別 PASS 内訳 (`#1014` 3 系統一斉実測: PASS / TOTAL)**:
+   - **3 系統差分一致率 (`#1027` 実測)**:
+     - `ulisp-jit` vs `ulisp-cng` (`#1027`): 両方 PASS = **`575`**（`#1024` 比 **+120**）、`ulisp-cng` のみ PASS = `35`、`ulisp-jit` のみ PASS = `122`。
+     - 3 系統統合（`#1014` 基準 `ulisp-vm` 込み）: 全 3 系統 PASS = `452`、`ulisp-vm` + `ulisp-cng` 両方 PASS = `570`、`ulisp-vm` のみ単独 PASS = `24`。
+   - **セクション別 PASS 内訳 (`#1027` `ulisp-jit` / `ulisp-cng` ＆ `#1014` `ulisp-vm`: PASS / TOTAL)**:
 
-| セクション | `bin/ulisp-jit` | `bin/ulisp-cng` | **`bin/ulisp-vm`** | セクション | `bin/ulisp-jit` | `bin/ulisp-cng` | **`bin/ulisp-vm`** |
+| セクション | **`bin/ulisp-jit` (#1027)** | `bin/ulisp-cng` (#1027) | `bin/ulisp-vm` (#1014) | セクション | **`bin/ulisp-jit` (#1027)** | `bin/ulisp-cng` (#1027) | `bin/ulisp-vm` (#1014) |
 | :--- | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
-| **4.1 Primitive expression types** | 21/25 | 23/25 | **25/25** | **6.6 Characters** | 71/79 | 55/79 | **71/79** |
-| **4.2 Derived expression types** | 50/63 | 38/63 | **49/63** | **6.7 Strings** | 54/130 | 89/130 | **86/130** |
-| **4.3 Macros** | 0/17 | 0/17 | 0/17 | **6.8 Vectors** | 7/43 | 24/43 | 10/43 |
-| **5 Program structure** | 10/15 | 6/15 | **10/15** | **6.9 Bytevectors** | 13/39 | 13/39 | **14/39** |
-| **6.1 Equivalence Predicates** | 23/25 | 22/25 | **25/25** | **6.10 Control Features** | 19/30 | 11/30 | **25/30** |
-| **6.2 Numbers** | 134/208 | 145/208 | **184/208** | **6.11 Exceptions** | 11/20 | 7/20 | **13/20** |
-| **6.3 Booleans** | 18/18 | 18/18 | **18/18** | **6.12 Environments & eval** | 2/4 | 3/4 | **4/4** |
-| **6.4 Lists** | 43/51 | 47/51 | **47/51** | **6.13 Input and output** | 24/59 | 34/59 | **39/59** |
-| **6.5 Symbols** | 14/17 | 17/17 | **17/17** | **Read syntax / 6.14 System** | 43/69 / 9/11 | 47/69 / 9/11 | **49/69 / 9/11** |
+| **4.1 Primitive expression types** | **25/25** | 23/25 | 25/25 | **6.6 Characters** | **71/79** | 55/79 | 71/79 |
+| **4.2 Derived expression types** | **55/63** | 38/63 | 49/63 | **6.7 Strings** | **86/130** | 89/130 | 86/130 |
+| **4.3 Macros** | 0/17 | 0/17 | 0/17 | **6.8 Vectors** | 10/43 | **24/43** | 10/43 |
+| **5 Program structure** | **10/15** | 6/15 | 10/15 | **6.9 Bytevectors** | 13/39 | 13/39 | **14/39** |
+| **6.1 Equivalence Predicates** | **25/25** | 22/25 | 25/25 | **6.10 Control Features** | **25/30** | 11/30 | 25/30 |
+| **6.2 Numbers** | **188/208** | 145/208 | 184/208 | **6.11 Exceptions** | 12/20 | 7/20 | **13/20** |
+| **6.3 Booleans** | **18/18** | 18/18 | 18/18 | **6.12 Environments & eval** | 3/4 | 3/4 | **4/4** |
+| **6.4 Lists** | **47/51** | 47/51 | 47/51 | **6.13 Input and output** | 34/59 | 34/59 | **39/59** |
+| **6.5 Symbols** | **17/17** | 17/17 | 17/17 | **Read syntax / 6.14 System** | **49/69 / 9/11** | 49/69 / 9/11 | 49/69 / 9/11 |
 
    - **`bin/ulisp-cng` 残余非 PASS 内訳**: `ERROR 206`（`[LIR COMPILER ERROR] Unbound Variable` 195 件 — 主にハーネスがスキップする `define-syntax`/`define-record-type` 由来局所束縛・`guard`/`define-values`/`parameterize` 等、その他 `type-error` 3、`Arity Mismatch` 2、`apply-syntax-rules-macro` 2、`sqrt`/`member`/`assoc`/`read EOF` 各 1）、`FAIL 100`、`TIMEOUT 9`。
    - **AOT (`ulisp-modular` + `stdlib_macros.scm` + `ulisp_stdlib.o`) パリティ検証**: 主要 5 項目（ネスト `let` シャドウイング=`35`, `(real? +inf.0)`=`#t`, `(vector? '#(1 2 3))`=`#t`, `(< 1 2 3)`=`#t`, `(bytevector? '())`=`#f`）で **5/5 (100%) 一致**。

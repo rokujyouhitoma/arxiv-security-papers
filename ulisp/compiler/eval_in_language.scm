@@ -1249,6 +1249,12 @@
            #f)))
     (else #f)))
 
+(define *core-anf-trace-hook-cell* (cons #f '()))
+
+(define (register-core-anf-trace-hook! proc)
+  (set-car! *core-anf-trace-hook-cell* proc)
+  proc)
+
 (define (eval-in-stage-apply-known-prim dict op args loc)
   (let ((nargs (length args)))
     (cond
@@ -1306,7 +1312,11 @@
                                          ((= nargs 3) (stage-apply-prim-3 dict op (car lifted) (cadr lifted) (caddr lifted)))
                                          (else (cons op lifted)))))
                          (make-dynamic-val 'any res-call loc #f)))))
-             (make-static-val (stage-constant-type raw-res) raw-res loc #f))))
+             (begin
+               (let ((hook (car *core-anf-trace-hook-cell*)))
+                 (if (and (stage-dict-now? dict) (procedure? hook))
+                     (hook 'prim-op op raw-args raw-res)))
+               (make-static-val (stage-constant-type raw-res) raw-res loc #f)))))
 
       ;; Dynamic or partially-static arguments in Now dict -> CSP error!
       ((stage-dict-now? dict)
@@ -2531,6 +2541,9 @@
                 (cond
                   ((stage-csp-error? proc-sv) proc-sv)
                   ((stage-dict-now? dict)
+                   (let ((hook (car *core-anf-trace-hook-cell*)))
+                     (if (procedure? hook)
+                         (hook 'deopt-callcc expr env #f)))
                    (call-with-current-continuation
                     (lambda (k)
                       (let* ((k-proc (lambda (val) (k (make-static-val (stage-constant-type val) val #f #f))))
@@ -2539,6 +2552,59 @@
                   (else
                    (make-dynamic-val 'any (list '%raw-call/cc (stage-sv->residual-expr dict proc-sv)) #f #f))))
               (stage-signal-csp-error dict 'invalid-callcc-syntax expr)))
+
+         ;; Meta-tracing JIT merge point & speculative type guard hooks (Issue #1027)
+         ((jit-merge-point jit-merge-point!)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+              (let ((tag-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                (if (stage-csp-error? tag-sv)
+                    tag-sv
+                    (let ((st-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                      (if (stage-csp-error? st-sv)
+                          st-sv
+                          (if (stage-dict-now? dict)
+                              (let ((hook (car *core-anf-trace-hook-cell*)))
+                                (if (procedure? hook)
+                                    (hook 'merge-point
+                                          (stage-val-payload tag-sv)
+                                          (stage-val-payload st-sv)
+                                          env))
+                                (make-static-val 'boolean #f #f #f))
+                              (make-dynamic-val
+                               'any
+                               (list 'jit-merge-point
+                                     (stage-sv->residual-expr dict tag-sv)
+                                     (stage-sv->residual-expr dict st-sv))
+                               #f #f))))))
+              (stage-signal-csp-error dict 'invalid-jit-merge-point expr)))
+
+         ((jit-guard-type jit-guard-type!)
+          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+              (let ((v-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                (if (stage-csp-error? v-sv)
+                    v-sv
+                    (let ((t-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                      (if (stage-csp-error? t-sv)
+                          t-sv
+                          (let ((f-sv (eval-in-stage dict env (cadddr expr) f1 d1)))
+                            (if (stage-csp-error? f-sv)
+                                f-sv
+                                (if (stage-dict-now? dict)
+                                    (let ((hook (car *core-anf-trace-hook-cell*)))
+                                      (if (procedure? hook)
+                                          (hook 'guard-type
+                                                (stage-val-payload v-sv)
+                                                (stage-val-payload t-sv)
+                                                (stage-val-payload f-sv)))
+                                      v-sv)
+                                    (make-dynamic-val
+                                     'any
+                                     (list 'jit-guard-type
+                                           (stage-sv->residual-expr dict v-sv)
+                                           (stage-sv->residual-expr dict t-sv)
+                                           (stage-sv->residual-expr dict f-sv))
+                                     #f #f))))))))
+              (stage-signal-csp-error dict 'invalid-jit-guard-type expr)))
 
          ;; Conditional: (if / if-anf test then [else])
          ((if if-anf)
@@ -4368,3 +4434,32 @@
                              (equal? v-proj2 v-proj3)
                              (equal? v-proj3 v-aot-lir))))
           (list all-eq? v-direct v-proj1 v-proj2 v-proj3 v-aot-lir)))))
+
+;;; -----------------------------------------------------------------------
+;;; 10.5 Shared R7RS Eval Backend Factory (#1025 + #1026 SSOT Bridge for #1027)
+;;; -----------------------------------------------------------------------
+
+(define (make-r7rs-core-anf-eval-backend fallback-proc)
+  (let ((fenvs-box (cons '() '())))
+    (lambda (expr env)
+      (if (and (pair? expr)
+               (memq (car expr)
+                     '(define define-syntax define-values define-record-type
+                        set! import define-library include include-ci load)))
+          (fallback-proc expr env)
+          (let ((ssot-res
+                 (guard (ex (else (list '%core-anf-fallback)))
+                   (let* ((entry (assq env (car fenvs-box)))
+                          (fenv (if entry
+                                    (cdr entry)
+                                    (let ((nf (make-frontend-env 'dynamic-incremental)))
+                                      (set-car! fenvs-box (cons (cons env nf) (car fenvs-box)))
+                                      nf)))
+                          (core-anf (r7rs-frontend-compile-to-core-anf (list expr) fenv))
+                          (res (eval-core-anf core-anf '() (make-now-dict))))
+                     (if (stage-val? res)
+                         (list '%core-anf-ok (stage-val-payload res))
+                         (list '%core-anf-fallback))))))
+            (if (and (pair? ssot-res) (eq? (car ssot-res) '%core-anf-ok))
+                (cadr ssot-res)
+                (fallback-proc expr env)))))))

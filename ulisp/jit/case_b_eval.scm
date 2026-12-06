@@ -288,10 +288,65 @@
        (case op
          ((quote) (cadr expr))
 
+         ((atom-value)
+          (let ((v (cadr expr)))
+            (if (and (pair? v) (eq? (car v) 'quote))
+                (cadr v)
+                (%case-b-eval v env (- fuel 1) (- depth 1)))))
+
+         ((%global-ref)
+          (%case-b-eval (cadr expr) env (- fuel 1) (- depth 1)))
+
+         ((%program)
+          (let* ((defs (cadr expr))
+                 (main-expr (caddr expr))
+                 (def-specs
+                  (let lp ((ds defs) (acc '()))
+                    (if (null? ds)
+                        (reverse acc)
+                        (let ((d (car ds)))
+                          (if (and (pair? d) (eq? (car d) 'define) (pair? (cdr d)))
+                              (let ((tgt (cadr d)))
+                                (if (pair? tgt)
+                                    (lp (cdr ds)
+                                        (cons (list (car tgt) (cons 'lambda (cons (cdr tgt) (cddr d)))) acc))
+                                    (lp (cdr ds)
+                                        (cons (list tgt (caddr d)) acc))))
+                              (lp (cdr ds) (cons (list #f d) acc)))))))
+                 (vars (let lp ((ss def-specs) (acc '()))
+                         (if (null? ss)
+                             (reverse acc)
+                             (if (caar ss)
+                                 (lp (cdr ss) (cons (caar ss) acc))
+                                 (lp (cdr ss) acc)))))
+                 (cells (map (lambda (_) (%case-b-make-cell #f)) vars))
+                 (prog-env (append (%case-b-zip-cons vars cells) env)))
+            (let bind-f ((ss def-specs) (cs cells))
+              (if (pair? ss)
+                  (let ((v (caar ss)) (rhs (cadar ss)))
+                    (if v
+                        (begin
+                          (if (and (pair? rhs) (eq? (car rhs) 'lambda))
+                              (%case-b-cell-set! (car cs) (%case-b-eval rhs prog-env (- fuel 1) (- depth 1))))
+                          (bind-f (cdr ss) (cdr cs)))
+                        (bind-f (cdr ss) cs)))))
+            (let eval-d ((ss def-specs) (cs cells))
+              (if (pair? ss)
+                  (let ((v (caar ss)) (rhs (cadar ss)))
+                    (if v
+                        (begin
+                          (if (not (and (pair? rhs) (eq? (car rhs) 'lambda)))
+                              (%case-b-cell-set! (car cs) (%case-b-eval rhs prog-env (- fuel 1) (- depth 1))))
+                          (eval-d (cdr ss) (cdr cs)))
+                        (begin
+                          (%case-b-eval rhs prog-env (- fuel 1) (- depth 1))
+                          (eval-d (cdr ss) cs))))))
+            (%case-b-eval main-expr prog-env (- fuel 1) (- depth 1))))
+
          ((stage-now stage-later)
           (%case-b-eval (cadr expr) env (- fuel 1) (- depth 1)))
 
-         ((if)
+         ((if if-anf)
           (let ((cval (%case-b-eval (cadr expr) env (- fuel 1) (- depth 1))))
             (when (jit-recording?)
               (let ((fail-lbl (%case-b-next-tmp "if_deopt_")))
@@ -318,6 +373,59 @@
 
          ((or)
           (%case-b-eval (%case-b-desugar-or (cdr expr)) env (- fuel 1) (- depth 1)))
+
+         ((let-anf let-call)
+          (let* ((bindings (cadr expr))
+                 (body (cddr expr))
+                 (vars (map car bindings))
+                 (vals (%case-b-eval-list (map cadr bindings) env (- fuel 1) (- depth 1)))
+                 (new-env (%case-b-extend-env vars vals env)))
+            (%case-b-eval-seq body new-env (- fuel 1) (- depth 1))))
+
+         ((call-anf)
+          (let ((op-sym (cadr expr))
+                (arg-exprs (cddr expr)))
+            (if (scheme-interp-allowed-prim? op-sym)
+                (let* ((arg-vals (%case-b-eval-list arg-exprs env (- fuel 1) (- depth 1)))
+                       (res (scheme-interp-apply-prim op-sym arg-vals)))
+                  (%case-b-record-prim-op op-sym arg-vals res env)
+                  res)
+                (let ((fn (%case-b-eval op-sym env (- fuel 1) (- depth 1)))
+                      (arg-vals (%case-b-eval-list arg-exprs env (- fuel 1) (- depth 1))))
+                  (%case-b-apply fn arg-vals env fuel depth)))))
+
+         ((values %values)
+          (let ((vals (%case-b-eval-list (cdr expr) env (- fuel 1) (- depth 1))))
+            (if (= (length vals) 1)
+                (car vals)
+                (cons '%case-b-values vals))))
+
+         ((call-with-values %call-with-values)
+          (let* ((prod (%case-b-eval (cadr expr) env (- fuel 1) (- depth 1)))
+                 (cons-fn (%case-b-eval (caddr expr) env (- fuel 1) (- depth 1)))
+                 (produced (%case-b-apply prod '() env (- fuel 1) (- depth 1)))
+                 (args (if (and (pair? produced) (eq? (car produced) '%case-b-values))
+                           (cdr produced)
+                           (list produced))))
+            (%case-b-apply cons-fn args env (- fuel 1) (- depth 1))))
+
+         ((call/cc call-with-current-continuation %raw-call/cc)
+          (if (jit-recording?)
+              (let ((fail-lbl (%case-b-next-tmp "callcc_deopt_"))
+                    (pc (or *current-recording-pc* 'case-b-callcc-boundary)))
+                (register-deopt-snapshot!
+                 fail-lbl
+                 (make-deopt-snapshot pc (%case-b-snapshot-alist env) '()))
+                (trigger-guard-deopt!
+                 pc fail-lbl (%case-b-snapshot-alist env)
+                 (lambda (p l frame blk?)
+                   (set-car! *case-b-deopt-count* (+ (car *case-b-deopt-count*) 1))
+                   (tracer-reset!)
+                   #f))))
+          (let ((proc (%case-b-eval (cadr expr) env (- fuel 1) (- depth 1))))
+            (call-with-current-continuation
+             (lambda (k)
+               (%case-b-apply proc (list (lambda (v) (k v))) env (- fuel 1) (- depth 1))))))
 
          ((let*)
           (%case-b-eval (%case-b-desugar-let* (cadr expr) (cddr expr)) env (- fuel 1) (- depth 1)))
@@ -425,3 +533,11 @@
 
 (define (case-b-meta-tracing-jit-scheme-eval expr env)
   (case-b-meta-tracing-jit-eval expr env))
+
+(define (case-b-eval-core-anf expr env)
+  (case-b-meta-tracing-jit-eval expr env))
+
+(define (case-b-eval-r7rs-via-core-anf forms fenv)
+  (let* ((env-handle (if (frontend-env? fenv) fenv (make-frontend-env 'aot-static)))
+         (core-anf (r7rs-frontend-compile-to-core-anf forms env-handle)))
+    (case-b-eval-core-anf core-anf '())))
