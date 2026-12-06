@@ -78,6 +78,9 @@ graph TD
   (define-picopass x d ...)
   (define-femtopass x d ...)
   (define-attopass x d ...)
+  (define-attopass-suite x d ...)
+  (define/total d ...)
+  (define-theorem x d ...)
   (define x e)
   (define (x x1 ...) e ...)
   e
@@ -226,6 +229,9 @@ graph TD
 - `define-picopass`
 - `define-femtopass`
 - `define-attopass`
+- `define-attopass-suite`
+- `define/total`
+- `define-theorem`
 - `let-syntax`
 - `letrec-syntax`
 - `syntax-rules`
@@ -317,6 +323,9 @@ graph TD
 - `define-picopass`
 - `define-femtopass`
 - `define-attopass`
+- `define-attopass-suite`
+- `define/total`
+- `define-theorem`
 - `let-syntax`
 - `letrec-syntax`
 - `syntax-rules`
@@ -429,6 +438,9 @@ graph TD
 - `define-picopass`
 - `define-femtopass`
 - `define-attopass`
+- `define-attopass-suite`
+- `define/total`
+- `define-theorem`
 - `let-syntax`
 - `letrec-syntax`
 - `syntax-rules`
@@ -556,6 +568,9 @@ graph TD
 - `define-picopass`
 - `define-femtopass`
 - `define-attopass`
+- `define-attopass-suite`
+- `define/total`
+- `define-theorem`
 - `let-syntax`
 - `letrec-syntax`
 - `syntax-rules`
@@ -872,6 +887,8 @@ graph TD
   (%uitofp reg1 opnd2)
   (%fptosi reg1 opnd2)
   (%fptoui reg1 opnd2)
+  (%bitcast-f64-to-i64 reg1 opnd2)
+  (%bitcast-i64-to-f64 reg1 opnd2)
   (%fcmp-oeq reg1 opnd2 opnd3)
   (%fcmp-une reg1 opnd2 opnd3)
   (%fcmp-olt reg1 opnd2 opnd3)
@@ -1189,6 +1206,8 @@ graph TD
   (%uitofp reg1 opnd2)
   (%fptosi reg1 opnd2)
   (%fptoui reg1 opnd2)
+  (%bitcast-f64-to-i64 reg1 opnd2)
+  (%bitcast-i64-to-f64 reg1 opnd2)
   (%fcmp-oeq reg1 opnd2 opnd3)
   (%fcmp-une reg1 opnd2 opnd3)
   (%fcmp-olt reg1 opnd2 opnd3)
@@ -1526,6 +1545,8 @@ graph TD
   (%uitofp reg1 opnd2)
   (%fptosi reg1 opnd2)
   (%fptoui reg1 opnd2)
+  (%bitcast-f64-to-i64 reg1 opnd2)
+  (%bitcast-i64-to-f64 reg1 opnd2)
   (%fcmp-oeq reg1 opnd2 opnd3)
   (%fcmp-une reg1 opnd2 opnd3)
   (%fcmp-olt reg1 opnd2 opnd3)
@@ -1840,6 +1861,8 @@ graph TD
   (%uitofp reg1 opnd2)
   (%fptosi reg1 opnd2)
   (%fptoui reg1 opnd2)
+  (%bitcast-f64-to-i64 reg1 opnd2)
+  (%bitcast-i64-to-f64 reg1 opnd2)
   (%fcmp-oeq reg1 opnd2 opnd3)
   (%fcmp-une reg1 opnd2 opnd3)
   (%fcmp-olt reg1 opnd2 opnd3)
@@ -2169,6 +2192,8 @@ graph TD
   (%uitofp reg1 opnd2)
   (%fptosi reg1 opnd2)
   (%fptoui reg1 opnd2)
+  (%bitcast-f64-to-i64 reg1 opnd2)
+  (%bitcast-i64-to-f64 reg1 opnd2)
   (%fcmp-oeq reg1 opnd2 opnd3)
   (%fcmp-une reg1 opnd2 opnd3)
   (%fcmp-olt reg1 opnd2 opnd3)
@@ -2499,6 +2524,8 @@ graph TD
   (%uitofp reg1 opnd2)
   (%fptosi reg1 opnd2)
   (%fptoui reg1 opnd2)
+  (%bitcast-f64-to-i64 reg1 opnd2)
+  (%bitcast-i64-to-f64 reg1 opnd2)
   (%fcmp-oeq reg1 opnd2 opnd3)
   (%fcmp-une reg1 opnd2 opnd3)
   (%fcmp-olt reg1 opnd2 opnd3)
@@ -2727,6 +2754,7 @@ graph TD
   (idiv opnd)
   (div opnd)
   (inc opnd)
+  (dec opnd)
   (syscall)
   (cld)
   (rep-movsb)

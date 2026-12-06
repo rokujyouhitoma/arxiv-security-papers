@@ -70,7 +70,7 @@ graph TD
         subgraph LIRFix ["Unified L_lir_core Fixpoint Loop (run-lir-core-fixpoint-pipeline / -O2+)"]
             P132C["Pass 132 (C99): c99-lir-mem2reg-optimize<br/>(lir/132_lir_braun_ssa.scm)"]
             P128["Pass 128: lir-fuse-branches & Hot/Cold Split<br/>(lir/128_lir_branch_fusion.scm)"]
-            P133["Pass 133 (133a..133g): lir-peephole-optimize<br/>(lir/133_lir_peephole.scm)"]
+            P133["Pass 133 (133a..133g): lir-peephole-optimize<br/>(lir/133_lir_peephole.scm & 133a/b/c/d)"]
             P132C --> P128 --> P133
         end
         VERIFY_LIR["validate-lir / validate-core-lir / validate-mir-ssa / validate-mach-lir<br/>(lir/lir_verifier.scm)"]
@@ -124,8 +124,18 @@ graph TD
       - `(inject-pass-before! target-id descriptor)`: 指定パスの直前に挿入
       - `(remove-injected-pass! id)`: 注入された拡張パスを除去
       - ライブラリ側（`lib/ulisp/.../passes/`）からプラグイン的にパイプラインを拡張可能とし、コンパイラコアの純粋性を維持
-    - 観測性フック: `--time-passes`（ミリ秒/ティックプロファイラ）、`--dump-ir=<pass>`（中間 AST ダンプ）、`--print-after-all`、`--trace-passes`（AST 差分表示）
-    - IR Verifier 自動連携: パス実行直後の宣言的バリデーション実行
+    - 観測性・診断・バイセクトフック:
+      - `--time-passes`（ミリ秒/ティック・ヒープ消費プロファイラ）
+      - `--dump-ir=<pass>` / `--dump-after=<pass>`（指定パス直後または `all` / `lir-final` / `x86-peephole` の中間 IR ダンプ）、`--fn=<name>`（特定関数のみフィルタ）、`--print-after-all`、`--trace-passes`（AST 差分表示）
+      - `--disable-pass=<list>`（カンマ区切りでの任意最適化パス無効化）
+    - 自動検証・静的セキュリティ・証明ゲート連携:
+      - **IR Verifier 自動連携**: パス実行直後の宣言的バリデーション実行
+      - **`--verify-each-pass-vm[=N]`** (Issue #997): 参照 LIR VM ([lir_interpreter.scm](../vm/lir_interpreter.scm)) によるパス単位の翻訳検証 (Translation Validation)
+      - **`--self-sast` / `--audit-only`** (Issue #993): Fused 単一走査 Attopass による CWE 検知・セルフホスト制約静的監査
+      - **`--verify-proofs` / `--proof-stats`** (Issue #994): コンパイル時 Proof DSL (`define/total`, `define-theorem`) の全称性・境界チェック省略 (BCE)・CTFE fuel 消去検証
+    - 省メモリ不動点・バッチ実行基盤:
+      - **Dirty-Mask 有界不動点 & GC 回収** (Issue #998): `pm-run-frontend-dirty-fixpoint` / `pm-run-lir-core-dirty-fixpoint` により変更された関数・定義のみ再最適化し、パス境界で `gc-reclaim-if-over!` によりコンパイラ RSS を抑制
+      - **インメモリ ELF64 & `--batch` 常駐ランナー** (Issues #999, #992): `driver.scm` による ELF64 オブジェクト／実行バイナリのインメモリ直生成・リンクおよび複数ジョブの一括コンパイル
 
 ---
 
@@ -249,17 +259,18 @@ graph TD
   - **Pass 132b (`pass-132b-lower-mir-to-mach` / `lower-mir-ssa-to-mach-lir`: `L_mir_ssa -> L_lir_mach`)**: 仮想レジスタの線形走査レジスタ割り付けと `lir/lir_parallel_move.scm`（Parallel Move Resolver / 記号検証付きシャッフル計画）を用いた物理レジスタ機械 LIR への Lowering（検証: `verify-mach-lir`）。`L_lir_mach` は `L_lir_core` の厳密部分言語として後続 `L_lir_core` パスに接続する。
   - **C99 モジュラー 3 分割パス (`frontend_c/c99_lower_mir.scm`, `c99_lower_abi.scm`, `c99_lower_inline_asm.scm` - Issues #967, #983)**: `pass-c99-lower-mir`（`L_lir_core -> L_mir_ssa`）→ `pass-c99-lower-abi`（`L_mir_ssa -> L_lir_core`）→ `pass-c99-lower-inline-asm`（`L_lir_core -> L_lir_core`）の連続パスチェーン、アグリゲート／エスケープ変数の上位フレーム事前配置、および C99 スカラ昇格 `pass-132-c99-mem2reg`（部分エスケープ床・`%r12` 含む 6 本の Callee-Saved プール対応）。
 
-#### Pass 133 (`133a`〜`133g`) ＆ 統一 `L_lir_core` 不動点最適化ループ (`lir/133_lir_peephole.scm`, `compiler/pass_manager.scm` - Issues #577, #973, #979, #981, #983)
+#### Pass 133 (`133a`〜`133g`) ＆ 統一 `L_lir_core` 不動点最適化ループ (`lir/133_lir_peephole.scm`, `133a`〜`133d`, `compiler/pass_manager.scm` - Issues #577, #973, #979, #981, #983, #1000)
 - **責務**:
-  - `lir-peephole-optimize`（`pass-133-lir-peephole`: `L_lir_core -> L_lir_core`, `verifier-phase = 'core-lir'`）：単一責務化された `'lir-subpass` 群（`pass-133a-const-fold` 定数畳み込み、`pass-133b-forward-slots` ブロック内 Load-Store Forwarding、`pass-133c-cfg-dse` 部分エスケープ追跡付き CFG 死ストア除去、`pass-133d-window-peephole` 窓覗き穴最適化、`pass-133e-branch-simplify` 分岐・ジャンプ連鎖短縮、`pass-133f-regalloc` Linear Scan（x86-64 C99 モード `%r12` 含む 12bit マスク）＋スロット圧縮、`pass-133g-reg-coalesce` レジスタコアレシング）を `pipeline-disabled-passes` 連携付きで実行し、`verify-core-lir` による managed 命令残存ゼロを保証。
-  - **統一 `L_lir_core` 不動点ループ (`run-lir-core-fixpoint-pipeline`)**: `-O2` 以上において、Scheme 経路では `pass-128-lir-branch-fusion` ↔ `pass-133-lir-peephole`、C99 経路では `pass-132-c99-mem2reg` → `pass-128-lir-branch-fusion` → `pass-133-lir-peephole` を最大 4 反復の有界不動点（`equal?` 収束）として共通実行する。
+  - Issue #1000 により、Pass 133 は並列ビルド可能な 5 ファイル構成（ファサード `133_lir_peephole.scm`、窓最適化・CFG-DSE `133a_lir_window_dse.scm`、生存解析・スタックフォワーディング `133b_lir_liveness_forward.scm`、Linear Scan レジスタ割当・コアレシング `133c_lir_regalloc.scm`、C99 専用最適化 `133d_lir_c99_opt.scm`）へモジュール分割されている。
+  - `lir-peephole-optimize`（`pass-133-lir-peephole`: `L_lir_core -> L_lir_core`, `verifier-phase = 'core-lir'`）：単一責務化された `'lir-subpass` 群（`pass-133a-lir-const-fold` 定数畳み込み、`pass-133b-lir-window-peephole` 窓覗き穴最適化、`pass-133c-lir-ext-fold` 冗長符号/ゼロ拡張除去、`pass-133d-lir-stack-forward` ブロック内 Load-Store Forwarding、`pass-133e-lir-dse` 部分エスケープ追跡付き CFG 死ストア除去、`pass-133f-lir-linear-scan` Linear Scan（x86-64 C99 モード `%r12` 含む 12bit マスク）＋スロット圧縮、`pass-133g-lir-reg-coalesce` レジスタコアレシング）を `pipeline-disabled-passes` 連携付きで実行し、`verify-core-lir` による managed 命令残存ゼロを保証。
+  - **統一 `L_lir_core` 不動点ループ (`run-lir-core-fixpoint-pipeline`)**: `-O2` 以上において、Scheme 経路では `pass-128-lir-branch-fusion` ↔ `pass-133-lir-peephole`、C99 経路では `pass-132-c99-mem2reg` → `pass-128-lir-branch-fusion` → `pass-133-lir-peephole` を最大 4 反復の有界不動点（Dirty-Mask 差分収束）として共通実行する。
 
 ---
 
 ### 第 3 層: Backend コード生成層 (`ulisp/backend/`)
 
-#### Pass 140 / 140a〜e: x86-64 ネイティブ AOT コード生成 (`backend/140_backend_x86_64.scm` 他 - Issue #968)
-- **責務**: 5 モジュール分割（`140a_x86_isel.scm` 命令選択、`140c_x86_layout.scm` レイアウト/スタックフレーム、`140d_x86_emit.scm` GNU アセンブラテキスト生成、`140e_x86_runtime_stubs.scm` ランタイム共有スタブ、`140_backend_x86_64.scm` 統合ドライバ）による x86-64 ネイティブコードおよび `%capture-cc` / `ulisp_continuation_invoke` 生成。
+#### Pass 140 / 140a〜e, 143, 144 / 144a: x86-64 ネイティブ AOT コード生成・ELF 直接生成 (`backend/140_backend_x86_64.scm` 他 - Issues #968, #999)
+- **責務**: 5 モジュール分割（`140a_x86_isel.scm` 命令選択、`140c_x86_layout.scm` レイアウト/スタックフレーム、`140d_x86_emit.scm` GNU アセンブラテキスト生成、`140e_x86_runtime_stubs.scm` ランタイム共有スタブ、`140_backend_x86_64.scm` 統合ドライバ）による x86-64 ネイティブコードおよび `%capture-cc` / `ulisp_continuation_invoke` 生成。さらに `143_backend_x86_peephole.scm` による機械語覗き穴最適化、および `144a_x86_assembler.scm` / `144_backend_x86_elf.scm` / `elf64_builder.scm` によるインメモリ ELF64 オブジェクト／実行バイナリ直接生成を行う。
 
 #### Pass 141: x86 世代別コピー GC ルーチン (`backend/141_backend_x86_gc.scm` - Issue #569)
 - **責務**: x86-64 インラインGCコレクタ (`emit-gc-collector`)、スタック走査、成熟世代昇格、および OOM パニックルーチンのアセンブリ生成。

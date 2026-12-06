@@ -118,6 +118,22 @@ python3 tools/differential_test_ulisp.py
 ```
 - 全 10 種類の計算・アルゴリズムワークロード（フィボナッチ、アッカーマン、N-Queens、高階関数等）で 100% の出力一致を自動検証。
 
+### Layer 7: 高速回帰ゲート・形式検証・セキュリティ品質ゲート (Issues #993〜#1002)
+
+```bash
+# 10 秒 Scheme ゼロ差分ゲート (#1002)
+make -C ulisp check_scheme_no_diff
+
+# 1 分 Fail-Fast 並列回帰スイート (#1001)
+make -C ulisp -j4 test_fast
+
+# LIR 実行可能意味論・パス単位 VM 翻訳検証 (#997)
+make -C ulisp test_lir_semantics test_pass_vm_tv
+
+# Self-SAST / Self-DAST / Proof DSL / Stage 0 静的ゲート (#993, #994, #995, #996)
+make -C ulisp test_self_sast test_self_dast_smoke test_proof_dsl stage0_gate
+```
+
 ### Layer 7: 階層化 LIR 単体テスト (`test_lir.sh` & `test_backend.sh` - Issue #591)
 Frontend（Scheme $\to$ Canonical LIR）と Backend（Canonical LIR $\to$ Asm/C）の境界を分離した独立高速単体テスト。
 

@@ -72,9 +72,16 @@ graph TD
 
 ## 4. 検証コマンドと Makefile ターゲット (Verification Commands)
 
-### 4.1 ワンコマンド固定点自動検証 (`bootstrap_verify`)
+### 4.1 ワンコマンド固定点自動検証 (`bootstrap_verify` / `bootstrap_verify_modular`)
 
 ```bash
+# モジュラー並列ブートストラップ & 純粋 ELF 不動点検証 (推奨 / Issue #995)
+make -C ulisp -j4 bootstrap_verify_modular
+
+# 純粋 ELF モード（中間 .s/.o 非依存・内蔵アセンブラ/リンカ使用）
+make -C ulisp bootstrap_pure_elf
+
+# モノリシック版 3-Stage 不動点検証
 make -C ulisp bootstrap_verify
 ```
 

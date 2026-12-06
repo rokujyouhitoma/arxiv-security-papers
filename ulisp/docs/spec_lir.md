@@ -9,10 +9,11 @@
 - **アーキテクチャ親仕様書**: [DSN-33 (ULisp 包括設計仕様書)](../../docs/designs/DSN-33-ulisp_underlying_x86_native_aot_compiler_architecture_specification.md)
 - **関連仕様書**:
   - [パイプライン・Nanopass 詳細仕様書](spec_pipeline.md)
+  - [Nanopass Framework 言語仕様書 (自動生成)](spec_nanopass.md)
   - [バックエンド & コード生成仕様書](spec_backend.md)
   - [GC & メモリモデル仕様書](spec_gc_and_memory.md)
   - [テスト実行ガイド](guide_testing.md)
-- **関連 Issue**: #589 (Canonical LIR 仕様厳格化と境界バリデータ), #583 (LIR Nanopass 分割), #576 (IR Verifier), #590 (物理層分離), #591 (ドライバ・テスト階層化)
+- **関連 Issue**: #589 (Canonical LIR 仕様厳格化と境界バリデータ), #583 (LIR Nanopass 分割), #576 (IR Verifier), #826/#835 (Typed Core Machine LIR & Dialect 分離), #966 (MIR SSA / Machine LIR 分離), #997 (実行可能 LIR 意味論 & 翻訳検証)
 
 ---
 
@@ -33,32 +34,50 @@ LIR は、高水準 Scheme の意味論（ラムダ式、レキシカルスコ�
 
 ## 2. Canonical LIR の形式 BNF 文法 (Formal BNF Grammar)
 
+現役パイプラインは [lir_lang.scm](../lir/lir_lang.scm) にて 4 つの階層方言（`L_lir_managed` → `L_lir_core` → `L_mir_ssa` → `L_lir_mach`）を定義している（`L_lir_raw` / `L_lir_canonical` はレガシー互換スキーマ）。
+
 ```ebnf
 (* ================= LIR プログラム構造 ================= *)
-<lir-program>     ::= "(%lir-program" <strings-decl> <stackmaps-decl> <functions-decl> <main-decl> ")"
+<lir-program>     ::= "(%lir-program" <strings-decl> [<data-decl>] <stackmaps-decl> <functions-decl> <main-decl> <meta-clause>* ")"
 
 <strings-decl>    ::= "(strings (" <string-entry>* "))"
 <string-entry>    ::= "(" <label-symbol> <string-literal> ")"
+                    | "(" <label-symbol> "(bytes" <integer>* "))"
+                    | "(" <string-literal> <string-literal> ")"
+
+<data-decl>       ::= "(data (" <data-entry>* "))"
+<data-entry>      ::= "(bss" <label-symbol> <align-int> <size-int> ")"
+                    | "(bytes" <label-symbol> <align-int> <data-chunk>* ")"
+<data-chunk>      ::= <integer> | "(zero" <integer> ")" | "(reloc" <label-symbol> <offset-int> ")"
 
 <stackmaps-decl>  ::= "(stackmaps (" <safepoint-entry>* "))"
-<safepoint-entry> ::= "(" <label-symbol> <frame-size-int> <bitmap-int> ")"
+<safepoint-entry> ::= "(" (<label-symbol> | <string-literal>) <frame-size-int> <bitmap-int> ")"
 
 <functions-decl>  ::= "(%lir-functions" <lir-function>* ")"
 <lir-function>    ::= "(%lir-function" <label-symbol> <params-clause> <frame-clause> <body-clause> ")"
 
 <main-decl>       ::= "(%lir-main" <frame-clause> <body-clause> ")"
 
+<meta-clause>     ::= "(weak-fns (" <label-symbol>* "))"
+                    | "(weak-data (" <label-symbol>* "))"
+                    | "(aliases (" <alias-entry>* "))"
+                    | "(top-asm (" <string-literal>* "))"
+<alias-entry>     ::= "(" <label-symbol> <label-symbol> <boolean> ")"
+
 <params-clause>   ::= "(params (" <param-symbol>* "))"
 <frame-clause>    ::= "(frame-size" <frame-size-int> ")"
 <body-clause>     ::= "(body" <instruction>* ")"
 
 (* ================= オペランド定義 ================= *)
-<operand>         ::= <register> | <immediate> | <stack-slot> | <mem-ref> | <label-symbol>
+<operand>         ::= <lvalue> | <integer> | <label-symbol>
+<lvalue>          ::= <register> | <stack-slot> | <mem-ref>
 <register>        ::= "%rax" | "%rbx" | "%rcx" | "%rdx" | "%rsi" | "%rdi"
                     | "%rbp" | "%rsp" | "%r8"  | "%r9"  | "%r10" | "%r11"
                     | "%r12" | "%r13" | "%r14" | "%r15" | "%al"
-                    | "(%reg" <register-name> ")"
-<immediate>       ::= <integer>
+                    | "%xmm0" .. "%xmm15"
+                    | "(%reg" [<mty>] <symbol> ")"
+                    | "(%freg" <symbol> ")"
+<mty>             ::= "bool" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" | "ptr"
 <stack-slot>      ::= "(%stack" <integer> ")"
 <mem-ref>         ::= "(%mem" <register> <offset> ")"
 <offset>          ::= <integer> | <register>
@@ -70,6 +89,7 @@ LIR は、高水準 Scheme の意味論（ラムダ式、レキシカルスコ�
                     | <call-abi-inst>
                     | <memory-transfer-inst>
                     | <arithmetic-logic-inst>
+                    | <floating-point-sse2-inst>
                     | <runtime-gc-inst>
                     | <exception-values-inst>
 ```
@@ -247,7 +267,7 @@ LIR 命令の実行可能形式意味論は [lir_semantics.scm](../lir/lir_seman
 3. **オペコード正当性不変条件 (Opcode Validity)**:
    - すべての命令ノードの先頭オペコードは、セクション 3 で定義された Canonical オペコード集合に厳密に含まれること。
 4. **レジスタ集合不変条件 (Register Set)**:
-   - すべてのレジスタ指定は `%rax`〜`%r15`, `%al` のいずれかであること。
+   - すべての物理レジスタ指定は `%rax`〜`%r15`, `%al`, `%xmm0`〜`%xmm15` のいずれかであり、仮想レジスタ `(%reg ...)` / `(%freg ...)` は `L_lir_core` / `L_mir_ssa` まで許容され、`L_lir_mach` 以降は物理レジスタのみが許容されること。
 5. **CFG ラベル一意性不変条件 (Label Uniqueness)**:
    - 同一関数／メインブロック内において、`%label` および `%block` で定義されるラベル名は重複してはならない。
 6. **CFG ジャンプ先閉包不変条件 (CFG Closure & Reachability)**:
@@ -319,5 +339,5 @@ LIR 命令の実行可能形式意味論は [lir_semantics.scm](../lir/lir_seman
 
 1. **静的検証 (`lir_verifier.scm`)**: `%rsp` 破壊、重複固定出力レジスタ、不正な制約文字列、範囲外 `%N` および未定義 `%[name]`、書込不能出力（即値への `=r`/`=m` 等）をコンパイル時に拒否する。
 2. **レジスタ保存と並列入力ステージング**: Pass 140（`140_backend_x86_64.scm`）は非出力キャリアおよび `:clobbers` レジスタをフレーム下部のスクラッチ領域に退避・復元し（`%rsp` を変化させずに `"m"` スタックオフセットを保持）、複数入力のサイクル（スワップ等）を 2 段階スナップショットによりサイクルフリーかつ `mov mem, mem` なしでステージングする。
-3. **最適化バリア (`133_lir_peephole.scm`)**: `:volatile? #t` の `%inline-asm` は DCE で除去されず、`"memory"` 指定時は Store-Load Forwarding や DAG キャッシュを完全に遮断する。
+3. **最適化バリア (`133_lir_peephole.scm` / `133a_lir_window_dse.scm`)**: `:volatile? #t` の `%inline-asm` は DCE で除去されず、`"memory"` 指定時は Store-Load Forwarding や DAG キャッシュを完全に遮断する。
 4. **マルチバックエンド等価性**: x86-64 直接アセンブリ（`140_backend_x86_64.scm` + `144a_x86_assembler.scm`）、ANSI C バックエンド（`160_backend_c.scm` による `__asm__ volatile`）、および参照 VM（`vm/lir_interpreter.scm` + `register-inline-asm-handler!`）間で意味論的等価性を維持する。

@@ -77,9 +77,6 @@ ulisp/docs/
 2. **[ベンチマーク・性能実測リファレンス (Lua 5.4.7 `lua_gcc` vs `lua_ulisp` & Scheme AOT)](ref_benchmarks.md)** (`ref_benchmarks.md`)
    - 無改変 Lua 5.4.7 全 33 TU ビルドにおける `lua_gcc` (GCC `-O2`) vs `lua_ulisp` (ULisp `-O2`) のバイナリサイズ・命令数・`all.lua` / `big.lua`・VM マイクロベンチマーク比較と最適化推移 (#925〜#936)
    - Scheme ネイティブ AOT / Portable C / Pure C / Chez Scheme / Gauche の正典実行性能ベースライン要約
-2. **[ベンチマーク・性能実測リファレンス (Lua 5.4.7 `lua_gcc` vs `lua_ulisp` & Scheme AOT)](ref_benchmarks.md)** (`ref_benchmarks.md`)
-   - 無改変 Lua 5.4.7 全 33 TU ビルドにおける `lua_gcc` (GCC `-O2`) vs `lua_ulisp` (ULisp `-O2`) のバイナリサイズ・命令数・`all.lua` / `big.lua`・VM マイクロベンチマーク比較と最適化推移 (#925〜#936)
-   - Scheme ネイティブ AOT / Portable C / Pure C / Chez Scheme / Gauche の正典実行性能ベースライン要約
 
 ---
 
@@ -88,66 +85,74 @@ ulisp/docs/
 ### ディレクトリ構成
 ```text
 ulisp/
-├── Makefile                 # 単一 compiler.scm 結合・ビルド・テスト自動化
+├── Makefile                 # モジュラービルド・単一 compiler.scm 結合・テスト自動化
 ├── compiler.scm             # $(PASSES) を結合して自動生成されるコンパイラ本体
-├── runtime.c                # Thin Debug Runtime (SIGSEGV トレース, 静的GCバッファ ulisp_gc_state[8], 最小 I/O)
-├── test.sh                  # 全テストスイート実行スクリプト (Phase 1〜7)
-├── test_c.sh                # Portable C バックエンド統合テスト
-├── test_lir.sh              # LIR 中間出力・フロントエンド検証スクリプト
-├── test_backend.sh          # バックエンド独立検証スクリプト
-├── bootstrap.sh             # 3 段階セルフホスティング不動点検証スクリプト
+├── test.sh / test_c.sh / test_lir.sh / test_backend.sh / bootstrap.sh
 ├── lib/                     # Scheme 標準ライブラリ (.scm / .sld)
 │   ├── continuation.scm     # ファーストクラス継続 call/cc & dynamic-wind (Issue #540)
 │   ├── values.scm           # R7RS 多値 values & call-with-values (Issue #538)
 │   ├── exception.scm        # R7RS 例外 guard & raise (Issue #531)
 │   ├── gc.scm               # Cheney's 2-Space コピー GC (完全ゼロアロケーション, Issue #501)
 │   ├── posix.scm            # POSIX システムコール & I/O
-│   ├── reader.scm           # 自前再帰下降 S 式パーサ (read)
-│   ├── printer.scm          # S 式シリアライザ
-│   └── string.scm           # 文字列操作・number->string
+│   ├── reader.scm / printer.scm / string.scm ...
+│   └── ulisp/proof/         # Proof DSL ライブラリ (diff_logic.scm, tactics.scm, proof.sld)
 ├── compiler/                # コンパイラ基盤ユーティリティ & ドライバ
 │   ├── helpers.scm          # 共通AST操作・シンボル/ラベル生成
 │   ├── primitives.scm       # プリミティブ述語分類・定数畳み込み
+│   ├── nanopass.scm         # Nanopass/Picopass/Femtopass/Attopass DSL エンジン
+│   ├── pass_manager.scm     # 統一 Pass Manager・依存DAG・解析キャッシュ・不動点ドライバ
 │   ├── verifier.scm         # 軽量 IR Verifier フレームワーク (Issue #576)
-│   └── driver.scm           # コンパイルドライバ・CLI
-├── frontend/                # Frontend メタコンパイラ層 (Pass 010〜120)
+│   ├── sast.scm             # Self-SAST 監査ゲート (Issue #993)
+│   ├── proof_verifier.scm   # コンパイル時 Proof DSL 検証器 (Issue #994)
+│   └── driver.scm           # コンパイルドライバ・CLI・--batch 常駐モード
+├── frontend/                # Scheme Frontend メタコンパイラ層 (Pass 010〜120)
+│   ├── frontend_lang.scm    # L_cst -> L_src -> L_core -> L_anf -> L_lifted, L-StagePoly
 │   ├── 010_library.scm      # Pass 010: R7RS define-library & import (Issue #548)
 │   ├── 015_dsl_expander.scm # Pass 015: Nanopass DSL 手続き型展開 (Issue #587)
 │   ├── 020_macro_expander.scm # Pass 020: 衛生的マクロ展開器 (Issue #533)
 │   ├── 025_top_level.scm    # Pass 025: トップレベル定義巻き上げ (Issue #570)
 │   ├── 026_029_desugar_*.scm# Pass 026-029: 構文別脱糖 (Issue #574)
-│   ├── 030_desugar.scm      # Pass 030: 構文脱糖 (cond, case, let*, and, or, %raw-call/cc)
+│   ├── 030_desugar.scm      # Pass 030: 構文脱糖 (fuse-rules 単一走査)
 │   ├── 040_analysis.scm     # Pass 040: 静的スコープ・高速自由変数解析 (Issue #529)
-│   ├── 050_cp0.scm          # Pass 050: CP0 最適化 (定数畳み込み, 自明分岐剪定, DCE)
+│   ├── 050_cp0.scm          # Pass 048/050: インライン展開・CP0 最適化
 │   ├── 060_lvn.scm          # Pass 060: ローカル値番号付け LVN (Issue #521)
 │   ├── 070_anf.scm          # Pass 070: ANF 正規化 (3 番地コード化, Scoped Pool)
-│   ├── 080_annotator.scm    # Pass 080: 抽象解釈型アノテータ (Issue #517)
+│   ├── 080_annotator.scm    # Pass 080: 0-CFA・抽象解釈型アノテータ (Issue #517)
 │   ├── 090_rtyper.scm       # Pass 090: RType 推論 & アンボクシング (Issue #518)
 │   ├── 100_contify.scm      # Pass 100: Contification 最適化 (Issue #522)
 │   ├── 110_closure_convert.scm # Pass 110: クロージャ変換 (ラムダリフティング, フラット環境)
 │   └── 120_alias_escape.scm # Pass 120: TBAA & エスケープ解析 (Issue #525)
-├── lir/                     # LIR / Middle-End 中間表現層 (Pass 123〜132)
-│   ├── lir_lang.scm         # Canonical LIR 形式言語仕様 define-language L_lir_canonical (Issue #593)
+├── frontend_c/              # C99 Frontend 層 (Lexer/CPP/Parser/Sema/Lowering)
+│   ├── c_lang.scm           # L_c_ast -> L_c_typed 定義
+│   └── c99_lower_*.scm      # MIR / ABI / Inline Asm 低レベル化 (Issue #967)
+├── lir/                     # LIR / Middle-End 中間表現層 (Pass 123〜133)
+│   ├── lir_lang.scm         # L_lir_managed / L_lir_core / L_mir_ssa / L_lir_mach (Issues #835, #966)
+│   ├── lir_semantics.scm    # LIR 実行可能形式意味論 SSOT (Issue #997)
 │   ├── lir_verifier.scm     # Canonical LIR バリデータ (Issue #589)
 │   ├── 123_127_lir_*.scm    # Pass 123-127: 機能責務別 LIR 低レベル化 (Issue #583)
-│   ├── 128_lir_branch_fusion.scm # Pass 128: 分岐融合 (Issue #571)
+│   ├── 128_lir_branch_fusion.scm # Pass 128: 分岐融合 & Hot/Cold 分離
 │   ├── 129_lir_primitives.scm # Pass 129: 命令選択 (Issue #573)
 │   ├── 130_lir.scm          # Pass 130: 低レベル IR (LIR) 生成 (Issue #502)
-│   ├── 131_lir_safepoint.scm # Pass 131: GC Safepoint & スタックマップ生成 (Issue #519)
-│   └── 132_lir_braun_ssa.scm # Pass 132: Braun SSA & ブロック引数 (Issue #523)
+│   ├── 131_lower_managed_dialect.scm / 131_lir_safepoint.scm # Managed 降格 & Safepoint
+│   ├── 132_lir_braun_ssa.scm # Pass 132: Braun SSA・SCCP/GVN/LICM/ADCE・mem2reg
+│   └── 133_lir_peephole.scm / 133a..d_*.scm # Pass 133: 5 モジュール並列最適化群 (Issue #1000)
 ├── backend/                 # Backend コード生成層 (Pass 140〜160)
-│   ├── 140_backend_x86_64.scm # Pass 140: x86-64 GNU アセンブリコード生成
+│   ├── backend_lang.scm     # L_asm_x86 / L_asm_aarch64 言語定義
+│   ├── 140_backend_x86_64.scm / 140a,c,d,e_*.scm # Pass 140: x86-64 ISel/Layout/Emit/Stubs
 │   ├── 141_backend_x86_gc.scm # Pass 141: x86 世代別コピー GC ルーチン (Issue #569)
 │   ├── 142_backend_x86_freestanding.scm # Pass 142: x86 ベアメタルランタイム (Issue #569)
+│   ├── 143_backend_x86_peephole.scm # Pass 143: x86 機械語覗き穴最適化
+│   ├── 144_backend_x86_elf.scm / 144a_x86_assembler.scm / elf64_builder.scm # 内蔵アセンブラ & ELF64 リンカ
 │   ├── 150_backend_aarch64.scm # Pass 150: AArch64 GNU アセンブリコード生成
 │   └── 160_backend_c.scm    # Pass 160: Portable C99 コード生成 (Issue #504)
+├── vm/                      # 参照 LIR 仮想マシン
+│   └── lir_interpreter.scm  # LIR リファレンス VM & 翻訳検証 (Issue #997)
 ├── tests/                   # 統合テストスイート
 │   ├── passes/              # 各 Nanopass 1:1 対応単体テスト (Issue #572)
-│   ├── test_call_cc.scm     # call/cc & dynamic-wind テスト (Issue #540)
-│   ├── test_passes.scm      # Nanopass 単体テスト
 │   └── ...
 └── docs/                    # 本技術リファレンス
     ├── README.md            # 総合目次 (本ファイル)
+    ├── dev_cheatsheet.md    # AI・開発者クイックリファレンス (Issue #1004)
     ├── spec_pipeline.md     # パイプライン・Nanopass 詳細仕様書
     ├── spec_nanopass.md     # Nanopass Framework 言語仕様書 (自動生成)
     ├── spec_lir.md          # Canonical 低レベル IR 正典仕様書
@@ -157,25 +162,27 @@ ulisp/
     ├── guide_portable_build.md # ポータブル C ビルド手順書
     ├── guide_testing.md     # テストおよび検証ガイド
     ├── guide_bootstrap.md   # 3-Stage Bootstrap 仕様書
-    └── ref_r7rs_compliance.md # R7RS 言語仕様準拠状況リファレンス
+    ├── ref_r7rs_compliance.md # R7RS 言語仕様準拠状況リファレンス
+    └── ref_benchmarks.md    # ベンチマーク・性能実測リファレンス
 ```
 
 ### 主要コマンド
 ```bash
-# 全テスト (Phase 1〜7 + ブートストラップ不動点検証) の実行
-make test
+# 高速回帰スイート & 10秒 Scheme ゼロ差分ゲート
+make -C ulisp -j4 test_fast
+make -C ulisp check_scheme_no_diff
+
+# 全テスト (並列実行)
+make -C ulisp -j4 test
 
 # 階層化テスト (Frontend LIR 単体テスト + Backend 単体テスト)
-make test_lir
-make test_backend
+make -C ulisp test_lir
+make -C ulisp test_backend
 
-# 3段階セルフホスティング不動点検証のみ実行 (diff stage2.s stage3.s == 0)
-make bootstrap
+# 3段階モジュラー不動点検証
+make -C ulisp -j4 bootstrap_verify_modular
 
-# Nanopass 言語仕様書の自動再生成
-make docs_nanopass
-
-# 単一式 (例: 42) のクイックコンパイル・実行
-make run_42
-make run_c_42
+# 仕様書 (Nanopass / LIR 意味論表) の自動再生成
+make -C ulisp docs_nanopass
+make -C ulisp generate_spec_lir
 ```
