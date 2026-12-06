@@ -218,7 +218,27 @@
   (assert-true "eval define in immutable env fails"
                (guard (ex ((error-object? ex) #t))
                  (eval '(define forbidden 1) base-env)
-                 #f)))
+                 #f))
+  (assert-true "eval set! free binding in immutable env fails"
+               (guard (ex ((error-object? ex) #t))
+                 (eval '(set! + 1) base-env)
+                 #f))
+  (assert-true "eval define-syntax in immutable env fails"
+               (guard (ex ((error-object? ex) #t))
+                 (eval '(define-syntax bad-mac (syntax-rules () ((_ x) x))) base-env)
+                 #f))
+  (assert-equal "eval lexical set! inside immutable env succeeds"
+                99
+                (eval '(let ((loc 10)) (set! loc 99) loc) base-env))
+
+  ;; 7.14 Mutable environment define-syntax expansion
+  (eval '(define-syntax eval-swap-add
+           (syntax-rules ()
+             ((_ a b) (+ (* a 10) b))))
+        inter-env)
+  (assert-equal "eval define-syntax macro expansion in interaction-environment"
+                47
+                (eval '(eval-swap-add 4 7) inter-env)))
 
 ;; -----------------------------------------------------------------------
 ;; 8. R7RS §6.14 (scheme load) and (scheme repl) Dynamic File Loading (Issue #718)

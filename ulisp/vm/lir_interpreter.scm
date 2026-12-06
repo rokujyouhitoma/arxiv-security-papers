@@ -4711,6 +4711,52 @@
                   (vm-step-count vm)))
           (list 'ok (vm-get-reg vm '%rax) #f (vm-step-count vm))))))
 
+;;; Decode ULisp tagged immediate in %rax into a Scheme value (DSN-33-43 Phase I4-2)
+(define (lir-vm-decode-scheme-val raw)
+  (if (not (integer? raw))
+      raw
+      (cond
+        ((= (modulo raw 4) 0)
+         (quotient raw 4))
+        ((= raw 111) #t)
+        ((= raw 47) #f)
+        ((= raw 63) '())
+        ((= (modulo raw 256) 14)
+         (let ((cp (quotient raw 256)))
+           (if (and (>= cp 0) (<= cp #x10FFFF))
+               (integer->char cp)
+               (list '%lir-raw-val raw))))
+        (else
+         (list '%lir-raw-val raw)))))
+
+(define eval-lir-program-scheme-checked
+  (case-lambda
+    ((prog)
+     (eval-lir-program-scheme-checked prog #f))
+    ((prog fuel)
+     (let ((vm (make-lir-vm)))
+       (vm-set-sandbox-extern! vm #t)
+       (if (and (integer? fuel) (> fuel 0))
+           (vm-set-fuel! vm fuel))
+       (lir-vm-load! vm prog)
+       (let ((res (lir-vm-run! vm)))
+         (if (eq? res 'trapped)
+             (let ((t (vm-last-trap vm)))
+               (list 'trap
+                     (vm-trap-type t)
+                     (vm-trap-message t)
+                     (vm-trap-pc t)
+                     (vm-trap-details t)
+                     (vm-step-count vm)))
+             (let ((raw-rax (vm-get-reg vm '%rax)))
+               (list 'ok
+                     (lir-vm-decode-scheme-val raw-rax)
+                     raw-rax
+                     (vm-step-count vm)))))))))
+
+(define (case-a-install-lir-vm-runner!)
+  (register-case-a-lir-vm-runner! eval-lir-program-scheme-checked))
+
 ;;; -----------------------------------------------------------------------
 ;;; §11. Per-Pass VM Translation Validation & Refinement Checker (Issue #997)
 ;;; -----------------------------------------------------------------------

@@ -7,7 +7,6 @@
 | Issue ID | タイトル | 種別 | ステータス | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
-| **1007** | DSN-33-43 Phase I4-2: ケースA コンパイラ∘VM 合成評価器（case-a-compositional-eval）および R7RS eval・.sbi v2 連携統合 | Feature | New | [1007-integrate-case-a-compositional-scheme-interpreter.md](1007-integrate-case-a-compositional-scheme-interpreter.md) |
 | **1008** | DSN-33-43 Phase I4-3: ケースB 内因的メタトレーシング JIT 付き Scheme インタプリタ統合および bin/ulisp-jit E2E 実証 | Feature | New | [1008-integrate-case-b-meta-tracing-jit-scheme-interpreter.md](1008-integrate-case-b-meta-tracing-jit-scheme-interpreter.md) |
 | **1009** | DSN-33-43 Phase I4-4: ケースC オフライン部分評価（Tower Collapse）＆ Direct Cogen（--cogen）自己再生閉路の統合実証 | Feature | New | [1009-integrate-case-c-offline-pe-and-direct-cogen-cycle.md](1009-integrate-case-c-offline-pe-and-direct-cogen-cycle.md) |
 | **1010** | DSN-33-43 Phase I4-5: 四重差分オラクル（Now/Case-A/B/C）・Tower Collapse 構文消去・メタモルフィック検証ハーネス構築 | Feature | New | [1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md](1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md) |
@@ -26,6 +25,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1007** | DSN-33-43 Phase I4-2: ケースA コンパイラ∘VM 合成評価器（case-a-compositional-eval）および R7RS eval・.sbi v2 連携統合 | Feature | 2026-12-06 | [1007-integrate-case-a-compositional-scheme-interpreter.md](closed/1007-integrate-case-a-compositional-scheme-interpreter.md) |
 | **1006** | DSN-33-43 Phase I4-1: ステージ多相・FrameDescriptor 対応 Scheme サブセット評価器および S式 PEG 文法の整備 | Feature | 2026-12-06 | [1006-implement-scheme-subset-interpreter-and-peg-grammar.md](closed/1006-implement-scheme-subset-interpreter-and-peg-grammar.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | 2026-12-06 | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](closed/978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | 2026-12-06 | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](closed/977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |

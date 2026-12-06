@@ -1855,3 +1855,179 @@
             (if (> (bytevector-length res-bv) max-limit)
                 (error "E-RODATA-OVERFLOW" (bytevector-length res-bv))
                 res-bv))))))
+
+;;; =======================================================================
+;;; 12. .sbi v2 DAG Warm-Start Cache Engine (DSN-33-43 §3.4 & Issue #1007)
+;;; =======================================================================
+
+(define (sbi-write-str-ascii-or-utf8! w s)
+  (sbi-buf-bytes! w (sbi-string->utf8-bytes s)))
+
+(define (sbi-canonical-write-expr! w expr depth)
+  (if (> depth 1024)
+      (sbi-error! "sbi-canonical-expr->string: nesting depth exceeded" depth)
+      (cond
+        ((null? expr) (sbi-write-str-ascii-or-utf8! w "()"))
+        ((eq? expr #t) (sbi-write-str-ascii-or-utf8! w "#t"))
+        ((eq? expr #f) (sbi-write-str-ascii-or-utf8! w "#f"))
+        ((number? expr)
+         (sbi-write-str-ascii-or-utf8! w (if (exact? expr) "N:" "F:"))
+         (sbi-write-str-ascii-or-utf8! w (number->string expr)))
+        ((char? expr)
+         (sbi-write-str-ascii-or-utf8! w "C:")
+         (sbi-write-str-ascii-or-utf8! w (number->string (char->integer expr))))
+        ((string? expr)
+         (sbi-write-str-ascii-or-utf8! w "S:")
+         (sbi-write-str-ascii-or-utf8! w (number->string (string-length expr)))
+         (sbi-write-str-ascii-or-utf8! w ":")
+         (sbi-write-str-ascii-or-utf8! w expr))
+        ((symbol? expr)
+         (let ((sn (symbol->string expr)))
+           (sbi-write-str-ascii-or-utf8! w "Y:")
+           (sbi-write-str-ascii-or-utf8! w (number->string (string-length sn)))
+           (sbi-write-str-ascii-or-utf8! w ":")
+           (sbi-write-str-ascii-or-utf8! w sn)))
+        ((bytevector? expr)
+         (sbi-write-str-ascii-or-utf8! w "B:")
+         (sbi-write-str-ascii-or-utf8! w (number->string (bytevector-length expr)))
+         (sbi-write-str-ascii-or-utf8! w ":")
+         (sbi-buf-bytes! w expr))
+        ((vector? expr)
+         (let ((len (vector-length expr)))
+           (sbi-write-str-ascii-or-utf8! w "#(")
+           (let loop ((i 0))
+             (if (< i len)
+                 (begin
+                   (if (> i 0) (sbi-write-str-ascii-or-utf8! w " "))
+                   (sbi-canonical-write-expr! w (vector-ref expr i) (+ depth 1))
+                   (loop (+ i 1)))))
+           (sbi-write-str-ascii-or-utf8! w ")")))
+        ((pair? expr)
+         (sbi-write-str-ascii-or-utf8! w "(")
+         (let loop ((cur expr))
+           (cond
+             ((null? cur)
+              (sbi-write-str-ascii-or-utf8! w ")"))
+             ((pair? cur)
+              (sbi-canonical-write-expr! w (car cur) (+ depth 1))
+              (if (not (null? (cdr cur)))
+                  (sbi-write-str-ascii-or-utf8! w " "))
+              (loop (cdr cur)))
+             (else
+              (sbi-write-str-ascii-or-utf8! w ". ")
+              (sbi-canonical-write-expr! w cur (+ depth 1))
+              (sbi-write-str-ascii-or-utf8! w ")")))))
+        (else
+         (sbi-write-str-ascii-or-utf8! w "?")))))
+
+(define (sbi-canonical-expr->string expr)
+  (let* ((w (sbi-make-writer)))
+    (sbi-canonical-write-expr! w expr 0)
+    (let ((bv (sbi-writer->bytevector w)))
+      (sbi-utf8-slice->string bv 0 (bytevector-length bv)))))
+
+(define (sbi-compute-expr-digest tier macro-fp env-shape expr)
+  (let ((w (sbi-make-writer)))
+    (sbi-canonical-write-expr! w (list tier macro-fp env-shape expr) 0)
+    (sbi-bytes->hex (sbi-sha256-bytevector (sbi-writer->bytevector w)))))
+
+(define sbi-make-warm-cache
+  (case-lambda
+    (()
+     (vector 'sbi-warm-cache (sbi-make-ht 64) #f (vector 0 0 0 0)))
+    ((cache-dir)
+     (if cache-dir
+         (if (not (sbi-safe-dep-path? cache-dir))
+             (sbi-error! "Path traversal rejected in SBI warm cache directory" cache-dir)))
+     (vector 'sbi-warm-cache (sbi-make-ht 64) cache-dir (vector 0 0 0 0)))))
+
+(define (sbi-warm-cache? obj)
+  (and (vector? obj)
+       (= (vector-length obj) 4)
+       (eq? (vector-ref obj 0) 'sbi-warm-cache)))
+
+(define (sbi-warm-cache-stats cache)
+  (let ((st (vector-ref cache 3)))
+    (list (cons 'hits (vector-ref st 0))
+          (cons 'misses (vector-ref st 1))
+          (cons 'frontend-runs (vector-ref st 2))
+          (cons 'invalidations (vector-ref st 3)))))
+
+(define (sbi-warm-cache-inc-stat! cache idx)
+  (let ((st (vector-ref cache 3)))
+    (vector-set! st idx (+ (vector-ref st idx) 1))))
+
+(define (sbi-warm-cache-disk-path cache key)
+  (let ((dir (vector-ref cache 2)))
+    (if (not dir)
+        #f
+        (begin
+          (if (not (sbi-safe-dep-path? key))
+              (sbi-error! "Path traversal rejected in SBI warm cache key" key))
+          (string-append dir "/" key ".sbi")))))
+
+(define (sbi-warm-cache-lookup cache key expected-ir-kind)
+  (if (not (sbi-warm-cache? cache))
+      (sbi-error! "sbi-warm-cache-lookup: expected warm cache" cache))
+  (let* ((mem-ht (vector-ref cache 1))
+         (mem-bv (sbi-ht-ref mem-ht key #f))
+         (disk-path (if mem-bv #f (sbi-warm-cache-disk-path cache key)))
+         (bv (if mem-bv
+                 mem-bv
+                 (if (and disk-path (file-exists? (sbi-coerce-path disk-path)))
+                     (sbi-read-file-bytes disk-path)
+                     #f))))
+    (if (not bv)
+        #f
+        (let ((meta (guard (ex (else #f))
+                      (sbi-deserialize-full bv))))
+          (if (not meta)
+              (begin
+                (sbi-warm-cache-inc-stat! cache 3)
+                (sbi-ht-set! mem-ht key #f)
+                #f)
+              (let ((actual-kind (cdr (assq 'ir-kind meta)))
+                    (deps (cdr (assq 'deps meta))))
+                (if (and (eq? actual-kind expected-ir-kind)
+                         (sbi-deps-all-fresh? deps))
+                    (begin
+                      (if (not mem-bv)
+                          (sbi-ht-set! mem-ht key bv))
+                      (cdr (assq 'ir meta)))
+                    (begin
+                      (sbi-warm-cache-inc-stat! cache 3)
+                      (sbi-ht-set! mem-ht key #f)
+                      #f))))))))
+
+(define (sbi-warm-cache-store! cache key ir ir-kind deps)
+  (if (not (sbi-warm-cache? cache))
+      (sbi-error! "sbi-warm-cache-store!: expected warm cache" cache))
+  (let* ((bv (sbi-serialize ir ir-kind deps))
+         (mem-ht (vector-ref cache 1))
+         (disk-path (sbi-warm-cache-disk-path cache key)))
+    (sbi-ht-set! mem-ht key bv)
+    (if disk-path
+        (sbi-write-file-bytes disk-path bv))
+    bv))
+
+(define (sbi-warm-load-or-compile cache key ir-kind deps compile-thunk)
+  (let ((cached (sbi-warm-cache-lookup cache key ir-kind)))
+    (if cached
+        (begin
+          (sbi-warm-cache-inc-stat! cache 0)
+          (list 'hit cached key))
+        (begin
+          (sbi-warm-cache-inc-stat! cache 1)
+          (sbi-warm-cache-inc-stat! cache 2)
+          (let ((compiled (compile-thunk)))
+            (sbi-warm-cache-store! cache key compiled ir-kind deps)
+            (list 'miss compiled key))))))
+
+(define (sbi-warm-file-load-or-compile cache src-path ir-kind compile-thunk)
+  (if (not (sbi-safe-dep-path? src-path))
+      (sbi-error! "Path traversal rejected in SBI warm file path" src-path))
+  (let ((src-sha (sbi-sha256-file src-path)))
+    (if (not src-sha)
+        (sbi-error! "Cannot read source file for SBI warm compilation" src-path)
+        (let ((key (string-append (symbol->string ir-kind) "_" (sbi-bytes->hex src-sha))))
+          (sbi-warm-load-or-compile cache key ir-kind (list (cons src-path src-sha)) compile-thunk)))))
