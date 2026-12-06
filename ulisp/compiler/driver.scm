@@ -511,6 +511,8 @@
 (define *cli-emit-pch* (cons #f '()))
 (define *cli-audit-only* (cons #f '()))
 (define *cli-batch-file* (cons #f '()))
+(define *cli-verify-equiv-file* (cons #f '()))
+(define *cli-export-lean4-file* (cons #f '()))
 (define *cli-cogen-mode* (cons #f '()))
 (define *cli-cogen-interpreter* (cons #f '()))
 (define *cli-cogen-grammar* (cons #f '()))
@@ -772,6 +774,22 @@
             ((string=? arg "--verify-proofs")
              (enable-proof-verification!)
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--verify-equiv")
+             (if (pair? (cdr rest))
+                 (begin
+                   (set-car! *cli-verify-equiv-file* (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --verify-equiv requires a bundle file argument\n")
+                   (exit 1))))
+            ((string=? arg "--export-lean4")
+             (if (pair? (cdr rest))
+                 (begin
+                   (set-car! *cli-export-lean4-file* (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --export-lean4 requires a bundle file argument\n")
+                   (exit 1))))
             ((string=? arg "--proof-stats")
              (enable-proof-stats!)
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
@@ -1185,6 +1203,14 @@
       (begin
         (run-batch-manifest! (car *cli-batch-file*) cli-nostdlib)
         (exit (if (car *compiler-in-error*) 1 0))))
+
+  ;; 1c. Relational Equivalence Verification / Lean 4 Export Mode (Issue #1016)
+  (if (car *cli-verify-equiv-file*)
+      (let ((ok? (proof-verify-equiv-file (car *cli-verify-equiv-file*) #f)))
+        (exit (if ok? 0 1))))
+  (if (car *cli-export-lean4-file*)
+      (let ((ok? (proof-verify-equiv-file (car *cli-export-lean4-file*) #t)))
+        (exit (if ok? 0 1))))
 
   ;; 2. Lazy Output Redirection & Precompiled SBI Input Check
   (let ((cli-in-binary-sbi?

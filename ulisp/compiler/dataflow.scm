@@ -669,3 +669,60 @@
                        (step (cdr xs) cur-tainted (if hit? (cons inst sinks) sinks))))
                     (else
                      (step (cdr xs) cur-tainted sinks))))))))))
+
+;;; =======================================================================
+;;; 8. Unary Fact Exporter for Proof Verifier v2 (Issue #1016 / DSN-33-46)
+;;; Exports non-aliasing and range facts safely for TotalEquiv / LoopEquiv.
+;;; =======================================================================
+
+(define (%df-mem-base-off opnd)
+  (cond
+    ((and (pair? opnd) (eq? (car opnd) '%mem) (pair? (cdr opnd)) (pair? (cddr opnd)))
+     (cons (cadr opnd) (caddr opnd)))
+    ((and (pair? opnd) (eq? (car opnd) '%stack) (pair? (cdr opnd)))
+     (cons '%stack-base (cadr opnd)))
+    (else #f)))
+
+(define (dataflow-export-unary-facts insts)
+  (let loop ((xs insts) (mem-locs '()) (facts '()))
+    (if (null? xs)
+        (reverse facts)
+        (let ((inst (car xs)))
+          (if (not (pair? inst))
+              (loop (cdr xs) mem-locs facts)
+              (let ((op (car inst)))
+                (cond
+                  ((and (memq op '(%mov %mov64))
+                        (pair? (cdr inst)) (pair? (cddr inst))
+                        (integer? (caddr inst)))
+                   (let* ((dst (cadr inst))
+                          (val (caddr inst))
+                          (rf (list 'in-range dst val val)))
+                     (loop (cdr xs) mem-locs (cons rf facts))))
+                  ((memq op '(%load %load-typed %load-byte-zx %store %store-typed %store-byte))
+                   (let* ((m1 (and (pair? (cdr inst)) (%df-mem-base-off (cadr inst))))
+                          (m2 (and (pair? (cddr inst)) (%df-mem-base-off (caddr inst))))
+                          (loc (or m1 m2)))
+                     (if (not loc)
+                         (loop (cdr xs) mem-locs facts)
+                         (let* ((b1 (car loc))
+                                (o1 (cdr loc))
+                                (new-facts
+                                 (let fl ((ms mem-locs) (acc facts))
+                                   (if (null? ms)
+                                       acc
+                                       (let* ((b2 (caar ms))
+                                              (o2 (cdar ms)))
+                                         (cond
+                                           ((and (equal? b1 b2) (integer? o1) (integer? o2) (not (= o1 o2)))
+                                            (fl (cdr ms) (cons (list 'non-alias b1 o1 b2 o2) acc)))
+                                           ((and (not (equal? b1 b2))
+                                                 (or (eq? b1 '%stack-base) (eq? b2 '%stack-base)))
+                                            (fl (cdr ms) (cons (list 'non-alias b1 o1 b2 o2) acc)))
+                                           (else
+                                            (fl (cdr ms) acc))))))))
+                           (loop (cdr xs)
+                                 (if (member loc mem-locs) mem-locs (cons loc mem-locs))
+                                 new-facts)))))
+                  (else
+                   (loop (cdr xs) mem-locs facts)))))))))

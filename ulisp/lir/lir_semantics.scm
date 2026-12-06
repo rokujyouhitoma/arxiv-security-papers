@@ -1824,3 +1824,32 @@
   (:clobbers 'none)
   (:mem-effect 'barrier)
   (:summary "多値返却バッファへのストア"))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Symbolic Execution Algebra Projection (Issue #1016 / DSN-33-46)
+;;; Single Source of Truth mapping LIR opcodes -> symbolic step algebra kind
+;;; -----------------------------------------------------------------------
+
+(define (lir-sem-op-sym-kind op)
+  (cond
+    ((memq op '(%mov %mov64 %mov-imm %movq)) 'copy)
+    ((memq op '(%add %add64)) 'add64)
+    ((memq op '(%sub %sub64)) 'sub64)
+    ((memq op '(%mul %imul %mul64)) 'mul64)
+    ((memq op '(%shl %shl64)) 'shl64)
+    ((memq op '(%shr %shr64)) 'shr64)
+    ((memq op '(%sar %sar64)) 'sar64)
+    ((memq op '(%and %and64)) 'and64)
+    ((memq op '(%or %or64)) 'or64)
+    ((memq op '(%xor %xor64)) 'xor64)
+    ((memq op '(%neg %neg64)) 'neg64)
+    ((memq op '(%not %not64)) 'not64)
+    ((memq op '(%cmp %cmp64)) 'cmp)
+    ((memq op '(%load %load-typed %load-byte-zx)) 'load)
+    ((memq op '(%store %store-typed %store-byte)) 'store)
+    ((eq? op '%label) 'label)
+    ((memq op '(%jump %direct-jump)) 'jump)
+    ((memq op '(%jump-if-false %jump-cond %jump-if-zero %jump-if)) 'branch)
+    ((eq? op '%return) 'ret)
+    ((eq? op '%nop) 'nop)
+    (else 'opaque)))

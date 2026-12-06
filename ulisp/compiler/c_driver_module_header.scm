@@ -2350,6 +2350,23 @@
   proof-parse-define-theorem
   proof-expand-define-theorem
   proof-record-and-seal-form
+  *proof-equiv-max-nodes*
+  *proof-equiv-max-steps*
+  *proof-rewrite-lemmas*
+  lir-sem-op-sym-kind
+  dataflow-export-unary-facts
+  proof-register-rewrite-lemma!
+  equiv-norm-expr
+  proof-sym-init-state
+  proof-sym-step
+  proof-sym-exec-block
+  proof-sym-exec-cfg
+  proof-verify-partial-equiv
+  proof-verify-equiv-certificate
+  proof-verify-total-equiv
+  proof-verify-superopt-candidate
+  proof-export-lean4-obligation
+  proof-verify-equiv-file
   *ctfe-elided-hard-limit*
   *ctfe-fuel-elided-active*
   *ctfe-elided-steps*
