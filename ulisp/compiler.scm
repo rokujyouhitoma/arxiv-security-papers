@@ -24162,11 +24162,11 @@
                   (cond
                     ((char=? c #\.)
                      (let ((new-dots (+ dot-count 1)))
-                       (if (> new-dots 2)
+                       (if (>= new-dots 2)
                            (error "cogen-validate-output-path: suspicious path sequence (CWE-22 mitigation)" 'suspicious-path-sequence)
                            (loop (+ i 1) new-dots))))
                     ((char=? c #\/)
-                     (if (> dot-count 2)
+                     (if (>= dot-count 2)
                          (error "cogen-validate-output-path: path traversal attempt (CWE-22 mitigation)" 'path-traversal-attempt)
                          (loop (+ i 1) 0)))
                     (else

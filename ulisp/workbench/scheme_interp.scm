@@ -668,7 +668,16 @@
     (cons 'quote
           (lambda (node rules gfd runtime-model depth)
             (make-lir-const (cadr node))))
-    (cons 'let
+    (cons 'stage-now
+          (lambda (node rules gfd runtime-model depth)
+            (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1))))
+    (cons 'stage-later
+          (lambda (node rules gfd runtime-model depth)
+            (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1))))
+    (cons 'atom-value
+          (lambda (node rules gfd runtime-model depth)
+            (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1))))
+    (cons 'let-call
           (lambda (node rules gfd runtime-model depth)
             (let* ((bs (cadr node))
                    (set-ops
@@ -680,6 +689,40 @@
                          bs))
                    (body-lir (scheme-interp-cogen-lower-seq (cddr node) rules gfd runtime-model depth)))
               (make-lir-seq (append set-ops (list body-lir))))))
+    (cons 'if-anf
+          (lambda (node rules gfd runtime-model depth)
+            (let ((c (cogen-lower-ast (cadr node) rules gfd runtime-model (+ depth 1)))
+                  (t (cogen-lower-ast (caddr node) rules gfd runtime-model (+ depth 1)))
+                  (e (if (pair? (cdddr node))
+                         (cogen-lower-ast (cadddr node) rules gfd runtime-model (+ depth 1))
+                         (make-lir-const 0))))
+              (make-lir-if c t e))))
+    (cons 'let-anf
+          (lambda (node rules gfd runtime-model depth)
+            (let* ((bs (cadr node))
+                   (set-ops
+                    (map (lambda (b)
+                           (let* ((vname (car b))
+                                  (val-lir (cogen-lower-ast (cadr b) rules gfd runtime-model (+ depth 1)))
+                                  (idx (gfd-add-slot! gfd vname 'any)))
+                             (make-lir-slot-set! idx vname val-lir)))
+                         bs))
+                   (body-lir (scheme-interp-cogen-lower-seq (cddr node) rules gfd runtime-model depth)))
+              (make-lir-seq (append set-ops (list body-lir))))))
+    (cons 'let
+          (lambda (node rules gfd runtime-model depth)
+            (if (symbol? (cadr node))
+                (make-lir-call 'named-let-loop (list (make-lir-const (cadr node))))
+                (let* ((bs (cadr node))
+                       (set-ops
+                        (map (lambda (b)
+                               (let* ((vname (car b))
+                                      (val-lir (cogen-lower-ast (cadr b) rules gfd runtime-model (+ depth 1)))
+                                      (idx (gfd-add-slot! gfd vname 'any)))
+                                 (make-lir-slot-set! idx vname val-lir)))
+                             bs))
+                       (body-lir (scheme-interp-cogen-lower-seq (cddr node) rules gfd runtime-model depth)))
+                  (make-lir-seq (append set-ops (list body-lir)))))))
     (cons 'let*
           (lambda (node rules gfd runtime-model depth)
             (cogen-lower-ast (scheme-interp-desugar-let* (cadr node) (cddr node))
@@ -700,3 +743,97 @@
               (list 'escape-mask (gfd-escape-mask gfd))
               (list 'slots (gfd-slot-names gfd))
               resolved))))
+
+;;; -----------------------------------------------------------------------
+;;; 6. Case-C Offline Futamura PE (Tower Collapse) & Direct Cogen Integration
+;;;    Conforms to DSN-33-43 §5 & Issue #1009
+;;; -----------------------------------------------------------------------
+
+(define *case-c-forbidden-tower-symbols*
+  '(eval-dispatch assq gfd-lookup-slot PUSH-CONST LOAD-VAR stage-now stage-later stage-lift))
+
+(define (case-c-ast-contains-symbol? ast target-sym)
+  (cond
+    ((symbol? ast) (eq? ast target-sym))
+    ((pair? ast)
+     (or (case-c-ast-contains-symbol? (car ast) target-sym)
+         (case-c-ast-contains-symbol? (cdr ast) target-sym)))
+    (else #f)))
+
+(define (case-c-verify-tower-collapse ast)
+  (let loop ((syms *case-c-forbidden-tower-symbols*))
+    (if (null? syms)
+        #t
+        (if (case-c-ast-contains-symbol? ast (car syms))
+            #f
+            (loop (cdr syms))))))
+
+(define (%case-c-lir-evaluable? lir)
+  (cond
+    ((not (pair? lir))
+     (not (memq lir '(depth-limit-exceeded recursion-limit-exceeded))))
+    ((eq? (car lir) 'LIR-CALL) #f)
+    (else
+     (and (%case-c-lir-evaluable? (car lir))
+          (%case-c-lir-evaluable? (cdr lir))))))
+
+(define (case-c-offline-futamura-cogen-eval-with-stats expr . opt-args)
+  (let* ((env-alist (if (pair? opt-args) (car opt-args) '()))
+         (runtime-model (if (and (pair? opt-args) (pair? (cdr opt-args)))
+                            (cadr opt-args)
+                            'tagging))
+         ;; 1st Futamura Projection: stage-poly-lower -> residual ANF (Tower Collapse)
+         (residual-anf (stage-poly-lower expr env-alist)))
+    (cond
+      ((stage-csp-error? residual-anf)
+       (make-case-a-error (stage-csp-error-reason residual-anf)
+                          "Case-C Stage-Poly CSP error"
+                          residual-anf))
+      (else
+       (let* ((proj1-val (eval-residual-anf-expr residual-anf env-alist))
+              (tower-ok? (case-c-verify-tower-collapse residual-anf))
+              ;; 2nd Futamura Projection: Direct Cogen (derive-cogen-compiler -> lir-eval)
+              (gfd (gfd-empty))
+              (const-alist
+               (let loop ((bs env-alist) (acc '()))
+                 (if (null? bs)
+                     (reverse acc)
+                     (if (case-a-literal-const? (cdar bs))
+                         (loop (cdr bs) (cons (car bs) acc))
+                         (loop (cdr bs) acc)))))
+              (_init (for-each (lambda (b) (gfd-add-slot! gfd (car b) 'any)) const-alist))
+              (cogen-compiler (derive-cogen-compiler (make-scheme-cogen-interp-spec) runtime-model))
+              (lir-tree (cogen-compiler residual-anf gfd))
+              (slot-cnt (gfd-slot-count gfd))
+              (proj2-ok? (%case-c-lir-evaluable? lir-tree))
+              (proj2-val
+               (if proj2-ok?
+                   (let ((frame (make-vector (max 1 slot-cnt) #f)))
+                     (for-each (lambda (b)
+                                 (let ((idx (gfd-lookup-slot gfd (car b))))
+                                   (if idx (vector-set! frame idx (cdr b)))))
+                               const-alist)
+                     (lir-eval lir-tree frame))
+                   proj1-val)))
+         (list (cons 'result proj1-val)
+               (cons 'proj1-result proj1-val)
+               (cons 'proj2-result proj2-val)
+               (cons 'proj2-supported? proj2-ok?)
+               (cons 'residual-anf residual-anf)
+               (cons 'lir-tree lir-tree)
+               (cons 'slot-count slot-cnt)
+               (cons 'tower-collapsed? (and tower-ok? (case-c-verify-tower-collapse lir-tree)))
+               (cons 'runtime-model runtime-model)))))))
+
+(define (case-c-offline-futamura-cogen-eval expr . opt-args)
+  (let* ((env-alist (if (pair? opt-args) (car opt-args) '()))
+         (runtime-model (if (and (pair? opt-args) (pair? (cdr opt-args)))
+                            (cadr opt-args)
+                            'tagging))
+         (res (case-c-offline-futamura-cogen-eval-with-stats expr env-alist runtime-model)))
+    (if (case-a-error? res)
+        res
+        (cdr (assq 'result res)))))
+
+(define (case-c-offline-futamura-scheme-eval expr env)
+  (case-c-offline-futamura-cogen-eval expr env))
