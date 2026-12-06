@@ -62,6 +62,7 @@
   - [6.2 メタモルフィック摂動ファジングと Tower Collapse 構文消去アサーション](#62-メタモルフィック摂動ファジングと-tower-collapse-構文消去アサーション)
 - [7. セキュリティ脅威モデルと多層防御の統合適用（Security & Threat Attestation）](#7-セキュリティ脅威モデルと多層防御の統合適用security--threat-attestation)
 - [8. 段階的実装・検証ロードマップ ＆ 4大品質ゲート](#8-段階的実装検証ロードマップ--4大品質ゲート)
+- [9. 実用高速 Scheme インタプリタ二系統（インメモリ AOT/JIT 即実行型 ＆ AOT 化高速バイトコード VM 型）の並行実装と比較評価](#9-実用高速-scheme-インタプリタ二系統インメモリ-aotjit-即実行型--aot-化高速バイトコード-vm-型の並行実装と比較評価)
 
 ---
 
@@ -470,6 +471,7 @@ $$\forall p \in L_{\text{core}}, \forall \rho \in \mathrm{Env}: \quad V_{\text{N
 | **Phase I2** | **ケースB基盤** | `jit-merge-point!` / `jit-guard-type!`、`auto_instrument.scm`、限定継続 `delimcc.scm`、トレース部分評価器 `pe.scm`、`driver/jit.scm` | #507, #511, #898, #899, #900, #901 | **完了** |
 | **Phase I3** | **ケースC基盤** | 4値 BTA 束、`stage-poly-lower`、`<guest-frame-descriptor>`、`ulisp/workbench/cogen.scm` (`derive-cogen-compiler`, `--cogen`)、`eval-in-stage-apply` × `specialize-or-widen` 接続 | #874, #877, #879, #885, #892, #895, #909, #942 | **完了** |
 | **Phase I4** | **3方式統合実証** | ケースA・B・C の3方式すべてを単一の Scheme サブセット評価器に対して一気通貫で駆動し、**四重差分オラクル（Quadruple-Differential Oracle）** と Tower Collapse・Self-Cogen 閉路を E2E で一括検証する統合ハーネスの構築 | #937 (設計) ＆ #1006 〜 #1011 | **実装計画策定済み** |
+| **Phase I5** | **実用高速インタプリタ二系統比較** | コンパイラ開発高速化のための「インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型」および「AOT 化高速バイトコード VM 型」の並行実装・Differential Testing・性能比較評価 | #1013, #1014 | **計画策定済み** |
 
 ### 8.2 4大品質ゲート遵守規準
 
@@ -478,3 +480,26 @@ $$\forall p \in L_{\text{core}}, \forall \rho \in \mathrm{Env}: \quad V_{\text{N
 2. **二村射影・Cogen・JIT E2E テストゲート**: `make -C ulisp test_futamura_projection test_workbench_cogen` を含む全テストスイートが 100% PASS すること。
 3. **完全相対パス・ドキュメント台帳同期ゲート**: `docs/`, `outputs/`, `.agents/` 内の全 Markdown ファイルにおいて絶対パス参照が 0 件であり、`MNG-01` および `DSN-33` 系全設計書の相互参照リンクが完全に整合していること。
 4. **セルフホスティング不動点ゲート**: 3段階ブートストラップ（`Stage 2 -> Stage 3 diff 0`）の決定論的不動点が維持されていること。
+
+---
+
+## 9. 実用高速 Scheme インタプリタ二系統（インメモリ AOT/JIT 即実行型 ＆ AOT 化高速バイトコード VM 型）の並行実装と比較評価
+
+### 9.1 二系統並行実装の目的
+ULisp コンパイラ自身の開発・テスト・デバッグイテレーションを高速化するため、同一の ULisp フロントエンド（リーダー・マクロ展開・脱糖）を共有しつつ、実行エンジンのトレードオフが異なる **2 系統の実用高速 Scheme インタプリタ** を並行実装し、定量的な比較評価および Differential Testing（VM 結果 == Compile-and-Go 結果）を行う。
+
+### 9.2 系統 1: インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型（Issue #1013）
+- **アーキテクチャ**: ULisp のインメモリコンパイルパイプラインと W^X 実行メモリ管理（`ulisp/jit/runtime/jit_buffer.scm`）および内部アセンブラ（`ulisp/backend/144a_x86_assembler.scm` 等）を直結し、外部プロセス起動や一時ファイル I/O を一切介さずにメモリ上で x86-64 機械語を直接生成・即実行する。
+- **特徴**: Chez Scheme の REPL / `eval` に近い Compile-and-Go 実行モデルであり、ループやコンパイラパス本体のような計算負荷の高い処理においてネイティブ実行並みの高スループットを発揮する。
+
+### 9.3 系統 2: AOT 化された高速バイトコード VM 型（Issue #1014）
+- **アーキテクチャ**: ULisp フロントエンド（リーダー・マクロ展開・脱糖）の出力からコンパクトなバイトコード列を生成し、ULisp AOT コンパイラ自身によってネイティブ ELF バイナリとしてコンパイルされた高速バイトコード VM（`ulisp/vm/`）で解釈実行する。
+- **特徴**: 1 式あたりのコンパイルおよび起動レイテンシが極めて小さく、ネイティブコード生成バックエンドのバグから独立した安定した動作と高いデバッグ性（スタックトレース・命令ステップ検査）を提供する。
+
+### 9.4 比較評価軸
+二系統の実用性およびコンパイラ開発基盤としての適性を評価するため、以下の 5 軸で継続的に計測・検証する：
+1. **起動＋小スクリプト実行レイテンシ**: REPL 応答性および単体テスト高速実行の指標。
+2. **計算・S式処理・コンパイラパス実行スループット**: 重いマクロ展開・パス変換・数値演算の実行速度。
+3. **R7RS・ULisp 自己構文カバレッジ**: `define-syntax` / `syntax-rules` / `include` / `call/cc` 等の対応範囲。
+4. **メモリ使用量**: 実行時ヒープおよび生成コード／バイトコード領域の消費量。
+5. **二系統間の Differential Testing 一致率**: 同一入力に対する VM 実行結果と Compile-and-Go 実行結果の 100% 一致検証（バックエンド／最適化パスの正しさの検証オラクルとして機能）。
