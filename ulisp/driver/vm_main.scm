@@ -52,20 +52,59 @@
             (else
              (loop (cdr xs) 'file a quiet? fuel verify-only?)))))))
 
+(define (%vm-uses-dynamic-macro? x glob-env)
+  (cond
+    ((not (pair? x)) #f)
+    ((eq? (car x) 'quote) #f)
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type))
+     #t)
+    ((and (symbol? (car x)) glob-env (%r7rs-env-find-macro glob-env (car x)))
+     #t)
+    ((and (memq (car x) '(let let* letrec letrec*))
+          (pair? (cdr x))
+          (list? (cadr x))
+          (let loop ((bs (cadr x)))
+            (and (pair? bs)
+                 (or (and (pair? (car bs))
+                          (memq (caar bs) '(=> else)))
+                     (loop (cdr bs))))))
+     #t)
+    (else
+     (or (%vm-uses-dynamic-macro? (car x) glob-env)
+         (%vm-uses-dynamic-macro? (cdr x) glob-env)))))
+
 (define (%vm-eval-forms-incremental forms glob-env fuel verify-only?)
   (let ((flat (%vm-flatten-top-begins forms)))
-    (let loop ((fs flat) (last-res (if #f #f)))
-      (if (null? fs)
-          last-res
-          (let ((f (car fs)))
-            (if (and (pair? f) (eq? (car f) 'begin))
-                (let ((sub (%vm-flatten-top-begins (cdr f))))
-                  (loop (append sub (cdr fs)) last-res))
-                (let* ((proto (vm-compile-form f glob-env)))
-                  (if verify-only?
-                      (loop (cdr fs) 'VERIFIED)
-                      (let ((res (vm-run proto glob-env fuel)))
-                        (loop (cdr fs) res))))))))))
+    (if (not verify-only?)
+        (%eval-set-foreign-apply-hook!
+         (lambda (proc args)
+           (if (vm-closure? proc)
+               (vm-apply-closure proc args glob-env (cons fuel '()))
+               (error "ulisp-vm: not a procedure" proc)))))
+    (let ((res
+           (guard (ex (else
+                       (%eval-set-foreign-apply-hook! #f)
+                       (raise ex)))
+             (let loop ((fs flat) (last-res (if #f #f)))
+               (if (null? fs)
+                   last-res
+                   (let ((f (car fs)))
+                     (if (and (pair? f) (eq? (car f) 'begin))
+                         (let ((sub (%vm-flatten-top-begins (cdr f))))
+                           (loop (append sub (cdr fs)) last-res))
+                         (if verify-only?
+                             (let ((proto (vm-compile-form f glob-env)))
+                               (loop (cdr fs) 'VERIFIED))
+                             (if (%vm-uses-dynamic-macro? f glob-env)
+                                 (loop (cdr fs) (eval f glob-env))
+                                 (let ((compiled (guard (ex (else (list '%vm-compile-fallback ex)))
+                                                   (list '%vm-compiled (vm-compile-form f glob-env)))))
+                                   (let ((v (if (eq? (car compiled) '%vm-compiled)
+                                                (vm-run (cadr compiled) glob-env fuel)
+                                                (eval f glob-env))))
+                                     (loop (cdr fs) v))))))))))))
+      (%eval-set-foreign-apply-hook! #f)
+      res)))
 
 (define (vm-main)
   (let* ((parsed (%vm-parse-cli-args (command-line)))

@@ -1086,30 +1086,52 @@
 (define (%ssot-fuel-exhausted? v)
   (and (pair? v) (eq? (car v) *ssot-fuel-exhausted-token*)))
 
+(define (%ssot-uses-dynamic-macro-or-record? x)
+  (cond
+    ((not (pair? x)) #f)
+    ((eq? (car x) 'quote) #f)
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type))
+     #t)
+    ((and (memq (car x) '(let let* letrec letrec*))
+          (pair? (cdr x))
+          (list? (cadr x))
+          (let loop ((bs (cadr x)))
+            (and (pair? bs)
+                 (or (and (pair? (car bs))
+                          (memq (caar bs) '(=> else)))
+                     (loop (cdr bs))))))
+     #t)
+    (else
+     (or (%ssot-uses-dynamic-macro-or-record? (car x))
+         (%ssot-uses-dynamic-macro-or-record? (cdr x))))))
+
 (define (%eval-forms-ssot forms instrument? fuel-limit)
-  (let* ((fenv (make-frontend-env 'dynamic-incremental))
+  (let* ((skip-core-anf? (%ssot-uses-dynamic-macro-or-record? forms))
+         (fenv (if skip-core-anf? #f (make-frontend-env 'dynamic-incremental)))
          (ssot-res
-          (guard (ex (else (list '%jit-fallback)))
-            (let* ((core-anf (r7rs-frontend-compile-to-core-anf forms fenv))
-                   (target-anf (if instrument?
-                                   (jit-instrument-core-anf core-anf)
-                                   core-anf))
-                   (res (with-core-anf-dynamic-eval
-                         (lambda ()
-                           (eval-core-anf target-anf
-                                          '()
-                                          (make-now-dict)
-                                          fuel-limit
-                                          *core-anf-dynamic-depth-limit*)))))
-              (cond
-                ((and fuel-limit
-                      (stage-csp-error? res)
-                      (eq? (stage-csp-error-reason res) 'ctfe-fuel-exhausted))
-                 (list '%jit-fuel-exhausted fuel-limit))
-                ((stage-val? res)
-                 (list '%jit-ok (stage-val-payload res)))
-                (else
-                 (list '%jit-fallback)))))))
+          (if skip-core-anf?
+              (list '%jit-fallback)
+              (guard (ex (else (list '%jit-fallback)))
+                (let* ((core-anf (r7rs-frontend-compile-to-core-anf forms fenv))
+                       (target-anf (if instrument?
+                                       (jit-instrument-core-anf core-anf)
+                                       core-anf))
+                       (res (with-core-anf-dynamic-eval
+                             (lambda ()
+                               (eval-core-anf target-anf
+                                              '()
+                                              (make-now-dict)
+                                              fuel-limit
+                                              *core-anf-dynamic-depth-limit*)))))
+                  (cond
+                    ((and fuel-limit
+                          (stage-csp-error? res)
+                          (eq? (stage-csp-error-reason res) 'ctfe-fuel-exhausted))
+                     (list '%jit-fuel-exhausted fuel-limit))
+                    ((stage-val? res)
+                     (list '%jit-ok (stage-val-payload res)))
+                    (else
+                     (list '%jit-fallback))))))))
     (cond
       ((and (pair? ssot-res) (eq? (car ssot-res) '%jit-fuel-exhausted))
        (cons *ssot-fuel-exhausted-token* (cadr ssot-res)))
@@ -1225,8 +1247,14 @@
          (glob-env (%vm-make-global-env))
          (flat (%tiered-flatten-begins forms)))
     (set-car! *vm-tier1-promoter* promoter)
+    (%eval-set-foreign-apply-hook!
+     (lambda (proc args)
+       (if (vm-closure? proc)
+           (vm-apply-closure proc args glob-env (cons vm-fuel '()))
+           (error "ulisp-jit: not a procedure" proc))))
     (let ((eval-res
            (guard (ex (else
+                       (%eval-set-foreign-apply-hook! #f)
                        (set-car! *vm-tier1-promoter* #f)
                        (if (car sess-box) (cng-close-session! (car sess-box)))
                        (cng-free-tier1-arg-buf!)
@@ -1237,12 +1265,16 @@
                    (let ((f (car fs)))
                      (if (and (pair? f) (eq? (car f) 'begin))
                          (loop (append (%tiered-flatten-begins (cdr f)) (cdr fs)) last-val)
-                         (let ((compiled (guard (cex (else (list '%vm-compile-fallback cex)))
-                                           (list '%vm-compiled (vm-compile-form f glob-env)))))
-                           (let ((v (if (eq? (car compiled) '%vm-compiled)
+                         (let ((use-eval? (%ssot-uses-dynamic-macro-or-record? f))
+                               (compiled (if (%ssot-uses-dynamic-macro-or-record? f)
+                                             '(%vm-compile-fallback dynamic)
+                                             (guard (cex (else (list '%vm-compile-fallback cex)))
+                                               (list '%vm-compiled (vm-compile-form f glob-env))))))
+                           (let ((v (if (and (not use-eval?) (eq? (car compiled) '%vm-compiled))
                                         (vm-run (cadr compiled) glob-env vm-fuel)
                                         (eval f glob-env))))
                              (loop (cdr fs) v))))))))))
+      (%eval-set-foreign-apply-hook! #f)
       (set-car! *vm-tier1-promoter* #f)
       (let* ((sess (car sess-box))
              (stats (if sess (cng-session-stats sess) #f))

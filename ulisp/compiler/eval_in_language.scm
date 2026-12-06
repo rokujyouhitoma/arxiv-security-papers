@@ -4745,13 +4745,33 @@
 ;;; 10.5 Shared R7RS Eval Backend Factory (#1025 + #1026 SSOT Bridge for #1027)
 ;;; -----------------------------------------------------------------------
 
+(define (%case-a-expr-has-dynamic-macro? x)
+  (cond
+    ((not (pair? x)) #f)
+    ((eq? (car x) 'quote) #f)
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type))
+     #t)
+    ((and (memq (car x) '(let let* letrec letrec*))
+          (pair? (cdr x))
+          (list? (cadr x))
+          (let loop ((bs (cadr x)))
+            (and (pair? bs)
+                 (or (and (pair? (car bs))
+                          (memq (caar bs) '(=> else)))
+                     (loop (cdr bs))))))
+     #t)
+    (else
+     (or (%case-a-expr-has-dynamic-macro? (car x))
+         (%case-a-expr-has-dynamic-macro? (cdr x))))))
+
 (define (make-r7rs-core-anf-eval-backend fallback-proc)
   (let ((fenvs-box (cons '() '())))
     (lambda (expr env)
-      (if (and (pair? expr)
-               (memq (car expr)
-                     '(define define-syntax define-values define-record-type
-                        set! import define-library include include-ci load)))
+      (if (or (and (pair? expr)
+                   (memq (car expr)
+                         '(define define-syntax define-values define-record-type
+                            set! import define-library include include-ci load)))
+              (%case-a-expr-has-dynamic-macro? expr))
           (fallback-proc expr env)
           (let ((ssot-res
                  (guard (ex (else (list '%core-anf-fallback)))

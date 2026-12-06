@@ -268,17 +268,32 @@ def prepare_jobs(binary: str, items: list[SExprItem], def_timeout: float) -> lis
     """Build per-test evaluation jobs with verified section definitions."""
     jobs: list[tuple[int, str, list[str], str]] = []
     section_defs: list[str] = []
+    defined_macros: set[str] = set()
     cur_section = ""
     test_idx = 0
 
     for item in items:
-        if item.head in ("import", "test-begin", "test-end", "define-syntax", "define-record-type"):
+        if item.head in ("import", "test-begin", "test-end"):
             continue
         if item.section != cur_section:
             cur_section = item.section
             section_defs = []
+            defined_macros = set()
+        if item.head == "define-syntax":
+            elems = split_list_elements(item.raw)
+            if len(elems) >= 2:
+                defined_macros.add(elems[1])
+            st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
+            if st == "PASS":
+                section_defs.append(item.raw)
+            continue
+        if item.head == "define-record-type" or item.head in defined_macros:
+            st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
+            if st == "PASS":
+                section_defs.append(item.raw)
+            continue
         if item.head == "define":
-            if any(k in item.raw for k in ("test-read-error", "test-write-syntax", "test-numeric-syntax", "test-precision", "syntax-rules")):
+            if any(k in item.raw for k in ("test-read-error", "test-write-syntax", "test-numeric-syntax", "test-precision")):
                 continue
             st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
             if st == "PASS":

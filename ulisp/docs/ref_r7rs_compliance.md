@@ -558,6 +558,7 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
    - [Issue #1034](../../docs/issues/closed/1034-export-r7rs-stdlib-bindings-and-optional-args-to-eval-core-anf.md): R7RS Phase R1 — `lib/eval.scm` の動的環境バインディング一括補完・境界チェック付きオプショナル引数ラッパー・`%eval-equal?`（バイトベクタ比較統合）により、`bin/ulisp-jit` / `--no-jit` **`804/923` (`87.1%`)**・`bin/ulisp-vm` **`797/923` (`86.3%`)**・`bin/ulisp-cng` **`634/923` (`68.7%`)** へ大幅向上（`6.8 Vectors` **43/43**、`6.9 Bytevectors` **39/39**、`6.10 Control Features` **30/30** 達成）
    - [Issue #1035](../../docs/issues/closed/1035-enhance-r7rs-reader-datum-labels-and-unicode-char-string-folding.md): R7RS Phase R2 — `lib/reader.scm`（`#true`/`#false` 境界・datum ラベル `#0=(1 . #0#)`・`#u8(...)` 実バイトベクタ構築・`#\x` / `#!fold-case` / 文字列行継続）および `lib/char.scm` / `lib/string.scm`（Unicode 文字カテゴリ＆UTF-8 特殊ケース折りたたみ）強化により、`bin/ulisp-jit` / `--no-jit` **`848/923` (`91.9%`)**・`bin/ulisp-vm` **`847/923` (`91.8%`)**・`bin/ulisp-cng` **`666/923` (`72.2%`)** へ到達（`6.7 Strings` **130/130**・`Read syntax` **68/69**・`6.6 Characters` **78〜79/79**）
    - [Issue #1032](../../docs/issues/closed/1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md): `bin/ulisp-cng` R7RS 適合率向上 — `%cng-normalize-literals`（`#u8(...)` ネイティブ正規化）、ネイティブモード `define`/`set!`/`define-syntax` 環境維持、`*cng-r7rs-core-prelude*`（`equal?` → `%eval-equal?`, `write-string` 3/4 引数, `read-string`, `read-bytevector`）拡充、およびコンパイル時未対応構文の 1 回限り非再帰 SSOT（`make-interaction-environment` / `eval`）透過フォールバックにより、**`bin/ulisp-cng` を `666/923 (72.2%)` → `832/923 (90.1%)`（+166 PASS：`6.9 Bytevectors` 37/39、`6.10 Control Features` 30/30、`6.13 I/O` 53/59）** へ引き上げつつ、性能退行ゼロ（`startup`: `7.37 ms` / `fib_30`: `12.76 ms` / `loop_1m`: `9.56 ms`）を達成
+   - [Issue #1036](../../docs/issues/closed/1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md): R7RS Phase R3 — `lib/eval.scm` への衛生的 `let-syntax`/`letrec-syntax`・完全 R7RS `syntax-rules`（カスタム省略記号・`_` リテラル・省略記号後方パターン・エスケープ省略記号・%eval-body ローカル内部定義フレーム）＆ CWE-674 展開深度リミット＆CWE-843 非重複 RTD 動的 `define-record-type` 実装、`compiler/eval_in_language.scm` / `driver/jit.scm` / `vm/bytecode_compiler.scm` / `driver/vm_main.scm` 接続、および `run_r7rs_jit_cng.py` 定義スキップ解除により、**`4.3 Macros` 17/17 (100%)・`5 Program structure` 15/15 (100%)** を達成し、`bin/ulisp-jit` / `--no-jit` **`870/923` (`94.3%`)**・`bin/ulisp-vm` **`880/923` (`95.3%`)**・`bin/ulisp-cng` **`842/923` (`91.2%`)** へ到達
 3. **アーキテクチャ特性に基づく設計の進化**:
    - `eval`, `load`, `repl` などの動的実行系は、メタサーキュラー評価器および `open-input-file` / `port-read` 動的ロード機構により、Issue #716-#718 にて **R7RS-small 全 16 標準ライブラリの 100% 完全準拠 (◎)** を達成。
    - 数値塔（Number Tower）は、62-bit 即値 Fixnum、ヒープ有理数 (`<ratnum>`)、倍精度浮動小数点数 (`<flonum>`)、および直交・極形式複素数 (`<compnum>`) を完備し、Issue #711-#715 にて完全準拠を達成。
@@ -619,6 +620,15 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
 | **`ulisp-jit --no-jit`** | **`848`** | `36` | `26` | `13` | `923` | **`91.9%`** | `9.67 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
 | **`bin/ulisp-vm`** | **`847`** | `33` | `39` | `4` | `923` | **`91.8%`** | **`3.93 s`** | `#1035` (`847`) 退行ゼロ |
 | **`bin/ulisp-cng`** | **`832`** | `43` | `36` | `12` | `923` | **`90.1%`** | `16.56 s` | `#1035` (`666`) 比 **+166 PASS** (`4.1` 25/25, `6.9` **37/39**, `6.10` **30/30**, `6.13` **53/59**) |
+8. **R7RS Phase R3（Issue #1036）923 件実測比較（`#1032` → `#1036`）**:
+   - 実行コマンド: `python3 ulisp/tests/run_r7rs_jit_cng.py --include-no-jit --include-vm`
+
+| エンジン | PASS | FAIL | ERROR | TIMEOUT | TOTAL | 準拠率 | 実行時間 | 差分サマリー |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`bin/ulisp-jit`** | **`870`** | `35` | `11` | `7` | `923` | **`94.3%`** | `7.63 s` | `#1032` (`848`) 比 **+22 PASS** (`4.3 Macros` **17/17**, `5 Program structure` **15/15**) |
+| **`ulisp-jit --no-jit`** | **`870`** | `35` | `11` | `7` | `923` | **`94.3%`** | `7.84 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
+| **`bin/ulisp-vm`** | **`880`** | `33` | `6` | `4` | `923` | **`95.3%`** | **`4.00 s`** | `#1032` (`847`) 比 **+33 PASS** (`4.2 Derived` **61/63**, `4.3 Macros` **17/17**, `5` **15/15**) |
+| **`bin/ulisp-cng`** | **`842`** | `47` | `23` | `11` | `923` | **`91.2%`** | `16.98 s` | `#1032` (`832`) 比 **+10 PASS** (`4.3 Macros` **5/17**, `5 Program structure` **15/15**) |
 
 ---
 

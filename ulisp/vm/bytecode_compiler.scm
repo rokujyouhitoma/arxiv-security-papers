@@ -317,7 +317,8 @@
          (ctor-args (cdr ctor-spec))
          (pred-name (cadddr form))
          (field-specs (cddddr form))
-         (tag-sym (string->symbol (string-append "%rec-" (symbol->string type-name))))
+         (rtd-var (%vm-gensym "%rtd"))
+         (rtd-def (list 'define rtd-var (list 'cons ''%ulisp-record-rtd (list 'quote type-name))))
          (num-fields (length field-specs))
          ;; Build constructor body
          (vec-var (%vm-gensym "%rvec"))
@@ -335,7 +336,7 @@
            (list 'define (cons ctor-name ctor-args)
                  (list 'let (list (list vec-var (list 'make-vector (+ num-fields 1) '(if #f #f))))
                        (cons 'begin
-                             (cons (list 'vector-set! vec-var 0 (list 'quote tag-sym))
+                             (cons (list 'vector-set! vec-var 0 rtd-var)
                                    (append ctor-sets (list vec-var)))))))
          (pred-var (%vm-gensym "%obj"))
          (pred-def
@@ -343,7 +344,7 @@
                  (list 'and
                        (list 'vector? pred-var)
                        (list '= (list 'vector-length pred-var) (+ num-fields 1))
-                       (list 'eq? (list 'vector-ref pred-var 0) (list 'quote tag-sym)))))
+                       (list 'eq? (list 'vector-ref pred-var 0) rtd-var))))
          (field-defs
            (let loop ((fs field-specs) (idx 1) (acc '()))
              (if (null? fs)
@@ -354,16 +355,30 @@
                         (rv (%vm-gensym "%r"))
                         (vv (%vm-gensym "%v"))
                         (acc-def (list 'define (list acc-name rv)
-                                       (list 'vector-ref rv idx)))
+                                       (list 'if
+                                             (list 'and
+                                                   (list 'vector? rv)
+                                                   (list '= (list 'vector-length rv) (+ num-fields 1))
+                                                   (list 'eq? (list 'vector-ref rv 0) rtd-var))
+                                             (list 'vector-ref rv idx)
+                                             (list 'error "record-accessor: expected record instance of type (CWE-843)"
+                                                   (list 'quote type-name)))))
                         (acc2 (cons acc-def acc)))
                    (loop (cdr fs)
                          (+ idx 1)
                          (if mut-name
                              (cons (list 'define (list mut-name rv vv)
-                                         (list 'vector-set! rv idx vv))
+                                         (list 'if
+                                               (list 'and
+                                                     (list 'vector? rv)
+                                                     (list '= (list 'vector-length rv) (+ num-fields 1))
+                                                     (list 'eq? (list 'vector-ref rv 0) rtd-var))
+                                               (list 'vector-set! rv idx vv)
+                                               (list 'error "record-modifier: expected record instance of type (CWE-843)"
+                                                     (list 'quote type-name))))
                                    acc2)
                              acc2)))))))
-    (cons 'begin (cons ctor-def (cons pred-def field-defs)))))
+    (cons 'begin (cons rtd-def (cons ctor-def (cons pred-def field-defs))))))
 
 (define (%vm-desugar-case-lambda clauses)
   (let ((args-var (%vm-gensym "%clargs"))
@@ -894,7 +909,10 @@
                                  (%r7rs-env-find-macro glob-env head)
                                  #f)))
             (if macro-trans
-                (%vm-compile-expr cs (macro-trans expr) lex tail? glob-env)
+                (%eval-with-macro-depth
+                 head
+                 (lambda ()
+                   (%vm-compile-expr cs (macro-trans expr) lex tail? glob-env)))
                 (let* ((args (cdr expr))
                        (argc (length args))
                        (spec-op (if (symbol? head)
