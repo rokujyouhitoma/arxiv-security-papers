@@ -148,7 +148,10 @@ LIR_CORE_PASSES = lir/lir_lang.scm \
                   lir/131_lower_managed_dialect.scm \
                   lir/131_lir_safepoint.scm
 
-LIR_SSA_PASSES = lir/132_lir_braun_ssa.scm \
+LIR_SSA_PASSES = lir/132a_braun_ssa_core.scm \
+                 lir/132b_c99_mem2reg.scm \
+                 lir/132c_mir_ssa_opts.scm \
+                 lir/132_lir_braun_ssa.scm \
                  lir/133a_lir_window_dse.scm
 
 LIR_PEEP_PASSES = lir/133b_lir_liveness_forward.scm \
@@ -1129,7 +1132,7 @@ test_c99_pointers_and_escape: build/compiler_passes.scm vm/lir_interpreter.scm $
 
 test_c99_funcptr_and_switch_cfg: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_funcptr_and_switch_cfg.scm tests/test_c99_funcptr_and_switch_cfg.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_funcptr_and_switch_cfg.scm
+	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_funcptr_and_switch_cfg.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_funcptr_and_switch_cfg.scm > build/test_c99_funcptr_and_switch_cfg_runner.scm
 	@$(RUN_SCHEME) build/test_c99_funcptr_and_switch_cfg_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_funcptr_and_switch_cfg.sh
@@ -1143,7 +1146,7 @@ test_c99_stdarg: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON)
 
 test_c99_setjmp_longjmp: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_setjmp_longjmp.scm tests/test_c99_setjmp_longjmp.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lib/c_runtime_builtins.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_setjmp_longjmp.scm
+	@$(PYTHON) scripts/lint_sexpr.py lib/c_runtime_builtins.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_setjmp_longjmp.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_setjmp_longjmp.scm > build/test_c99_setjmp_longjmp_runner.scm
 	@$(RUN_SCHEME) build/test_c99_setjmp_longjmp_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_setjmp_longjmp.sh
@@ -1217,7 +1220,7 @@ test_c99_lua_idioms: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COM
 
 test_c99_pch_opt: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_pch_and_opt.scm tests/test_c99_pch_and_opt.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/sbi.scm compiler/pass_manager.scm lir/128_lir_branch_fusion.scm lir/lir_parallel_move.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm frontend_c/type_layout.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm driver/c_driver.scm tests/test_c99_pch_and_opt.scm
+	@$(PYTHON) scripts/lint_sexpr.py compiler/sbi.scm compiler/pass_manager.scm lir/128_lir_branch_fusion.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm frontend_c/type_layout.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm driver/c_driver.scm tests/test_c99_pch_and_opt.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_pch_and_opt.scm > build/test_c99_pch_opt_runner.scm
 	@$(RUN_SCHEME) build/test_c99_pch_opt_runner.scm
 	@chmod +x tests/test_c99_pch_and_opt.sh
@@ -1403,7 +1406,7 @@ test_lir_dialect_separation: build/compiler_passes.scm vm/lir_interpreter.scm $(
 
 test_parallel_move_resolver: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_parallel_move_resolver.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lir/lir_parallel_move.scm lir/lir_verifier.scm lir/125_lir_continuation.scm lir/132_lir_braun_ssa.scm tests/test_parallel_move_resolver.scm
+	@$(PYTHON) scripts/lint_sexpr.py lir/lir_parallel_move.scm lir/lir_verifier.scm lir/125_lir_continuation.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm tests/test_parallel_move_resolver.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_parallel_move_resolver.scm > build/test_parallel_move_resolver_runner.scm
 	@$(RUN_SCHEME) build/test_parallel_move_resolver_runner.scm
 

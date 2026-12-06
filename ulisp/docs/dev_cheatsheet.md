@@ -34,7 +34,7 @@ Issue #1000 の LIR 4 分割後の `MODULAR_MODULES`（[Makefile](../Makefile)�
 | `compiler_base` | `compiler/helpers.scm`, `pass_manager.scm`, `proof_verifier.scm` 等 | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `frontend_passes` | `frontend/010_*.scm` 〜 `frontend/120_*.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_passes` | `lir/lir_lang.scm` 〜 `lir/131_lir_safepoint.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
-| `lir_ssa_passes` | `lir/132_lir_braun_ssa.scm`, `lir/133a_lir_window_dse.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `lir_ssa_passes` | `lir/132a..c_*.scm`, `lir/132_lir_braun_ssa.scm`, `lir/133a_lir_window_dse.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_peep_passes` | `lir/133b_lir_liveness_forward.scm`, `lir/133c_lir_regalloc.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_c99_opt_passes` | `lir/133d_lir_c99_opt.scm`, `lir/133_lir_peephole.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `backend_passes` | `backend/*.scm` (`140a`〜`160`) | `make -C ulisp -j4 bin/ulisp-cc` | — |

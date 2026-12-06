@@ -134,7 +134,7 @@ ulisp/
 │   ├── 129_lir_primitives.scm # Pass 129: 命令選択 (Issue #573)
 │   ├── 130_lir.scm          # Pass 130: 低レベル IR (LIR) 生成 (Issue #502)
 │   ├── 131_lower_managed_dialect.scm / 131_lir_safepoint.scm # Managed 降格 & Safepoint
-│   ├── 132_lir_braun_ssa.scm # Pass 132: Braun SSA・SCCP/GVN/LICM/ADCE・mem2reg
+│   ├── 132_lir_braun_ssa.scm / 132a..c_*.scm # Pass 132: 4 モジュール構成 Braun SSA・C99 mem2reg・MIR 最適化・降格 (Issue #1019)
 │   └── 133_lir_peephole.scm / 133a..d_*.scm # Pass 133: 5 モジュール並列最適化群 (Issue #1000)
 ├── backend/                 # Backend コード生成層 (Pass 140〜160)
 │   ├── backend_lang.scm     # L_asm_x86 / L_asm_aarch64 言語定義

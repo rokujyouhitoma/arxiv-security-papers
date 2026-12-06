@@ -64,11 +64,11 @@ graph TD
     subgraph MiddleEnd ["2. LIR / Middle-End 層 (ulisp/lir/)"]
         P130["Pass 130: generate-lir (L_lifted / L-Residual-ANF -> L_lir_managed)<br/>(lir/130_lir.scm & Pass 123-129)"]
         P131["Pass 131: lower-managed-dialect (L_lir_managed -> L_lir_core)<br/>(lir/131_lower_managed_dialect.scm)"]
-        P132M["Pass 132: lir-to-mir-ssa (L_lir_core -> L_mir_ssa)<br/>(lir/132_lir_braun_ssa.scm)"]
-        P132OPT["Pass 132a/a2/a4/a3: MIR SSA 最適化群<br/>(SCCP, GVN, Loop/LICM, ADCE / L_mir_ssa)"]
+        P132M["Pass 132: lir-to-mir-ssa (L_lir_core -> L_mir_ssa)<br/>(lir/132a_braun_ssa_core.scm & 132_lir_braun_ssa.scm)"]
+        P132OPT["Pass 132c: MIR SSA 最適化群<br/>(SCCP, GVN, Loop/LICM, ADCE, BCE / lir/132c_mir_ssa_opts.scm)"]
         P132B["Pass 132b: lower-mir-ssa-to-mach-lir (L_mir_ssa -> L_lir_mach)<br/>(lir/132_lir_braun_ssa.scm & lir_parallel_move.scm)"]
         subgraph LIRFix ["Unified L_lir_core Fixpoint Loop (run-lir-core-fixpoint-pipeline / -O2+)"]
-            P132C["Pass 132 (C99): c99-lir-mem2reg-optimize<br/>(lir/132_lir_braun_ssa.scm)"]
+            P132C["Pass 132 (C99): c99-lir-mem2reg-optimize<br/>(lir/132b_c99_mem2reg.scm)"]
             P128["Pass 128: lir-fuse-branches & Hot/Cold Split<br/>(lir/128_lir_branch_fusion.scm)"]
             P133["Pass 133 (133a..133g): lir-peephole-optimize<br/>(lir/133_lir_peephole.scm & 133a/b/c/d)"]
             P132C --> P128 --> P133
@@ -247,8 +247,9 @@ graph TD
 #### Pass 131 (Safepoint Helper): GC Safepoint & スタックマップ生成 (`lir/131_lir_safepoint.scm` - Issue #519)
 - **責務**: 関数呼び出し地点における GC Safepoint の自動追跡および正確なスタックマップ（Exact GC Stackmap Bitmap）の生成。
 
-#### Pass 132 / 132a〜132b: Braun MIR SSA・ループ解析・SCCP/GVN/LICM/ADCE ＆ Machine LIR 2 層分離 (`lir/132_lir_braun_ssa.scm`, `lir/lir_parallel_move.scm` - Issues #523, #827, #966, #969, #973, #976, #983)
+#### Pass 132 (`132a`〜`132c`): Braun MIR SSA・C99 mem2reg・MIR 最適化群 ＆ Machine LIR 2 層分離 (`lir/132a_braun_ssa_core.scm`, `132b_c99_mem2reg.scm`, `132c_mir_ssa_opts.scm`, `132_lir_braun_ssa.scm`, `lir/lir_parallel_move.scm` - Issues #523, #827, #966, #969, #973, #976, #983, #1019)
 - **責務**:
+  - Issue #1019 により、Pass 132 は結合順 `132a -> 132b -> 132c -> 132` の 4 モジュール構成へ分離されている（SSA 構築・支配木・CFG 検証 `132a_braun_ssa_core.scm`、C99 `mem2reg` ＆ `returns-twice` 安全判定 `132b_c99_mem2reg.scm`、MIR SSA ループ解析・LICM/SCCP/GVN/ADCE/Loop Unswitching・BCE 最適化群 `132c_mir_ssa_opts.scm`、`L_mir_ssa <-> L_lir_mach` 境界変換ドライバ `132_lir_braun_ssa.scm`）。
   - **Pass 132 (`pass-132-mir-ssa` / `lir-to-mir-ssa`: `L_lir_core -> L_mir_ssa`)**: Braun et al. (2013) に基づくオンザフライ SSA 構築・仮想レジスタ ＆ 基本ブロック引数生成（検証: `verify-mir-ssa`）。
   - **`L_mir_ssa` 解析・最適化パス群 (`opt-level 2`, Issues #973, #976)**:
     - **`'loop-info` 解析プロパティ (`pm-compute-loop-info` / `braun-detect-natural-loops`)**: `cfg-dominators` を前提に自然ループ・最内優先ネスト深度を検出。
