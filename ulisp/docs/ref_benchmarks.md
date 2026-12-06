@@ -271,6 +271,15 @@ xychart-beta
 | **`loop_100k`** | `4999950000` | `19.16 ms` (`7,212 KB`) | **`11.46 ms`** (`1,476 KB`) | **1.67x 高速** / RSS **4.89x 省メモリ** |
 | **`loop_1m`** | `499999500000` | `175.23 ms` (`56,364 KB`) | **`98.65 ms`** (`1,476 KB`) | **1.78x 高速** / RSS **38.2x 省メモリ** |
 
+#### `ulisp-jit --no-jit` / `--mode=trace`（`eval-core-anf`）TCO トランポリン ＆ フレーム再利用 (Issue #1033)
+
+`compiler/eval_in_language.scm` における `*core-anf-dynamic-eval-mode*` による動的評価分離、`eval-in-stage` 内部の 5 引数単一 `let step` 自己末尾再帰トランポリン化、`stage-expr-captures-closure?` 保守的エスケープ解析付きの安全な in-place 環境フレーム再利用（`stage-update-frame!`）、`*now-dict-singleton*` / boolean `<stage-val>` シングルトン化、および `--fuel <N>` CLI ガード（`driver/jit.scm`）を実装した結果、従来 `TIMEOUT` していた `loop_100k` が **`150.80 ms`（`--no-jit`）**・**`221.82 ms`（`--mode=trace`）** で完走し、R7RS 準拠スイートも `bin/ulisp-jit` / `ulisp-jit --no-jit` ともに **`848/923 PASS`**（差分一致 `923/923`）で退行ゼロを達成した（Cold CLI 5 回中央値、`/usr/bin/time -v`）。
+
+| ワークロード | 結果 | 改善前 `--no-jit` | **`#1033` `--no-jit`** | **`#1033` `--mode=trace`** |
+| :--- | :---: | :---: | :---: | :---: |
+| **`loop_10k`** | `49995000` | `21.76 ms` (`22,088 KB`) | `29.01 ms` (`10,264 KB`, **RSS 2.15x 省メモリ**) | **`23.14 ms`** (`15,512 KB`) |
+| **`loop_100k`** | `4999950000` | `TIMEOUT` | **`150.80 ms`** (`58,008 KB`) | **`221.82 ms`** (`110,360 KB`) |
+
 #### AOT (`ulisp-modular` + `ulisp_stdlib.o`) vs `bin/ulisp-cng` セマンティクス・パリティ (Issue #1024)
 
 | テスト式 | 期待値 | `#1023` CNG | `#1024` AOT (`stdlib_macros` 込) | `#1024` `bin/ulisp-cng` | パリティ |

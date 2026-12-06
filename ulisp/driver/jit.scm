@@ -843,53 +843,75 @@
     ((string=? m "eval") 'eval)
     (else #f)))
 
+(define (unified-parse-fuel-str s)
+  (let ((n (string->number s)))
+    (if (and n (integer? n) (exact? n))
+        (cons 'ok (if (<= n 0) #f n))
+        #f)))
+
 (define (unified-parse-cli-args args)
-  ;; Returns (list input-mode target quiet? exec-mode)
+  ;; Returns (list input-mode target quiet? exec-mode fuel-limit)
   ;; input-mode: 'stdin | 'file | 'expr | 'help | 'error
   ;; exec-mode:  'trace | 'cng | 'eval
+  ;; fuel-limit: #f (unlimited) | positive exact integer
   (let ((default-jit (unified-default-jit-mode args)))
     (let loop ((xs (if (pair? args) (cdr args) '()))
                (input-mode 'stdin)
                (target #f)
                (quiet? #f)
-               (exec-mode default-jit))
+               (exec-mode default-jit)
+               (fuel-limit #f))
       (if (null? xs)
-          (list input-mode target quiet? exec-mode)
+          (list input-mode target quiet? exec-mode fuel-limit)
           (let ((a (car xs)))
             (cond
               ((or (string=? a "-h") (string=? a "--help"))
-               (list 'help #f quiet? exec-mode))
+               (list 'help #f quiet? exec-mode fuel-limit))
               ((or (string=? a "-q") (string=? a "--quiet"))
-               (loop (cdr xs) input-mode target #t exec-mode))
+               (loop (cdr xs) input-mode target #t exec-mode fuel-limit))
               ((or (string=? a "--jit") (string=? a "--jit=on"))
                (loop (cdr xs) input-mode target quiet?
-                     (if (eq? exec-mode 'eval) default-jit exec-mode)))
+                     (if (eq? exec-mode 'eval) default-jit exec-mode)
+                     fuel-limit))
               ((or (string=? a "--no-jit") (string=? a "--jit=off"))
-               (loop (cdr xs) input-mode target quiet? 'eval))
+               (loop (cdr xs) input-mode target quiet? 'eval fuel-limit))
               ((unified-string-starts-with? a "--mode=")
                (let* ((val-str (substring a 7 (string-length a)))
                       (m (unified-parse-mode-str val-str)))
                  (if m
-                     (loop (cdr xs) input-mode target quiet? m)
-                     (list 'error (string-append "ulisp-jit: unknown --mode value: " val-str) quiet? exec-mode))))
+                     (loop (cdr xs) input-mode target quiet? m fuel-limit)
+                     (list 'error (string-append "ulisp-jit: unknown --mode value: " val-str) quiet? exec-mode fuel-limit))))
               ((string=? a "--mode")
                (if (pair? (cdr xs))
                    (let ((m (unified-parse-mode-str (cadr xs))))
                      (if m
-                         (loop (cddr xs) input-mode target quiet? m)
-                         (list 'error (string-append "ulisp-jit: unknown --mode value: " (cadr xs)) quiet? exec-mode)))
-                   (list 'error "ulisp-jit: --mode requires an argument (cng|trace|eval)" quiet? exec-mode)))
+                         (loop (cddr xs) input-mode target quiet? m fuel-limit)
+                         (list 'error (string-append "ulisp-jit: unknown --mode value: " (cadr xs)) quiet? exec-mode fuel-limit)))
+                   (list 'error "ulisp-jit: --mode requires an argument (cng|trace|eval)" quiet? exec-mode fuel-limit)))
+              ((unified-string-starts-with? a "--fuel=")
+               (let* ((val-str (substring a 7 (string-length a)))
+                      (parsed (unified-parse-fuel-str val-str)))
+                 (if parsed
+                     (loop (cdr xs) input-mode target quiet? exec-mode (cdr parsed))
+                     (list 'error (string-append "ulisp-jit: invalid --fuel integer: " val-str) quiet? exec-mode fuel-limit))))
+              ((string=? a "--fuel")
+               (if (pair? (cdr xs))
+                   (let ((parsed (unified-parse-fuel-str (cadr xs))))
+                     (if parsed
+                         (loop (cddr xs) input-mode target quiet? exec-mode (cdr parsed))
+                         (list 'error (string-append "ulisp-jit: invalid --fuel integer: " (cadr xs)) quiet? exec-mode fuel-limit)))
+                   (list 'error "ulisp-jit: --fuel requires an integer argument" quiet? exec-mode fuel-limit)))
               ((or (string=? a "-e") (string=? a "--eval"))
                (if (pair? (cdr xs))
-                   (loop (cddr xs) 'expr (cadr xs) quiet? exec-mode)
-                   (list 'error "ulisp-jit: -e requires an expression argument" quiet? exec-mode)))
+                   (loop (cddr xs) 'expr (cadr xs) quiet? exec-mode fuel-limit)
+                   (list 'error "ulisp-jit: -e requires an expression argument" quiet? exec-mode fuel-limit)))
               ((string=? a "-")
-               (loop (cdr xs) 'stdin #f quiet? exec-mode))
+               (loop (cdr xs) 'stdin #f quiet? exec-mode fuel-limit))
               ((and (> (string-length a) 1)
                     (char=? (string-ref a 0) #\-))
-               (list 'error (string-append "ulisp-jit: unknown option: " a) quiet? exec-mode))
+               (list 'error (string-append "ulisp-jit: unknown option: " a) quiet? exec-mode fuel-limit))
               (else
-               (loop (cdr xs) 'file a quiet? exec-mode))))))))
+               (loop (cdr xs) 'file a quiet? exec-mode fuel-limit))))))))
 
 (define (print-unified-help)
   (display-string "Usage: ulisp-jit [OPTIONS] [file | -]\n")
@@ -898,6 +920,7 @@
   (display-string "  --jit, --jit=on         Enable JIT (default for ulisp-jit: trace, ulisp-cng: cng)\n")
   (display-string "  --no-jit, --jit=off     Disable JIT completely (pure Core ANF interpreter, mmap=0)\n")
   (display-string "  --mode=cng|trace|eval   Select execution engine explicitly\n")
+  (display-string "  --fuel <N>              Limit dynamic Core ANF evaluation steps (<= 0 means unlimited)\n")
   (display-string "  -e, --eval <expr>       Evaluate Scheme expression string\n")
   (display-string "  -q, --quiet             Print result value only (suppress banner & stats)\n")
   (display-string "  -h, --help              Show this help message and exit\n")
@@ -989,7 +1012,12 @@
         (exit 1)
         0)))
 
-(define (%eval-forms-ssot forms instrument?)
+(define *ssot-fuel-exhausted-token* (cons '%ssot-fuel-exhausted '()))
+
+(define (%ssot-fuel-exhausted? v)
+  (and (pair? v) (eq? (car v) *ssot-fuel-exhausted-token*)))
+
+(define (%eval-forms-ssot forms instrument? fuel-limit)
   (let* ((fenv (make-frontend-env 'dynamic-incremental))
          (ssot-res
           (guard (ex (else (list '%jit-fallback)))
@@ -997,22 +1025,38 @@
                    (target-anf (if instrument?
                                    (jit-instrument-core-anf core-anf)
                                    core-anf))
-                   (res (eval-core-anf target-anf '() (make-now-dict))))
-              (if (stage-val? res)
-                  (list '%jit-ok (stage-val-payload res))
-                  (list '%jit-fallback))))))
-    (if (and (pair? ssot-res) (eq? (car ssot-res) '%jit-ok))
-        (cadr ssot-res)
-        (let ((r7rs-env (make-interaction-environment)))
-          (eval '(define (test-begin . o) #t) r7rs-env)
-          (eval '(define (test-end . o) #t) r7rs-env)
-          (let loop ((fs forms) (res #f))
-            (if (null? fs)
-                res
-                (let ((v (eval (car fs) r7rs-env)))
-                  (loop (cdr fs) v))))))))
+                   (res (with-core-anf-dynamic-eval
+                         (lambda ()
+                           (eval-core-anf target-anf
+                                          '()
+                                          (make-now-dict)
+                                          fuel-limit
+                                          *core-anf-dynamic-depth-limit*)))))
+              (cond
+                ((and fuel-limit
+                      (stage-csp-error? res)
+                      (eq? (stage-csp-error-reason res) 'ctfe-fuel-exhausted))
+                 (list '%jit-fuel-exhausted fuel-limit))
+                ((stage-val? res)
+                 (list '%jit-ok (stage-val-payload res)))
+                (else
+                 (list '%jit-fallback)))))))
+    (cond
+      ((and (pair? ssot-res) (eq? (car ssot-res) '%jit-fuel-exhausted))
+       (cons *ssot-fuel-exhausted-token* (cadr ssot-res)))
+      ((and (pair? ssot-res) (eq? (car ssot-res) '%jit-ok))
+       (cadr ssot-res))
+      (else
+       (let ((r7rs-env (make-interaction-environment)))
+         (eval '(define (test-begin . o) #t) r7rs-env)
+         (eval '(define (test-end . o) #t) r7rs-env)
+         (let loop ((fs forms) (res #f))
+           (if (null? fs)
+               res
+               (let ((v (eval (car fs) r7rs-env)))
+                 (loop (cdr fs) v)))))))))
 
-(define (run-trace-jit-execute forms quiet?)
+(define (run-trace-jit-execute forms quiet? fuel-limit)
   (set-car! *cng-native-exec-enabled* #f)
   (set-car! *jit-quiet-mode* quiet?)
   (if (not quiet?)
@@ -1029,48 +1073,65 @@
   (%r7rs-set-eval-backend!
    (make-r7rs-core-anf-eval-backend
     (lambda (e env) (%eval-core e '() env))))
-  (let ((last-res (%eval-forms-ssot forms #t)))
-    (if quiet?
+  (let ((last-res (%eval-forms-ssot forms #t fuel-limit)))
+    (if (%ssot-fuel-exhausted? last-res)
         (begin
-          (write last-res)
-          (newline))
+          (display-string "ulisp-jit: evaluation halted: fuel exhausted (limit=")
+          (display (cdr last-res))
+          (display-string ")\n")
+          (flush-output-port)
+          (exit 1))
         (begin
-          (display-string "\n=> Result: ")
-          (write last-res)
-          (newline)
-          (display-string "==================================================================\n")
-          (display-string " [JIT Stats] Dispatched Native JIT Loops: ")
-          (display (car *jit-stats-executed*))
-          (newline)
-          (display-string "==================================================================\n")))
-    (flush-output-port)
-    0))
+          (if quiet?
+              (begin
+                (write last-res)
+                (newline))
+              (begin
+                (display-string "\n=> Result: ")
+                (write last-res)
+                (newline)
+                (display-string "==================================================================\n")
+                (display-string " [JIT Stats] Dispatched Native JIT Loops: ")
+                (display (car *jit-stats-executed*))
+                (newline)
+                (display-string "==================================================================\n")))
+          (flush-output-port)
+          0))))
 
-(define (run-eval-no-jit-execute forms quiet?)
+(define (run-eval-no-jit-execute forms quiet? fuel-limit)
   (set-car! *cng-native-exec-enabled* #f)
   (register-core-anf-trace-hook! #f)
   (%r7rs-set-eval-backend!
    (make-r7rs-core-anf-eval-backend
     (lambda (e env) (%eval-core e '() env))))
-  (let ((last-res (%eval-forms-ssot forms #f)))
-    (if quiet?
+  (let ((last-res (%eval-forms-ssot forms #f fuel-limit)))
+    (if (%ssot-fuel-exhausted? last-res)
         (begin
-          (write last-res)
-          (newline))
+          (display-string "ulisp-jit: evaluation halted: fuel exhausted (limit=")
+          (display (cdr last-res))
+          (display-string ")\n")
+          (flush-output-port)
+          (exit 1))
         (begin
-          (display-string "=> Result: ")
-          (write last-res)
-          (newline)
-          (display-string " [No-JIT Stats] Pure Core ANF Interpreter (JIT disabled, mmap=0)\n")))
-    (flush-output-port)
-    0))
+          (if quiet?
+              (begin
+                (write last-res)
+                (newline))
+              (begin
+                (display-string "=> Result: ")
+                (write last-res)
+                (newline)
+                (display-string " [No-JIT Stats] Pure Core ANF Interpreter (JIT disabled, mmap=0)\n")))
+          (flush-output-port)
+          0))))
 
 (define (main)
   (let* ((parsed (unified-parse-cli-args (command-line)))
          (input-mode (car parsed))
          (target (cadr parsed))
          (quiet? (caddr parsed))
-         (exec-mode (cadddr parsed)))
+         (exec-mode (cadddr parsed))
+         (fuel-limit (car (cddddr parsed))))
     (cond
       ((eq? input-mode 'help)
        (print-unified-help))
@@ -1108,8 +1169,8 @@
                  (run-aot-compile forms)
                  (cond
                    ((eq? exec-mode 'cng) (run-cng-execute forms quiet?))
-                   ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms quiet?))
-                   (else (run-trace-jit-execute forms quiet?))))))))))
+                   ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms quiet? fuel-limit))
+                   (else (run-trace-jit-execute forms quiet? fuel-limit))))))))))
 
 (main)
 

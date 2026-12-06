@@ -373,4 +373,31 @@
                (and (case-a-error? depth-err)
                     (eq? (case-a-error-code depth-err) 'ctfe-depth-overflow))))
 
+;; 5.5 Dynamic eval-core-anf TCO reuse, closure-capture safety & non-tail CWE-674 guard (#1033)
+(let* ((tail-loop '(letrec ((loop (lambda (i acc)
+                                    (if (= i 15000) acc (loop (+ i 1) (+ acc i))))))
+                     (loop 0 0)))
+       (cap-loop '(letrec ((loop (lambda (i fns)
+                                   (if (= i 5)
+                                       (list ((car fns)) ((cadr fns)) ((caddr fns)))
+                                       (loop (+ i 1) (cons (lambda () i) fns))))))
+                    (loop 0 '())))
+       (bad-nontail '(letrec ((bad (lambda (n) (+ 1 (bad (+ n 1)))))) (bad 0))))
+  (assert-equal "5.5a with-core-anf-dynamic-eval runs 15k tail loop past CTFE 10k limit"
+                112492500
+                (with-core-anf-dynamic-eval
+                 (lambda ()
+                   (stage-val-payload (eval-core-anf tail-loop '() (make-now-dict) #f 64)))))
+  (assert-equal "5.5b closure-capturing tail loop preserves captured bindings"
+                '(4 3 2)
+                (with-core-anf-dynamic-eval
+                 (lambda ()
+                   (stage-val-payload (eval-core-anf cap-loop '() (make-now-dict) #f 64)))))
+  (let ((nontail-err (with-core-anf-dynamic-eval
+                      (lambda ()
+                        (eval-core-anf-value bad-nontail '() #f 16)))))
+    (assert-true "5.5c with-core-anf-dynamic-eval still enforces depth limit on non-tail recursion"
+                 (and (case-a-error? nontail-err)
+                      (eq? (case-a-error-code nontail-err) 'ctfe-depth-overflow)))))
+
 (assert-report)

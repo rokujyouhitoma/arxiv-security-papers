@@ -2830,7 +2830,16 @@ test_unified_jit_toggle: bin/ulisp-jit bin/ulisp-cng
 	OUT_CNG="$$(./bin/ulisp-jit --mode=cng -e "$$EXPR")"; \
 	echo "$$OUT_CNG" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG stats"; exit 1; }; \
 	OUT_CNG_ALIAS="$$(./bin/ulisp-cng -e "$$EXPR")"; \
-	echo "$$OUT_CNG_ALIAS" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG alias stats"; exit 1; }
+	echo "$$OUT_CNG_ALIAS" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG alias stats"; exit 1; }; \
+	LOOP100K="(let loop ((i 0) (acc 0)) (if (= i 100000) acc (loop (+ i 1) (+ acc i))))"; \
+	RES_L100K_NJ="$$(./bin/ulisp-jit --no-jit -q -e "$$LOOP100K")"; \
+	test "$$RES_L100K_NJ" = "4999950000" || { echo "FAIL: --no-jit loop_100k returned $$RES_L100K_NJ"; exit 1; }; \
+	RES_L100K_TR="$$(./bin/ulisp-jit --mode=trace -q -e "$$LOOP100K")"; \
+	test "$$RES_L100K_TR" = "4999950000" || { echo "FAIL: --mode=trace loop_100k returned $$RES_L100K_TR"; exit 1; }; \
+	CAP_EXPR="(let loop ((i 0) (fns (quote ()))) (if (= i 5) (map (lambda (f) (f)) fns) (loop (+ i 1) (cons (lambda () i) fns))))"; \
+	RES_CAP_NJ="$$(./bin/ulisp-jit --no-jit -q -e "$$CAP_EXPR")"; \
+	test "$$RES_CAP_NJ" = "(4 3 2 1 0)" || { echo "FAIL: --no-jit closure capture returned $$RES_CAP_NJ"; exit 1; }; \
+	if ./bin/ulisp-jit --no-jit --fuel 200 -e "(let loop ((n 0)) (loop (+ n 1)))" >/dev/null 2>&1; then echo "FAIL: --fuel 200 did not stop"; exit 1; fi
 	@echo "PASS: All unified JIT toggle & alias checks passed!"
 
 # --- Performance Benchmark ---

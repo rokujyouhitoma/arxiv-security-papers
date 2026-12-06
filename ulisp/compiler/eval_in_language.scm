@@ -18,6 +18,21 @@
 (define *ctfe-elided-hard-limit* 1000000)
 (define *ctfe-fuel-elided-active* (cons #f '()))
 (define *ctfe-elided-steps* (cons 0 '()))
+(define *core-anf-dynamic-eval-mode* (cons #f '()))
+(define *core-anf-dynamic-depth-limit* 4096)
+
+(define (with-core-anf-dynamic-eval thunk)
+  (let ((prev (car *core-anf-dynamic-eval-mode*)))
+    (set-car! *core-anf-dynamic-eval-mode* #t)
+    (guard (ex (else
+                (set-car! *core-anf-dynamic-eval-mode* prev)
+                (raise ex)))
+      (let ((res (thunk)))
+        (set-car! *core-anf-dynamic-eval-mode* prev)
+        res))))
+
+(define (ctfe-fuel-exhausted? fuel)
+  (and fuel (<= fuel 0)))
 
 (define (ctfe-step-fuel fuel)
   (if (car *ctfe-fuel-elided-active*)
@@ -27,6 +42,11 @@
             0
             fuel))
       (- fuel 1)))
+
+(define (ctfe-dec-fuel fuel)
+  (if fuel
+      (ctfe-step-fuel fuel)
+      #f))
 
 ;;; Sentinel token representing evaluation failure, timeout, or free variable
 (define *ctfe-failure* (cons '%ctfe-failure 'unreduced))
@@ -878,7 +898,7 @@
   ;; In Now stage, lifting is an identity operation
   val)
 
-(define (make-now-dict)
+(define *now-dict-singleton*
   (%make-stage-dict-raw
     'now
     1
@@ -891,6 +911,9 @@
     now-dict-emit-call
     now-dict-lift-val
     default-stage-csp-error-reporter))
+
+(define (make-now-dict)
+  *now-dict-singleton*)
 
 ;;; -----------------------------------------------------------------------
 ;;; 6. Later Dictionary (Residualization & MIR-ANF Node Emitter)
@@ -975,6 +998,10 @@
 ;; Constructor helpers
 (define (make-static-val tag payload host-sp guest-sp)
   (%make-stage-val-raw tag 'pure-static payload host-sp guest-sp))
+
+(define *stage-val-true* (make-static-val 'boolean #t #f #f))
+(define *stage-val-false* (make-static-val 'boolean #f #f #f))
+(define *stage-val-unspecified* (make-static-val 'unspecified #f #f #f))
 
 (define (make-dynamic-val tag payload host-sp guest-sp)
   (%make-stage-val-raw tag 'pure-dynamic payload host-sp guest-sp))
@@ -1254,6 +1281,25 @@
 (define (register-core-anf-trace-hook! proc)
   (set-car! *core-anf-trace-hook-cell* proc)
   proc)
+
+(define (eval-in-stage-apply-known-prim-2 dict op sv1 sv2 loc)
+  (if (and (stage-dict-now? dict)
+           (stage-val-pure-static? sv1)
+           (stage-val-pure-static? sv2)
+           (not (stage-impure-primitive? op)))
+      (let* ((v1 (stage-val-payload sv1))
+             (v2 (stage-val-payload sv2))
+             (raw-res (now-dict-apply-prim-2 dict op v1 v2)))
+        (if (ctfe-failure? raw-res)
+            (eval-in-stage-apply-known-prim dict op (list sv1 sv2) loc)
+            (begin
+              (let ((hook (car *core-anf-trace-hook-cell*)))
+                (if (procedure? hook)
+                    (hook 'prim-op op (list v1 v2) raw-res)))
+              (if (and (not loc) (boolean? raw-res))
+                  (if raw-res *stage-val-true* *stage-val-false*)
+                  (make-static-val (stage-constant-type raw-res) raw-res loc #f)))))
+      (eval-in-stage-apply-known-prim dict op (list sv1 sv2) loc)))
 
 (define (eval-in-stage-apply-known-prim dict op args loc)
   (let ((nargs (length args)))
@@ -1832,277 +1878,367 @@
   (let ((entry (assq spec-fn (car *active-spec-body-cache-cell*))))
     (if entry (cdr entry) #f)))
 
-(define (eval-in-stage-apply dict env head args-exprs fuel depth)
+(define (stage-expr-captures-closure? expr)
+  (cond
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'quote) #f)
+    ((memq (car expr) '(lambda case-lambda call/cc call-with-current-continuation %raw-call/cc letrec))
+     #t)
+    ((and (eq? (car expr) 'define)
+          (pair? (cdr expr))
+          (pair? (cadr expr)))
+     #t)
+    (else
+     (let loop ((xs expr))
+       (cond
+         ((null? xs) #f)
+         ((pair? xs)
+          (if (stage-expr-captures-closure? (car xs))
+              #t
+              (loop (cdr xs))))
+         (else
+          (stage-expr-captures-closure? xs)))))))
+
+(define (stage-build-frame-cells params vals tail-env)
+  (if (null? params)
+      tail-env
+      (cons (cons (car params) (car vals))
+            (stage-build-frame-cells (cdr params) (cdr vals) tail-env))))
+
+(define (stage-arity-matches? params vals)
+  (cond
+    ((null? params) (null? vals))
+    ((and (pair? params) (pair? vals))
+     (stage-arity-matches? (cdr params) (cdr vals)))
+    (else #f)))
+
+(define (stage-update-frame! params vals cells)
+  (if (not (null? params))
+      (begin
+        (set-cdr! (car cells) (car vals))
+        (stage-update-frame! (cdr params) (cdr vals) (cdr cells)))))
+
+(define (eval-in-stage-eval-args dict env args-exprs fuel depth)
   (let loop ((exprs args-exprs)
              (curr-fuel fuel)
              (acc '()))
     (cond
       ((null? exprs)
-       (let ((evaled-args (reverse acc)))
-         (if (stage-known-primitive? head)
-             (eval-in-stage-apply-known-prim dict head evaled-args #f)
-             ;; Variable or lambda application
-             (let ((callee-sv (eval-in-stage dict env head curr-fuel depth)))
-               (cond
-                 ((stage-csp-error? callee-sv) callee-sv)
-                 ((stage-dict-now? dict)
-                  (let ((callee (stage-val-payload callee-sv))
-                        (arg-vals (extract-payloads evaled-args)))
-                    (if (and (pair? callee)
-                             (or (eq? (car callee) '%ctfe-closure)
-                                 (eq? (car callee) '%res-closure))
-                             (= (length (cadr callee)) (length evaled-args)))
-                        (let* ((is-res? (eq? (car callee) '%res-closure))
-                               (params (cadr callee))
-                               (fbody (caddr callee))
-                               (cenv (cadddr callee))
-                               (tail (cddddr callee))
-                               (c-fname (if (and (not is-res?) (pair? tail))
-                                            (car tail)
-                                            (if (symbol? head) head #f)))
-                               (rec-specs (if is-res?
-                                              (if (pair? tail) (car tail) #f)
-                                              (if (and (pair? tail) (pair? (cdr tail)))
-                                                  (cadr tail)
-                                                  #f)))
-                               (rec-env (if rec-specs
-                                            (stage-bind-rec-specs cenv rec-specs)
-                                            (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
-                               (call-env (let bind ((ps params) (vs evaled-args) (ce rec-env))
-                                           (if (null? ps) ce (bind (cdr ps) (cdr vs) (stage-env-extend ce (car ps) (car vs)))))))
-                           (let ((elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
-                                 (prev-elide (car *ctfe-fuel-elided-active*)))
-                             (if elide-this?
-                                 (proof-record-fuel-elided!))
-                             (if (eq? prev-elide elide-this?)
-                                 (eval-in-stage dict call-env fbody curr-fuel depth)
-                                 (begin
-                                   (set-car! *ctfe-fuel-elided-active* elide-this?)
-                                   (let ((res (eval-in-stage dict call-env fbody curr-fuel depth)))
-                                     (set-car! *ctfe-fuel-elided-active* prev-elide)
-                                     res)))))
-                        (let ((res (stage-emit-call dict callee arg-vals)))
-                          (if (ctfe-failure? res)
-                              (stage-signal-csp-error dict 'now-call-failed (cons head arg-vals))
-                              (make-static-val (stage-constant-type res) res #f #f))))))
-                 (else
-                  ;; Later dict: if user closure + static/PSDS args + active memo table -> specialize-or-widen
-                  (let* ((callee-payload (stage-val-payload callee-sv))
-                         (memo (car *active-spec-memo-cell*)))
-                    (if (and memo
-                             (pair? callee-payload)
-                             (eq? (car callee-payload) '%ctfe-closure)
-                             (= (length (cadr callee-payload)) (length evaled-args))
-                             (stage-any-static-or-psds? evaled-args))
-                        (let* ((params (cadr callee-payload))
-                               (fbody (caddr callee-payload))
-                               (cenv (cadddr callee-payload))
-                               (c-fname (if (pair? (cddddr callee-payload))
-                                            (car (cddddr callee-payload))
-                                            (if (symbol? head) head 'anon$fn)))
-                               (rec-specs (if (and (pair? (cddddr callee-payload)) (pair? (cdr (cddddr callee-payload))))
-                                              (cadr (cddddr callee-payload))
-                                              #f))
-                               (fn-name (if (symbol? head) head c-fname))
-                               (prev-sizes-map (car *active-spec-arg-sizes-cell*))
-                               (prev-entry (assq fn-name prev-sizes-map))
-                               (prev-sizes (if prev-entry (cdr prev-entry) #f))
-                               (curr-sizes (stage-sv-structural-sizes evaled-args))
-                               (structural-step? (stage-structural-descent? prev-sizes curr-sizes))
-                               (compound-static-step? (stage-has-non-growing-compound-static? prev-sizes curr-sizes))
-                               (cur-depth (spec-memo-current-depth memo))
-                               (call-spec-depth (if (or structural-step? compound-static-step?) 0 cur-depth))
-                               (body-sv-box (cons #f '()))
-                               (builder
-                                (lambda (spec-fn arg-svs)
-                                  (let* ((rec-env (if rec-specs
-                                                      (stage-bind-rec-specs cenv rec-specs)
-                                                      (stage-env-extend cenv fn-name callee-sv)))
-                                         (env-and-dyn (stage-parameterize-args params arg-svs rec-env))
-                                         (call-env (car env-and-dyn))
-                                         (dyn-params (cdr env-and-dyn)))
-                                    (set-car! *active-spec-arg-sizes-cell*
-                                              (cons (cons fn-name curr-sizes) prev-sizes-map))
-                                    (let ((res-sv (eval-in-stage dict call-env fbody curr-fuel depth)))
-                                      (set-car! *active-spec-arg-sizes-cell* prev-sizes-map)
-                                      (set-car! body-sv-box res-sv)
-                                      (let ((res-pay (if (stage-val? res-sv)
-                                                         (stage-sv->residual-expr dict res-sv)
-                                                         res-sv)))
-                                        (list 'define (cons spec-fn dyn-params) res-pay))))))
-                               (spec-res (specialize-or-widen memo fn-name evaled-args call-spec-depth builder))
-                               (status (car spec-res))
-                               (target-fn (cadr spec-res))
-                               (dyn-arg-payloads (stage-extract-args-dyn-leaves evaled-args))
-                               (dyn-params-only (cdr (stage-parameterize-args params evaled-args '()))))
-                          (cond
-                            ((eq? status 'specialized)
-                             (let ((body-sv (car body-sv-box)))
-                               (if (stage-cyclic-spec-fn? target-fn)
-                                   (if (stage-csp-error? body-sv)
-                                       body-sv
-                                       (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
-                                   (begin
-                                     (stage-cache-body-sv! target-fn body-sv)
-                                     (cond
-                                       ((stage-csp-error? body-sv) body-sv)
-                                       ((stage-val-pure-static? body-sv)
-                                        body-sv)
-                                       ((equal? dyn-arg-payloads dyn-params-only)
-                                        (if (stage-val-pure-dynamic? body-sv)
-                                            (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)
-                                            body-sv))
-                                       (else
-                                        (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)))))))
-                            ((eq? status 'cached)
-                             (let ((cached-sv (stage-lookup-cached-body-sv target-fn)))
-                               (cond
-                                 ((not cached-sv)
-                                  ;; Cyclic specialization call: mark target-fn cyclic and emit direct residual call
-                                  (stage-mark-cyclic-spec-fn! target-fn)
-                                  (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
-                                 ((stage-val-pure-static? cached-sv)
-                                  cached-sv)
-                                 (else
-                                  (stage-inline-specialized-body dict cached-sv dyn-params-only dyn-arg-payloads)))))
-                            (else
-                             ;; Widened: emit generic residual call with all evaluated arguments lifted
-                             (let* ((arg-exprs (extract-lifted-payloads dict evaled-args))
-                                    (csp-err (find-first-csp-error arg-exprs)))
-                               (if csp-err
-                                   csp-err
-                                   (make-dynamic-val 'any (stage-emit-call dict target-fn arg-exprs) #f #f))))))
-                        ;; Standard Later dict call residualization
-                        (let* ((callee-expr (if (and (pair? callee-payload)
-                                                     (eq? (car callee-payload) '%ctfe-closure))
-                                                (if (symbol? head) head (if (pair? (cddddr callee-payload)) (car (cddddr callee-payload)) callee-payload))
-                                                callee-payload))
-                               (arg-exprs (extract-lifted-payloads dict evaled-args))
-                               (csp-err (find-first-csp-error arg-exprs)))
-                          (if csp-err
-                              csp-err
-                              (let ((res (stage-emit-call dict callee-expr arg-exprs)))
-                                (make-dynamic-val 'any res #f #f))))))))))))
-      ((<= curr-fuel 0)
-       (stage-signal-csp-error dict 'ctfe-fuel-exhausted head))
+       (cons (reverse acc) curr-fuel))
+      ((ctfe-fuel-exhausted? curr-fuel)
+       (stage-signal-csp-error dict 'ctfe-fuel-exhausted (car exprs)))
       (else
-       (let ((sv (eval-in-stage dict env (car exprs) (ctfe-step-fuel curr-fuel) depth)))
+       (let* ((next-fuel (ctfe-dec-fuel curr-fuel))
+              (sv (eval-in-stage dict env (car exprs) next-fuel depth)))
          (if (stage-csp-error? sv)
              sv
-             (loop (cdr exprs) (ctfe-step-fuel curr-fuel) (cons sv acc))))))))
+             (loop (cdr exprs) next-fuel (cons sv acc))))))))
+
+(define (eval-in-stage-apply dict env head args-exprs fuel depth)
+  (let ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                            (not (car *ctfe-fuel-elided-active*)))
+                       (- depth 1)
+                       depth)))
+    (let loop ((exprs args-exprs)
+               (curr-fuel fuel)
+               (acc '()))
+      (cond
+        ((null? exprs)
+         (let ((evaled-args (reverse acc)))
+           (if (stage-known-primitive? head)
+               (eval-in-stage-apply-known-prim dict head evaled-args #f)
+               ;; Variable or lambda application
+               (let ((callee-sv (eval-in-stage dict env head curr-fuel arg-depth)))
+                 (cond
+                   ((stage-csp-error? callee-sv) callee-sv)
+                   ((stage-dict-now? dict)
+                    (let ((callee (stage-val-payload callee-sv)))
+                      (if (and (pair? callee)
+                               (or (eq? (car callee) '%ctfe-closure)
+                                   (eq? (car callee) '%res-closure))
+                               (stage-arity-matches? (cadr callee) evaled-args))
+                          (let* ((is-res? (eq? (car callee) '%res-closure))
+                                 (params (cadr callee))
+                                 (fbody (caddr callee))
+                                 (cenv (cadddr callee))
+                                 (tail (cddddr callee))
+                                 (c-fname (if (and (not is-res?) (pair? tail))
+                                              (car tail)
+                                              (if (symbol? head) head #f)))
+                                 (rec-specs (if is-res?
+                                                (if (pair? tail) (car tail) #f)
+                                                (if (and (pair? tail) (pair? (cdr tail)))
+                                                    (cadr tail)
+                                                    #f)))
+                                 (rec-env (if rec-specs
+                                              (stage-bind-rec-specs cenv rec-specs)
+                                              (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
+                                 (call-env (stage-build-frame-cells params evaled-args rec-env))
+                                 (elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
+                                 (prev-elide (car *ctfe-fuel-elided-active*)))
+                            (if elide-this?
+                                (proof-record-fuel-elided!))
+                            (if (eq? prev-elide elide-this?)
+                                (eval-in-stage dict call-env fbody curr-fuel depth)
+                                (begin
+                                  (set-car! *ctfe-fuel-elided-active* elide-this?)
+                                  (let ((res (eval-in-stage dict call-env fbody curr-fuel depth)))
+                                    (set-car! *ctfe-fuel-elided-active* prev-elide)
+                                    res))))
+                          (let* ((arg-vals (extract-payloads evaled-args))
+                                 (res (stage-emit-call dict callee arg-vals)))
+                            (if (ctfe-failure? res)
+                                (stage-signal-csp-error dict 'now-call-failed (cons head arg-vals))
+                                (make-static-val (stage-constant-type res) res #f #f))))))
+                   (else
+                    ;; Later dict: if user closure + static/PSDS args + active memo table -> specialize-or-widen
+                    (let* ((callee-payload (stage-val-payload callee-sv))
+                           (memo (car *active-spec-memo-cell*)))
+                      (if (and memo
+                               (pair? callee-payload)
+                               (eq? (car callee-payload) '%ctfe-closure)
+                               (= (length (cadr callee-payload)) (length evaled-args))
+                               (stage-any-static-or-psds? evaled-args))
+                          (let* ((params (cadr callee-payload))
+                                 (fbody (caddr callee-payload))
+                                 (cenv (cadddr callee-payload))
+                                 (c-fname (if (pair? (cddddr callee-payload))
+                                              (car (cddddr callee-payload))
+                                              (if (symbol? head) head 'anon$fn)))
+                                 (rec-specs (if (and (pair? (cddddr callee-payload)) (pair? (cdr (cddddr callee-payload))))
+                                                (cadr (cddddr callee-payload))
+                                                #f))
+                                 (fn-name (if (symbol? head) head c-fname))
+                                 (prev-sizes-map (car *active-spec-arg-sizes-cell*))
+                                 (prev-entry (assq fn-name prev-sizes-map))
+                                 (prev-sizes (if prev-entry (cdr prev-entry) #f))
+                                 (curr-sizes (stage-sv-structural-sizes evaled-args))
+                                 (structural-step? (stage-structural-descent? prev-sizes curr-sizes))
+                                 (compound-static-step? (stage-has-non-growing-compound-static? prev-sizes curr-sizes))
+                                 (cur-depth (spec-memo-current-depth memo))
+                                 (call-spec-depth (if (or structural-step? compound-static-step?) 0 cur-depth))
+                                 (body-sv-box (cons #f '()))
+                                 (builder
+                                  (lambda (spec-fn arg-svs)
+                                    (let* ((rec-env (if rec-specs
+                                                        (stage-bind-rec-specs cenv rec-specs)
+                                                        (stage-env-extend cenv fn-name callee-sv)))
+                                           (env-and-dyn (stage-parameterize-args params arg-svs rec-env))
+                                           (call-env (car env-and-dyn))
+                                           (dyn-params (cdr env-and-dyn)))
+                                      (set-car! *active-spec-arg-sizes-cell*
+                                                (cons (cons fn-name curr-sizes) prev-sizes-map))
+                                      (let ((res-sv (eval-in-stage dict call-env fbody curr-fuel arg-depth)))
+                                        (set-car! *active-spec-arg-sizes-cell* prev-sizes-map)
+                                        (set-car! body-sv-box res-sv)
+                                        (let ((res-pay (if (stage-val? res-sv)
+                                                           (stage-sv->residual-expr dict res-sv)
+                                                           res-sv)))
+                                          (list 'define (cons spec-fn dyn-params) res-pay))))))
+                                 (spec-res (specialize-or-widen memo fn-name evaled-args call-spec-depth builder))
+                                 (status (car spec-res))
+                                 (target-fn (cadr spec-res))
+                                 (dyn-arg-payloads (stage-extract-args-dyn-leaves evaled-args))
+                                 (dyn-params-only (cdr (stage-parameterize-args params evaled-args '()))))
+                            (cond
+                              ((eq? status 'specialized)
+                               (let ((body-sv (car body-sv-box)))
+                                 (if (stage-cyclic-spec-fn? target-fn)
+                                     (if (stage-csp-error? body-sv)
+                                         body-sv
+                                         (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
+                                     (begin
+                                       (stage-cache-body-sv! target-fn body-sv)
+                                       (cond
+                                         ((stage-csp-error? body-sv) body-sv)
+                                         ((stage-val-pure-static? body-sv)
+                                          body-sv)
+                                         ((equal? dyn-arg-payloads dyn-params-only)
+                                          (if (stage-val-pure-dynamic? body-sv)
+                                              (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)
+                                              body-sv))
+                                         (else
+                                          (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)))))))
+                              ((eq? status 'cached)
+                               (let ((cached-sv (stage-lookup-cached-body-sv target-fn)))
+                                 (cond
+                                   ((not cached-sv)
+                                    ;; Cyclic specialization call: mark target-fn cyclic and emit direct residual call
+                                    (stage-mark-cyclic-spec-fn! target-fn)
+                                    (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
+                                   ((stage-val-pure-static? cached-sv)
+                                    cached-sv)
+                                   (else
+                                    (stage-inline-specialized-body dict cached-sv dyn-params-only dyn-arg-payloads)))))
+                              (else
+                               ;; Widened: emit generic residual call with all evaluated arguments lifted
+                               (let* ((arg-exprs (extract-lifted-payloads dict evaled-args))
+                                      (csp-err (find-first-csp-error arg-exprs)))
+                                 (if csp-err
+                                     csp-err
+                                     (make-dynamic-val 'any (stage-emit-call dict target-fn arg-exprs) #f #f))))))
+                          ;; Standard Later dict call residualization
+                          (let* ((callee-expr (if (and (pair? callee-payload)
+                                                       (eq? (car callee-payload) '%ctfe-closure))
+                                                  (if (symbol? head) head (if (pair? (cddddr callee-payload)) (car (cddddr callee-payload)) callee-payload))
+                                                  callee-payload))
+                                 (arg-exprs (extract-lifted-payloads dict evaled-args))
+                                 (csp-err (find-first-csp-error arg-exprs)))
+                            (if csp-err
+                                csp-err
+                                (let ((res (stage-emit-call dict callee-expr arg-exprs)))
+                                  (make-dynamic-val 'any res #f #f))))))))))))
+        ((ctfe-fuel-exhausted? curr-fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted head))
+        (else
+         (let ((sv (eval-in-stage dict env (car exprs) (ctfe-dec-fuel curr-fuel) arg-depth)))
+           (if (stage-csp-error? sv)
+               sv
+               (loop (cdr exprs) (ctfe-dec-fuel curr-fuel) (cons sv acc)))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 11. Let Bindings Handler
 ;;; -----------------------------------------------------------------------
 
-(define (eval-in-stage-let dict env bindings body fuel depth)
+(define (eval-in-stage-let-env dict env bindings fuel depth)
   (let loop ((bs bindings)
              (curr-env env)
-             (curr-fuel fuel)
-             (acc-dyn '()))
+             (curr-fuel fuel))
     (cond
       ((null? bs)
-       ;; All bindings processed, evaluate body
-       (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
-         (cond
-           ((stage-csp-error? body-sv) body-sv)
-           ((null? acc-dyn) body-sv)
-           (else
-            ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
-            (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
-              (if (null? rem)
-                  (make-dynamic-val 'any curr-payload #f #f)
-                  (let* ((binding (car rem))
-                         (var (car binding))
-                         (rhs (cadr binding))
-                         (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
-                    (wrap (cdr rem) nested))))))))
-      ((<= curr-fuel 0)
-       (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
+       (cons curr-env curr-fuel))
+      ((ctfe-fuel-exhausted? curr-fuel)
+       (stage-signal-csp-error dict 'ctfe-fuel-exhausted bindings))
       (else
        (let* ((b (car bs))
               (var (car b))
               (val-expr (cadr b))
-              (val-sv (eval-in-stage dict curr-env val-expr (ctfe-step-fuel curr-fuel) depth)))
-         (cond
-           ((stage-csp-error? val-sv) val-sv)
-           ((stage-dict-now? dict)
-            ;; Now dict: always bind value into environment
-            (loop (cdr bs)
-                  (stage-env-extend curr-env var val-sv)
-                  (ctfe-step-fuel curr-fuel)
-                  acc-dyn))
-           (else
-            ;; Later dict:
-            ;; Pure-static or partially-static values are bound directly to env (inlined/projected at compile time!)
-            ;; Dynamic values are bound to env as dynamic variable reference, and scheduled for residual let
-            (if (or (stage-val-pure-static? val-sv)
-                    (stage-val-partially-static? val-sv))
-                (loop (cdr bs)
-                      (stage-env-extend curr-env var val-sv)
-                      (ctfe-step-fuel curr-fuel)
-                      acc-dyn)
-                (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
-                                   (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
-                                   var)))
+              (next-fuel (ctfe-dec-fuel curr-fuel))
+              (val-sv (eval-in-stage dict curr-env val-expr next-fuel depth)))
+         (if (stage-csp-error? val-sv)
+             val-sv
+             (loop (cdr bs)
+                   (stage-env-extend curr-env var val-sv)
+                   next-fuel)))))))
+
+(define (eval-in-stage-let dict env bindings body fuel depth)
+  (let ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                            (not (car *ctfe-fuel-elided-active*)))
+                       (- depth 1)
+                       depth)))
+    (let loop ((bs bindings)
+               (curr-env env)
+               (curr-fuel fuel)
+               (acc-dyn '()))
+      (cond
+        ((null? bs)
+         ;; All bindings processed, evaluate body (true tail call when acc-dyn is empty)
+         (if (null? acc-dyn)
+             (eval-in-stage dict curr-env body curr-fuel depth)
+             (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
+               (cond
+                 ((stage-csp-error? body-sv) body-sv)
+                 (else
+                  ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
+                  (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
+                    (if (null? rem)
+                        (make-dynamic-val 'any curr-payload #f #f)
+                        (let* ((binding (car rem))
+                               (var (car binding))
+                               (rhs (cadr binding))
+                               (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
+                          (wrap (cdr rem) nested)))))))))
+        ((ctfe-fuel-exhausted? curr-fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
+        (else
+         (let* ((b (car bs))
+                (var (car b))
+                (val-expr (cadr b))
+                (val-sv (eval-in-stage dict curr-env val-expr (ctfe-dec-fuel curr-fuel) arg-depth)))
+           (cond
+             ((stage-csp-error? val-sv) val-sv)
+             ((stage-dict-now? dict)
+              ;; Now dict: always bind value into environment
+              (loop (cdr bs)
+                    (stage-env-extend curr-env var val-sv)
+                    (ctfe-dec-fuel curr-fuel)
+                    acc-dyn))
+             (else
+              ;; Later dict:
+              ;; Pure-static or partially-static values are bound directly to env (inlined/projected at compile time!)
+              ;; Dynamic values are bound to env as dynamic variable reference, and scheduled for residual let
+              (if (or (stage-val-pure-static? val-sv)
+                      (stage-val-partially-static? val-sv))
                   (loop (cdr bs)
-                        (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
-                        (ctfe-step-fuel curr-fuel)
-                        (cons (list res-var (stage-val-payload val-sv)) acc-dyn)))))))))))
+                        (stage-env-extend curr-env var val-sv)
+                        (ctfe-dec-fuel curr-fuel)
+                        acc-dyn)
+                  (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
+                                     (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
+                                     var)))
+                    (loop (cdr bs)
+                          (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
+                          (ctfe-dec-fuel curr-fuel)
+                          (cons (list res-var (stage-val-payload val-sv)) acc-dyn))))))))))))
 
 (define (eval-in-stage-let* dict env bindings body fuel depth)
-  (let loop ((bs bindings)
-             (curr-env env)
-             (curr-fuel fuel)
-             (acc-dyn '()))
-    (cond
-      ((null? bs)
-       ;; All bindings processed, evaluate body
-       (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
-         (cond
-           ((stage-csp-error? body-sv) body-sv)
-           ((null? acc-dyn) body-sv)
-           (else
-            ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
-            (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
-              (if (null? rem)
-                  (make-dynamic-val 'any curr-payload #f #f)
-                  (let* ((binding (car rem))
-                         (var (car binding))
-                         (rhs (cadr binding))
-                         (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
-                    (wrap (cdr rem) nested))))))))
-      ((<= curr-fuel 0)
-       (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
-      (else
-       (let* ((b (car bs))
-              (var (car b))
-              (val-expr (cadr b))
-              ;; Sequential let*: each binding sees prior bindings in curr-env
-              (val-sv (eval-in-stage dict curr-env val-expr (ctfe-step-fuel curr-fuel) depth)))
-         (cond
-           ((stage-csp-error? val-sv) val-sv)
-           ((stage-dict-now? dict)
-            ;; Now dict: always bind value into environment sequentially
-            (loop (cdr bs)
-                  (stage-env-extend curr-env var val-sv)
-                  (ctfe-step-fuel curr-fuel)
-                  acc-dyn))
-           (else
-            ;; Later dict (let*): keep pure-static and partially-static values in env
-            (if (or (stage-val-pure-static? val-sv)
-                    (stage-val-partially-static? val-sv))
-                (loop (cdr bs)
-                      (stage-env-extend curr-env var val-sv)
-                      (ctfe-step-fuel curr-fuel)
-                      acc-dyn)
-                (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
-                                   (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
-                                   var)))
+  (let ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                            (not (car *ctfe-fuel-elided-active*)))
+                       (- depth 1)
+                       depth)))
+    (let loop ((bs bindings)
+               (curr-env env)
+               (curr-fuel fuel)
+               (acc-dyn '()))
+      (cond
+        ((null? bs)
+         ;; All bindings processed, evaluate body (true tail call when acc-dyn is empty)
+         (if (null? acc-dyn)
+             (eval-in-stage dict curr-env body curr-fuel depth)
+             (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
+               (cond
+                 ((stage-csp-error? body-sv) body-sv)
+                 (else
+                  ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
+                  (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
+                    (if (null? rem)
+                        (make-dynamic-val 'any curr-payload #f #f)
+                        (let* ((binding (car rem))
+                               (var (car binding))
+                               (rhs (cadr binding))
+                               (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
+                          (wrap (cdr rem) nested)))))))))
+        ((ctfe-fuel-exhausted? curr-fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
+        (else
+         (let* ((b (car bs))
+                (var (car b))
+                (val-expr (cadr b))
+                ;; Sequential let*: each binding sees prior bindings in curr-env
+                (val-sv (eval-in-stage dict curr-env val-expr (ctfe-dec-fuel curr-fuel) arg-depth)))
+           (cond
+             ((stage-csp-error? val-sv) val-sv)
+             ((stage-dict-now? dict)
+              ;; Now dict: always bind value into environment sequentially
+              (loop (cdr bs)
+                    (stage-env-extend curr-env var val-sv)
+                    (ctfe-dec-fuel curr-fuel)
+                    acc-dyn))
+             (else
+              ;; Later dict (let*): keep pure-static and partially-static values in env
+              (if (or (stage-val-pure-static? val-sv)
+                      (stage-val-partially-static? val-sv))
                   (loop (cdr bs)
-                        (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
-                        (ctfe-step-fuel curr-fuel)
-                        (cons (list res-var (stage-val-payload val-sv)) acc-dyn)))))))))))
+                        (stage-env-extend curr-env var val-sv)
+                        (ctfe-dec-fuel curr-fuel)
+                        acc-dyn)
+                  (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
+                                     (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
+                                     var)))
+                    (loop (cdr bs)
+                          (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
+                          (ctfe-dec-fuel curr-fuel)
+                          (cons (list res-var (stage-val-payload val-sv)) acc-dyn))))))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 12. Main eval-in-stage Core Loop
@@ -2185,8 +2321,38 @@
     (list 'letrec (list (list loop-name (cons 'lambda (cons vars body-exprs))))
           (cons loop-name inits))))
 
-(define (eval-in-stage-letrec dict env bindings body fuel depth)
+(define (eval-in-stage-letrec-env dict env bindings fuel depth)
   (let* ((rec-specs
+          (let collect ((bs bindings) (acc '()))
+            (if (null? bs)
+                (reverse acc)
+                (let* ((b (car bs))
+                       (name (car b))
+                       (rhs (stage-unwrap-bta (cadr b))))
+                  (if (and (pair? rhs) (eq? (car rhs) 'lambda) (pair? (cdr rhs)) (pair? (cddr rhs)))
+                      (collect (cdr bs)
+                               (cons (list name (cadr rhs) (stage-wrap-body (cddr rhs))) acc))
+                      (collect (cdr bs) acc))))))
+         (rec-env (stage-bind-rec-specs env rec-specs)))
+    (let bind-non-fn ((bs bindings) (ce rec-env))
+      (if (null? bs)
+          ce
+          (let* ((b (car bs))
+                 (name (car b))
+                 (rhs (stage-unwrap-bta (cadr b))))
+            (if (and (pair? rhs) (eq? (car rhs) 'lambda))
+                (bind-non-fn (cdr bs) ce)
+                (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-dec-fuel fuel) depth)))
+                  (if (stage-csp-error? val-sv)
+                      val-sv
+                      (bind-non-fn (cdr bs) (stage-env-extend ce name val-sv))))))))))
+
+(define (eval-in-stage-letrec dict env bindings body fuel depth)
+  (let* ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                             (not (car *ctfe-fuel-elided-active*)))
+                        (- depth 1)
+                        depth))
+         (rec-specs
           (let collect ((bs bindings) (acc '()))
             (if (null? bs)
                 (reverse acc)
@@ -2207,7 +2373,7 @@
                        (rhs (stage-unwrap-bta (cadr b))))
                   (if (and (pair? rhs) (eq? (car rhs) 'lambda))
                       (bind-non-fn (cdr bs) ce acc-dyn)
-                      (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-step-fuel fuel) depth)))
+                      (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-dec-fuel fuel) arg-depth)))
                         (cond
                           ((stage-csp-error? val-sv) (cons val-sv '()))
                           ((or (stage-dict-now? dict)
@@ -2220,13 +2386,14 @@
                                         (cons (list name (stage-val-payload val-sv)) acc-dyn))))))))))
          (final-env (car init-env))
          (dyn-non-fn (cdr init-env)))
-    (if (stage-csp-error? final-env)
-        final-env
-        (let ((body-sv (eval-in-stage dict final-env body (ctfe-step-fuel fuel) depth)))
-          (cond
-            ((stage-csp-error? body-sv) body-sv)
-            ((stage-dict-now? dict) body-sv)
-            (else
+    (cond
+      ((stage-csp-error? final-env) final-env)
+      ((stage-dict-now? dict)
+       (eval-in-stage dict final-env body (ctfe-dec-fuel fuel) depth))
+      (else
+       (let ((body-sv (eval-in-stage dict final-env body (ctfe-dec-fuel fuel) depth)))
+         (if (stage-csp-error? body-sv)
+             body-sv
              (let* ((body-pay (stage-sv->residual-expr dict body-sv))
                     (base-pay (let wrap ((rem (reverse dyn-non-fn)) (cur body-pay))
                                 (if (null? rem)
@@ -2249,7 +2416,7 @@
                                                  ce
                                                  (bind-p (cdr ps)
                                                          (stage-env-extend ce (car ps) (make-dynamic-val 'any (car ps) #f #f))))))
-                                   (lbody-sv (eval-in-stage dict fn-env fbody (ctfe-step-fuel fuel) depth)))
+                                   (lbody-sv (eval-in-stage dict fn-env fbody (ctfe-dec-fuel fuel) depth)))
                               (if (stage-csp-error? lbody-sv)
                                   lbody-sv
                                   (let ((def (list fname (list 'lambda params (stage-sv->residual-expr dict lbody-sv)))))
@@ -2264,8 +2431,80 @@
                  (else
                   (make-dynamic-val 'any (list 'letrec kept-defs base-pay) #f #f))))))))))
 
-(define (eval-in-stage-program dict env defs main-expr fuel depth)
+(define (eval-in-stage-program-env dict env defs main-expr fuel depth)
   (let* ((norm-forms
+          (let norm ((ds defs) (idx 0) (acc '()))
+            (if (null? ds)
+                (reverse acc)
+                (let ((d (car ds)))
+                  (if (and (pair? d) (eq? (car d) 'define) (pair? (cdr d)))
+                      (let ((target (cadr d)))
+                        (if (pair? target)
+                            (norm (cdr ds) (+ idx 1)
+                                  (cons (list 'define (car target)
+                                              (list 'lambda (cdr target) (stage-wrap-body (cddr d))))
+                                        acc))
+                            (norm (cdr ds) (+ idx 1)
+                                  (cons (list 'define target (stage-unwrap-bta (caddr d))) acc))))
+                      (norm (cdr ds) (+ idx 1)
+                            (cons (list 'stmt d) acc)))))))
+         (cell-entries
+          (let collect ((ns norm-forms) (acc '()))
+            (if (null? ns)
+                (reverse acc)
+                (let ((n (car ns)))
+                  (if (eq? (car n) 'define)
+                      (collect (cdr ns)
+                               (cons (cons (cadr n)
+                                           (cons '%core-anf-cell *stage-val-unspecified*))
+                                     acc))
+                      (collect (cdr ns) acc))))))
+         (prog-env (let bind-c ((cs cell-entries) (ce env))
+                     (if (null? cs)
+                         ce
+                         (bind-c (cdr cs) (stage-env-extend ce (caar cs) (cdar cs)))))))
+    (for-each
+     (lambda (n)
+       (if (eq? (car n) 'define)
+           (let ((var (cadr n))
+                 (rhs (caddr n)))
+             (if (and (pair? rhs) (eq? (car rhs) 'lambda) (pair? (cdr rhs)) (pair? (cddr rhs)))
+                 (let* ((params (cadr rhs))
+                        (fbody (stage-wrap-body (cddr rhs)))
+                        (c-sv (make-static-val 'closure (list '%ctfe-closure params fbody prog-env var) #f #f))
+                        (entry (assq var cell-entries)))
+                   (if entry (set-cdr! (cdr entry) c-sv)))))))
+     norm-forms)
+    (let loop ((ns norm-forms) (cf fuel))
+      (cond
+        ((null? ns)
+         (cons prog-env cf))
+        ((ctfe-fuel-exhausted? cf)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted main-expr))
+        (else
+         (let ((n (car ns)))
+           (if (eq? (car n) 'define)
+               (let ((var (cadr n))
+                     (rhs (caddr n)))
+                 (if (and (pair? rhs) (eq? (car rhs) 'lambda))
+                     (loop (cdr ns) (ctfe-dec-fuel cf))
+                     (let ((v-sv (eval-in-stage dict prog-env rhs (ctfe-dec-fuel cf) depth)))
+                       (if (stage-csp-error? v-sv)
+                           v-sv
+                           (let ((entry (assq var cell-entries)))
+                             (if entry (set-cdr! (cdr entry) v-sv))
+                             (loop (cdr ns) (ctfe-dec-fuel cf)))))))
+               (let ((s-sv (eval-in-stage dict prog-env (cadr n) (ctfe-dec-fuel cf) depth)))
+                 (if (stage-csp-error? s-sv)
+                     s-sv
+                     (loop (cdr ns) (ctfe-dec-fuel cf)))))))))))
+
+(define (eval-in-stage-program dict env defs main-expr fuel depth)
+  (let* ((stmt-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                              (not (car *ctfe-fuel-elided-active*)))
+                         (- depth 1)
+                         depth))
+         (norm-forms
           (let norm ((ds defs) (idx 0) (acc '()))
             (if (null? ds)
                 (reverse acc)
@@ -2282,59 +2521,10 @@
                       (norm (cdr ds) (+ idx 1)
                             (cons (list 'stmt d) acc))))))))
     (if (stage-dict-now? dict)
-        (let* ((cell-entries
-                (let collect ((ns norm-forms) (acc '()))
-                  (if (null? ns)
-                      (reverse acc)
-                      (let ((n (car ns)))
-                        (if (eq? (car n) 'define)
-                            (collect (cdr ns)
-                                     (cons (cons (cadr n)
-                                                 (cons '%core-anf-cell
-                                                       (make-static-val 'unspecified #f #f #f)))
-                                           acc))
-                            (collect (cdr ns) acc))))))
-               (prog-env (let bind-c ((cs cell-entries) (ce env))
-                           (if (null? cs)
-                               ce
-                               (bind-c (cdr cs) (stage-env-extend ce (caar cs) (cdar cs)))))))
-          ;; Initialize function definitions first for mutual recursion
-          (for-each
-           (lambda (n)
-             (if (eq? (car n) 'define)
-                 (let ((var (cadr n))
-                       (rhs (caddr n)))
-                   (if (and (pair? rhs) (eq? (car rhs) 'lambda) (pair? (cdr rhs)) (pair? (cddr rhs)))
-                       (let* ((params (cadr rhs))
-                              (fbody (stage-wrap-body (cddr rhs)))
-                              (c-sv (make-static-val 'closure (list '%ctfe-closure params fbody prog-env var) #f #f))
-                              (entry (assq var cell-entries)))
-                         (if entry (set-cdr! (cdr entry) c-sv)))))))
-           norm-forms)
-          ;; Evaluate non-lambda top-level definitions and statements sequentially
-          (let loop ((ns norm-forms) (cf fuel))
-            (cond
-              ((null? ns)
-               (eval-in-stage dict prog-env main-expr cf depth))
-              ((<= cf 0)
-               (stage-signal-csp-error dict 'ctfe-fuel-exhausted main-expr))
-              (else
-               (let ((n (car ns)))
-                 (if (eq? (car n) 'define)
-                     (let ((var (cadr n))
-                           (rhs (caddr n)))
-                       (if (and (pair? rhs) (eq? (car rhs) 'lambda))
-                           (loop (cdr ns) (ctfe-step-fuel cf))
-                           (let ((v-sv (eval-in-stage dict prog-env rhs (ctfe-step-fuel cf) depth)))
-                             (if (stage-csp-error? v-sv)
-                                 v-sv
-                                 (let ((entry (assq var cell-entries)))
-                                   (if entry (set-cdr! (cdr entry) v-sv))
-                                   (loop (cdr ns) (ctfe-step-fuel cf)))))))
-                     (let ((s-sv (eval-in-stage dict prog-env (cadr n) (ctfe-step-fuel cf) depth)))
-                       (if (stage-csp-error? s-sv)
-                           s-sv
-                           (loop (cdr ns) (ctfe-step-fuel cf))))))))))
+        (let ((res (eval-in-stage-program-env dict env defs main-expr fuel stmt-depth)))
+          (if (stage-csp-error? res)
+              res
+              (eval-in-stage dict (car res) main-expr (cdr res) depth)))
         ;; Later dict: convert definitions to letrec-form and delegate
         (let* ((bindings
                 (let build ((ns norm-forms) (k 0) (acc '()))
@@ -2348,6 +2538,49 @@
           (if (null? bindings)
               (eval-in-stage dict env main-expr fuel depth)
               (eval-in-stage-letrec dict env bindings main-expr fuel depth))))))
+
+(define (eval-in-stage-begin-prep dict env exprs fuel depth)
+  (let loop ((es exprs)
+             (curr-env env)
+             (curr-fuel fuel)
+             (last-sv *stage-val-unspecified*))
+    (cond
+      ((null? es)
+       (list '%begin-done last-sv))
+      ((ctfe-fuel-exhausted? curr-fuel)
+       (stage-signal-csp-error dict 'ctfe-fuel-exhausted exprs))
+      (else
+       (let ((raw-form (car es)))
+         (cond
+           ((and (pair? raw-form) (eq? (car raw-form) 'define-theorem))
+            (let ((prev-err (proof-error-count)))
+              (proof-expand-define-theorem raw-form)
+              (if (> (proof-error-count) prev-err)
+                  (stage-signal-csp-error dict 'proof-theorem-failed raw-form)
+                  (loop (cdr es) curr-env (ctfe-dec-fuel curr-fuel) *stage-val-true*))))
+           ((and (pair? raw-form) (memq (car raw-form) '(define define/total)) (pair? (cdr raw-form)))
+            (let* ((prev-err (proof-error-count))
+                   (form (if (eq? (car raw-form) 'define/total)
+                             (proof-expand-define-total raw-form)
+                             raw-form)))
+              (if (> (proof-error-count) prev-err)
+                  (stage-signal-csp-error dict 'proof-totality-failed raw-form)
+                  (let* ((target (cadr form))
+                         (def-name (if (pair? target) (car target) target))
+                         (def-sv (eval-in-stage dict curr-env form (ctfe-dec-fuel curr-fuel) depth)))
+                    (if (stage-csp-error? def-sv)
+                        def-sv
+                        (loop (cdr es)
+                              (stage-env-extend curr-env def-name def-sv)
+                              (ctfe-dec-fuel curr-fuel)
+                              def-sv))))))
+           ((null? (cdr es))
+            (list '%begin-tail curr-env raw-form (ctfe-dec-fuel curr-fuel)))
+           (else
+            (let ((sv (eval-in-stage dict curr-env raw-form (ctfe-dec-fuel curr-fuel) depth)))
+              (if (stage-csp-error? sv)
+                  sv
+                  (loop (cdr es) curr-env (ctfe-dec-fuel curr-fuel) sv))))))))))
 
 (define (eval-in-stage-invoke-sv dict sv arg-svs fuel depth)
   (let ((callee (stage-val-payload sv)))
@@ -2377,466 +2610,539 @@
               (make-static-val (stage-constant-type res) res #f #f))))))
 
 (define (eval-in-stage dict env expr fuel depth)
-  ;; 1. Resource bounds check (CWE-400 guard)
-  (cond
-    ((<= fuel 0)
-     (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
-    ((<= depth 0)
-     (stage-signal-csp-error dict 'ctfe-depth-overflow expr))
+  (let ((now-d? (stage-dict-now? dict))
+        (dyn-m? (car *core-anf-dynamic-eval-mode*)))
+    (let step ((env env) (expr expr) (fuel fuel) (depth depth) (tail-target #f))
+      ;; 1. Resource bounds check (CWE-400 guard)
+      (cond
+        ((ctfe-fuel-exhausted? fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
+        ((<= depth 0)
+         (stage-signal-csp-error dict 'ctfe-depth-overflow expr))
 
-    ;; 2. Literals / Constants
-    ((or (number? expr) (boolean? expr) (char? expr) (string? expr) (null? expr))
-     (make-static-val (stage-constant-type expr) expr #f #f))
+        ;; 2. Literals / Constants
+        ((boolean? expr)
+         (if expr *stage-val-true* *stage-val-false*))
+        ((or (number? expr) (char? expr) (string? expr) (null? expr))
+         (make-static-val (stage-constant-type expr) expr #f #f))
 
-    ;; 3. Quoted forms
-    ((and (pair? expr) (eq? (car expr) 'quote))
-     (if (and (pair? (cdr expr)) (null? (cddr expr)))
-         (make-static-val 'quoted (cadr expr) #f #f)
-         (stage-signal-csp-error dict 'invalid-quote-syntax expr)))
+        ;; 3. Quoted forms
+        ((and (pair? expr) (eq? (car expr) 'quote))
+         (if (and (pair? (cdr expr)) (null? (cddr expr)))
+             (make-static-val 'quoted (cadr expr) #f #f)
+             (stage-signal-csp-error dict 'invalid-quote-syntax expr)))
 
-    ;; 4. Symbols (Variable References)
-    ((symbol? expr)
-     (let ((entry (stage-env-lookup-entry env expr)))
-       (if entry
-           (let* ((raw-found (cdr entry))
-                  (found (if (and (pair? raw-found) (eq? (car raw-found) '%core-anf-cell))
-                             (cdr raw-found)
-                             raw-found)))
-             (cond
-               ((stage-val? found) found)
-               ((and (pair? found)
-                     (or (eq? (car found) '%ctfe-closure)
-                         (eq? (car found) '%res-closure)))
-                (make-static-val 'closure found #f #f))
-               (else
-                (make-static-val (stage-constant-type found) found #f #f))))
-           (if (stage-dict-now? dict)
-               (stage-signal-csp-error dict 'unbound-variable expr)
-               (make-dynamic-val 'unknown expr #f #f)))))
-
-    ;; 5. Non-pair forms (bytevectors, vectors, etc.)
-    ((not (pair? expr))
-     (make-static-val 'constant expr #f #f))
-
-    ;; 6. Compound expressions
-    (else
-     (let ((head (car expr))
-           (f1 (ctfe-step-fuel fuel))
-           (d1 (if (car *ctfe-fuel-elided-active*) depth (- depth 1))))
-       (case head
-         ;; Top-level program wrapper from R7RS Core ANF frontend: (%program defs main)
-         ((%program)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (eval-in-stage-program dict env (cadr expr) (caddr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-program-syntax expr)))
-
-         ;; Residual ANF wrapper forms (L-Residual-ANF / L_anf)
-         ((atom-value)
-          (if (pair? (cdr expr))
-              (let ((v (cadr expr)))
-                (if (and (pair? v) (eq? (car v) 'quote))
-                    (make-static-val 'quoted (cadr v) #f #f)
-                    (eval-in-stage dict env v f1 d1)))
-              (stage-signal-csp-error dict 'invalid-atom-value-syntax expr)))
-
-         ((%global-ref)
-          (if (pair? (cdr expr))
-              (eval-in-stage dict env (cadr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-global-ref-syntax expr)))
-
-         ((call-anf)
-          (if (pair? (cdr expr))
-              (eval-in-stage-apply dict env (cadr expr) (cddr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-call-anf-syntax expr)))
-
-         ((local-slot-ref)
-          (if (pair? (cdr expr))
-              (let ((idx-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? idx-sv)
-                    idx-sv
-                    (if (and (stage-dict-now? dict) (stage-val-pure-static? idx-sv))
-                        (let ((b (assq (stage-val-payload idx-sv) env)))
-                          (if b
-                              (make-static-val (stage-constant-type (cdr b)) (cdr b) #f #f)
-                              (stage-signal-csp-error dict 'unbound-local-slot (stage-val-payload idx-sv))))
-                        (make-dynamic-val 'any (list 'local-slot-ref (stage-sv->residual-expr dict idx-sv)) #f #f))))
-              (stage-signal-csp-error dict 'invalid-local-slot-ref expr)))
-
-         ;; Mutable variable assignment
-         ((set! %global-set!)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let* ((var (cadr expr))
-                     (val-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                (cond
-                  ((stage-csp-error? val-sv) val-sv)
-                  ((stage-dict-now? dict)
-                   (let ((entry (stage-env-lookup-entry env var)))
-                     (if (and entry (pair? (cdr entry)) (eq? (car (cdr entry)) '%core-anf-cell))
-                         (begin
-                           (set-cdr! (cdr entry) val-sv)
-                           val-sv)
-                         (stage-signal-csp-error dict 'immutable-or-unbound-set! expr))))
-                  (else
-                   (make-dynamic-val 'any (list 'set! var (stage-sv->residual-expr dict val-sv)) #f #f))))
-              (stage-signal-csp-error dict 'invalid-set-syntax expr)))
-
-         ;; Multiple values (R7RS values / %values)
-         ((values %values)
-          (let loop ((as (cdr expr)) (cf f1) (acc '()))
-            (cond
-              ((null? as)
-               (let ((svs (reverse acc)))
+        ;; 4. Symbols (Variable References)
+        ((symbol? expr)
+         (let ((entry (stage-env-lookup-entry env expr)))
+           (if entry
+               (let* ((raw-found (cdr entry))
+                      (found (if (and (pair? raw-found) (eq? (car raw-found) '%core-anf-cell))
+                                 (cdr raw-found)
+                                 raw-found)))
                  (cond
-                   ((= (length svs) 1) (car svs))
-                   ((and (stage-dict-now? dict) (all-pure-static? svs))
-                    (make-static-val 'values (cons '%core-anf-values (extract-payloads svs)) #f #f))
-                   ((stage-dict-now? dict)
-                    (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))
+                   ((stage-val? found) found)
+                   ((and (pair? found)
+                         (or (eq? (car found) '%ctfe-closure)
+                             (eq? (car found) '%res-closure)))
+                    (make-static-val 'closure found #f #f))
                    (else
-                    (let* ((lifted (extract-lifted-payloads dict svs))
-                           (csp-err (find-first-csp-error lifted)))
-                      (if csp-err
-                          csp-err
-                          (make-dynamic-val 'any (cons '%values lifted) #f #f)))))))
-              ((<= cf 0)
-               (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
-              (else
-               (let ((sv (eval-in-stage dict env (car as) (ctfe-step-fuel cf) d1)))
-                 (if (stage-csp-error? sv)
-                     sv
-                     (loop (cdr as) (ctfe-step-fuel cf) (cons sv acc))))))))
+                    (make-static-val (stage-constant-type found) found #f #f))))
+               (if now-d?
+                   (stage-signal-csp-error dict 'unbound-variable expr)
+                   (make-dynamic-val 'unknown expr #f #f)))))
 
-         ;; Multiple-value receiver (call-with-values / %call-with-values)
-         ((call-with-values %call-with-values)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((prod-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? prod-sv)
-                    prod-sv
-                    (let ((cons-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                      (if (stage-csp-error? cons-sv)
-                          cons-sv
-                          (if (stage-dict-now? dict)
-                              (let ((produced-sv (eval-in-stage-invoke-sv dict prod-sv '() f1 d1)))
-                                (if (stage-csp-error? produced-sv)
-                                    produced-sv
-                                    (let* ((pay (stage-val-payload produced-sv))
-                                           (arg-svs (if (and (pair? pay) (eq? (car pay) '%core-anf-values))
-                                                        (map (lambda (v)
-                                                               (make-static-val (stage-constant-type v) v #f #f))
-                                                             (cdr pay))
-                                                        (list produced-sv))))
-                                      (eval-in-stage-invoke-sv dict cons-sv arg-svs f1 d1))))
-                              (make-dynamic-val
-                               'any
-                               (list '%call-with-values
-                                     (stage-sv->residual-expr dict prod-sv)
-                                     (stage-sv->residual-expr dict cons-sv))
-                               #f #f))))))
-              (stage-signal-csp-error dict 'invalid-call-with-values-syntax expr)))
+        ;; 5. Non-pair forms (bytevectors, vectors, etc.)
+        ((not (pair? expr))
+         (make-static-val 'constant expr #f #f))
 
-         ;; First-class continuation (call/cc / %raw-call/cc)
-         ((call/cc call-with-current-continuation %raw-call/cc)
-          (if (pair? (cdr expr))
-              (let ((proc-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+        ;; 6. Compound expressions (direct self-tail jumps on tail forms)
+        (else
+         (let* ((head (car expr))
+                (f1 (ctfe-dec-fuel fuel))
+                (d1 (if (car *ctfe-fuel-elided-active*) depth (- depth 1)))
+                (dtail (if dyn-m? depth d1)))
+           (cond
+             ;; Top-level program wrapper from R7RS Core ANF frontend: (%program defs main)
+             ((eq? head '%program)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (if now-d?
+                      (let ((prep (eval-in-stage-program-env dict env (cadr expr) (caddr expr) f1 d1)))
+                        (if (stage-csp-error? prep)
+                            prep
+                            (step (car prep) (caddr expr) (cdr prep) dtail tail-target)))
+                      (eval-in-stage-program dict env (cadr expr) (caddr expr) f1 d1))
+                  (stage-signal-csp-error dict 'invalid-program-syntax expr)))
+
+             ;; Residual ANF wrapper forms (L-Residual-ANF / L_anf)
+             ((eq? head 'atom-value)
+              (if (pair? (cdr expr))
+                  (let ((v (cadr expr)))
+                    (if (and (pair? v) (eq? (car v) 'quote))
+                        (make-static-val 'quoted (cadr v) #f #f)
+                        (step env v f1 dtail tail-target)))
+                  (stage-signal-csp-error dict 'invalid-atom-value-syntax expr)))
+
+             ((eq? head '%global-ref)
+              (if (pair? (cdr expr))
+                  (step env (cadr expr) f1 dtail tail-target)
+                  (stage-signal-csp-error dict 'invalid-global-ref-syntax expr)))
+
+             ((eq? head 'local-slot-ref)
+              (if (pair? (cdr expr))
+                  (let ((idx-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? idx-sv)
+                        idx-sv
+                        (if (and now-d? (stage-val-pure-static? idx-sv))
+                            (let ((b (assq (stage-val-payload idx-sv) env)))
+                              (if b
+                                  (make-static-val (stage-constant-type (cdr b)) (cdr b) #f #f)
+                                  (stage-signal-csp-error dict 'unbound-local-slot (stage-val-payload idx-sv))))
+                            (make-dynamic-val 'any (list 'local-slot-ref (stage-sv->residual-expr dict idx-sv)) #f #f))))
+                  (stage-signal-csp-error dict 'invalid-local-slot-ref expr)))
+
+             ;; Mutable variable assignment
+             ((or (eq? head 'set!) (eq? head '%global-set!))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let* ((var (cadr expr))
+                         (val-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? val-sv) val-sv)
+                      (now-d?
+                       (let ((entry (stage-env-lookup-entry env var)))
+                         (if (and entry (pair? (cdr entry)) (eq? (car (cdr entry)) '%core-anf-cell))
+                             (begin
+                               (set-cdr! (cdr entry) val-sv)
+                               val-sv)
+                             (stage-signal-csp-error dict 'immutable-or-unbound-set! expr))))
+                      (else
+                       (make-dynamic-val 'any (list 'set! var (stage-sv->residual-expr dict val-sv)) #f #f))))
+                  (stage-signal-csp-error dict 'invalid-set-syntax expr)))
+
+             ;; Multiple values (R7RS values / %values)
+             ((or (eq? head 'values) (eq? head '%values))
+              (let loop ((as (cdr expr)) (cf f1) (acc '()))
                 (cond
-                  ((stage-csp-error? proc-sv) proc-sv)
-                  ((stage-dict-now? dict)
-                   (let ((hook (car *core-anf-trace-hook-cell*)))
-                     (if (procedure? hook)
-                         (hook 'deopt-callcc expr env #f)))
-                   (call-with-current-continuation
-                    (lambda (k)
-                      (let* ((k-proc (lambda (val) (k (make-static-val (stage-constant-type val) val #f #f))))
-                             (k-sv (make-static-val 'procedure k-proc #f #f)))
-                        (eval-in-stage-invoke-sv dict proc-sv (list k-sv) f1 d1)))))
-                  (else
-                   (make-dynamic-val 'any (list '%raw-call/cc (stage-sv->residual-expr dict proc-sv)) #f #f))))
-              (stage-signal-csp-error dict 'invalid-callcc-syntax expr)))
-
-         ;; Meta-tracing JIT merge point & speculative type guard hooks (Issue #1027)
-         ((jit-merge-point jit-merge-point!)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((tag-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? tag-sv)
-                    tag-sv
-                    (let ((st-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                      (if (stage-csp-error? st-sv)
-                          st-sv
-                          (if (stage-dict-now? dict)
-                              (let ((hook (car *core-anf-trace-hook-cell*)))
-                                (if (procedure? hook)
-                                    (hook 'merge-point
-                                          (stage-val-payload tag-sv)
-                                          (stage-val-payload st-sv)
-                                          env))
-                                (make-static-val 'boolean #f #f #f))
-                              (make-dynamic-val
-                               'any
-                               (list 'jit-merge-point
-                                     (stage-sv->residual-expr dict tag-sv)
-                                     (stage-sv->residual-expr dict st-sv))
-                               #f #f))))))
-              (stage-signal-csp-error dict 'invalid-jit-merge-point expr)))
-
-         ((jit-guard-type jit-guard-type!)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
-              (let ((v-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? v-sv)
-                    v-sv
-                    (let ((t-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                      (if (stage-csp-error? t-sv)
-                          t-sv
-                          (let ((f-sv (eval-in-stage dict env (cadddr expr) f1 d1)))
-                            (if (stage-csp-error? f-sv)
-                                f-sv
-                                (if (stage-dict-now? dict)
-                                    (let ((hook (car *core-anf-trace-hook-cell*)))
-                                      (if (procedure? hook)
-                                          (hook 'guard-type
-                                                (stage-val-payload v-sv)
-                                                (stage-val-payload t-sv)
-                                                (stage-val-payload f-sv)))
-                                      v-sv)
-                                    (make-dynamic-val
-                                     'any
-                                     (list 'jit-guard-type
-                                           (stage-sv->residual-expr dict v-sv)
-                                           (stage-sv->residual-expr dict t-sv)
-                                           (stage-sv->residual-expr dict f-sv))
-                                     #f #f))))))))
-              (stage-signal-csp-error dict 'invalid-jit-guard-type expr)))
-
-         ;; Conditional: (if / if-anf test then [else])
-         ((if if-anf)
-          (let ((test-expr (cadr expr))
-                (then-expr (caddr expr))
-                (else-expr (if (null? (cdddr expr)) #f (cadddr expr))))
-            (let ((test-sv (eval-in-stage dict env test-expr f1 d1)))
-              (cond
-                ((stage-csp-error? test-sv) test-sv)
-                ((stage-val-pure-static? test-sv)
-                 ;; Static branch decision: dead branch is eliminated at compile-time!
-                 (if (stage-val-payload test-sv)
-                     (eval-in-stage dict env then-expr f1 depth)
-                     (if else-expr
-                         (eval-in-stage dict env else-expr f1 depth)
-                         (make-static-val 'boolean #f #f #f))))
-                (else
-                 ;; Dynamic / PSDS branch: emit residual if-anf
-                 (let ((res-expr
-                        (stage-emit-if
-                         dict
-                         (stage-val-payload test-sv)
-                         (lambda ()
-                           (let ((th-sv (eval-in-stage dict env then-expr f1 d1)))
-                             (if (stage-val? th-sv) (stage-val-payload th-sv) th-sv)))
-                         (lambda ()
-                           (if else-expr
-                               (let ((el-sv (eval-in-stage dict env else-expr f1 d1)))
-                                 (if (stage-val? el-sv) (stage-val-payload el-sv) el-sv))
-                               #f)))))
-                   (make-dynamic-val 'any res-expr #f #f)))))))
-
-         ;; Sequential: (begin e ...) with internal define support
-         ((begin)
-          (let loop ((es (cdr expr))
-                     (curr-env env)
-                     (curr-fuel f1)
-                     (last-sv (make-static-val 'unspecified #f #f #f)))
-            (cond
-              ((null? es) last-sv)
-              ((<= curr-fuel 0) (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
-              (else
-               (let ((raw-form (car es)))
-                 (cond
-                   ((and (pair? raw-form) (eq? (car raw-form) 'define-theorem))
-                    (let ((prev-err (proof-error-count)))
-                      (proof-expand-define-theorem raw-form)
-                      (if (> (proof-error-count) prev-err)
-                          (stage-signal-csp-error dict 'proof-theorem-failed raw-form)
-                          (loop (cdr es) curr-env (ctfe-step-fuel curr-fuel)
-                                (make-static-val 'boolean #t #f #f)))))
-                   ((and (pair? raw-form) (memq (car raw-form) '(define define/total)) (pair? (cdr raw-form)))
-                    (let* ((prev-err (proof-error-count))
-                           (form (if (eq? (car raw-form) 'define/total)
-                                     (proof-expand-define-total raw-form)
-                                     raw-form)))
-                      (if (> (proof-error-count) prev-err)
-                          (stage-signal-csp-error dict 'proof-totality-failed raw-form)
-                          (let* ((target (cadr form))
-                                 (def-name (if (pair? target) (car target) target))
-                                 (def-sv (eval-in-stage dict curr-env form (ctfe-step-fuel curr-fuel) d1)))
-                            (if (stage-csp-error? def-sv)
-                                def-sv
-                                (loop (cdr es)
-                                      (stage-env-extend curr-env def-name def-sv)
-                                      (ctfe-step-fuel curr-fuel)
-                                      def-sv))))))
-                   (else
-                    (let ((sv (eval-in-stage dict curr-env raw-form (ctfe-step-fuel curr-fuel) d1)))
-                      (if (stage-csp-error? sv)
-                          sv
-                          (loop (cdr es) curr-env (ctfe-step-fuel curr-fuel) sv))))))))))
-
-         ;; Proof forms when evaluated directly
-         ((define/total)
-          (let* ((prev-err (proof-error-count))
-                 (def-form (proof-expand-define-total expr)))
-            (if (> (proof-error-count) prev-err)
-                (stage-signal-csp-error dict 'proof-totality-failed expr)
-                (eval-in-stage dict env def-form f1 depth))))
-         ((define-theorem)
-          (let ((prev-err (proof-error-count)))
-            (proof-expand-define-theorem expr)
-            (if (> (proof-error-count) prev-err)
-                (stage-signal-csp-error dict 'proof-theorem-failed expr)
-                (make-static-val 'boolean #t #f #f))))
-         ((%proof-seal)
-          (if (proof-valid-seal? expr)
-              (eval-in-stage dict env (proof-seal-inner expr) f1 depth)
-              (stage-signal-csp-error dict 'proof-forged-seal expr)))
-
-         ;; Function / variable definition: (define (fn params ...) body ...)
-         ((define)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((target (cadr expr)))
-                (if (pair? target)
-                    (let ((fn-name (car target))
-                          (params (cdr target))
-                          (fbody (stage-wrap-body (cddr expr))))
-                      (make-static-val 'closure (list '%ctfe-closure params fbody env fn-name) #f #f))
-                    (eval-in-stage dict env (caddr expr) f1 d1)))
-              (stage-signal-csp-error dict 'invalid-define-syntax expr)))
-
-         ;; Derived conditionals & short-circuit logic
-         ((cond)
-          (eval-in-stage dict env (stage-desugar-cond (cdr expr)) f1 d1))
-
-         ((and)
-          (eval-in-stage dict env (stage-desugar-and (cdr expr)) f1 d1))
-
-         ((or)
-          (eval-in-stage dict env (stage-desugar-or (cdr expr)) f1 d1))
-
-         ;; Local Bindings: named let or standard let / let-anf / let-call
-         ((let let-anf let-call)
-          (cond
-            ((and (eq? head 'let)
-                  (pair? (cdr expr))
-                  (symbol? (cadr expr))
-                  (pair? (cddr expr))
-                  (pair? (cdddr expr)))
-             (eval-in-stage dict env (stage-desugar-named-let (cadr expr) (caddr expr) (cdddr expr)) f1 d1))
-            ((and (pair? (cdr expr)) (pair? (cddr expr)))
-             (let ((bindings (cadr expr))
-                   (body (stage-wrap-body (cddr expr))))
-               (eval-in-stage-let dict env bindings body f1 d1)))
-            (else
-             (stage-signal-csp-error dict 'invalid-let-syntax expr))))
-
-         ;; Mutual / Recursive Bindings: (letrec ((var val) ...) body ...)
-         ((letrec)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((bindings (cadr expr))
-                    (body (stage-wrap-body (cddr expr))))
-                (eval-in-stage-letrec dict env bindings body f1 d1))
-              (stage-signal-csp-error dict 'invalid-let-syntax expr)))
-
-         ;; Case Dispatch: (case key-expr ((datum ...) body ...) ... [(else body ...)])
-         ((case)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (eval-in-stage dict env (stage-desugar-case (cadr expr) (cddr expr)) f1 d1)
-              (stage-signal-csp-error dict 'invalid-case-syntax expr)))
-
-         ;; Sequential Bindings: (let* ((var val) ...) body ...)
-         ((let*)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((bindings (cadr expr))
-                    (body (stage-wrap-body (cddr expr))))
-                (eval-in-stage-let* dict env bindings body f1 d1))
-              (stage-signal-csp-error dict 'invalid-let-syntax expr)))
-
-         ;; Pure Lambda Definition & Local Invocation
-         ((lambda)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((params (cadr expr))
-                    (lbody (stage-wrap-body (cddr expr))))
-                (if (stage-dict-now? dict)
-                    (make-static-val 'closure (list '%ctfe-closure params lbody env) #f #f)
-                    (make-dynamic-val 'procedure expr #f #f)))
-              (stage-signal-csp-error dict 'invalid-lambda-syntax expr)))
-
-         ;; Meta-Stage Constructs (DSN-33-03 §6.1)
-         ((stage-now)
-          (if (pair? (cdr expr))
-              (let* ((now-d (make-now-dict))
-                     (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
-                (cond
-                  ((stage-csp-error? sv) sv)
-                  ((stage-dict-now? dict) sv)
-                  (else
-                   ;; In Later dict: lift the evaluated static value into residual code
-                   (let ((p (stage-val-payload sv)))
-                     (make-static-val (stage-val-tag sv) p (stage-val-host-span sv) (stage-val-guest-span sv))))))
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ((stage-later)
-          (if (pair? (cdr expr))
-              (let ((later-d (make-later-dict)))
-                (eval-in-stage later-d env (cadr expr) f1 d1))
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ((stage-lift)
-          (if (pair? (cdr expr))
-              (let* ((now-d (make-now-dict))
-                     (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
-                (cond
-                  ((stage-csp-error? sv) sv)
-                  ((stage-val-pure-static? sv)
-                   (let* ((later-d (make-later-dict))
-                          (lifted (stage-lift-val later-d (stage-val-payload sv) sv)))
-                     (if (stage-csp-error? lifted)
-                         lifted
-                         (make-static-val 'lifted lifted (stage-val-host-span sv) (stage-val-guest-span sv)))))
-                  (else
-                   (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))))
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ((stage-quasiquote)
-          (if (pair? (cdr expr))
-              (eval-in-stage dict env (cadr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ;; BTA 4-Valued Lattice Annotated Form (DSN-33-03 §2.5, §4.1 & Issue #891)
-         ((%bta-annotated)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((bt (cadr expr))
-                    (inner (caddr expr)))
-                (cond
-                  ;; Speculatively reduce static & pure expressions at compile-time (Now)
-                  ((and (eq? bt 'static) (stage-pure-expression? inner))
-                   (let* ((now-d (make-now-dict))
-                          (res-sv (eval-in-stage now-d env inner f1 d1)))
+                  ((null? as)
+                   (let ((svs (reverse acc)))
                      (cond
-                       ((stage-csp-error? res-sv)
-                        ;; Speculative Trap guard: fallback to ordinary evaluation if Now errors
-                        (eval-in-stage dict env inner f1 d1))
-                       ((stage-dict-now? dict)
-                        res-sv)
+                       ((= (length svs) 1) (car svs))
+                       ((and now-d? (all-pure-static? svs))
+                        (make-static-val 'values (cons '%core-anf-values (extract-payloads svs)) #f #f))
+                       (now-d?
+                        (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))
                        (else
-                        ;; In Later dict: promote evaluated static constant into residual AST
-                        (make-static-val (stage-val-tag res-sv)
-                                         (stage-val-payload res-sv)
-                                         (stage-val-host-span res-sv)
-                                         (stage-val-guest-span res-sv))))))
+                        (let* ((lifted (extract-lifted-payloads dict svs))
+                               (csp-err (find-first-csp-error lifted)))
+                          (if csp-err
+                              csp-err
+                              (make-dynamic-val 'any (cons '%values lifted) #f #f)))))))
+                  ((ctfe-fuel-exhausted? cf)
+                   (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
                   (else
-                   ;; Otherwise transparently evaluate inner expression under current dictionary
-                   (eval-in-stage dict env inner f1 d1))))
-              (stage-signal-csp-error dict 'invalid-bta-syntax expr)))
+                   (let ((sv (eval-in-stage dict env (car as) (ctfe-dec-fuel cf) d1)))
+                     (if (stage-csp-error? sv)
+                         sv
+                         (loop (cdr as) (ctfe-dec-fuel cf) (cons sv acc))))))))
 
-         ;; Function / Primitive Application
-         (else
-          (eval-in-stage-apply dict env head (cdr expr) f1 d1)))))))
+             ;; Multiple-value receiver (call-with-values / %call-with-values)
+             ((or (eq? head 'call-with-values) (eq? head '%call-with-values))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((prod-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? prod-sv)
+                        prod-sv
+                        (let ((cons-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                          (if (stage-csp-error? cons-sv)
+                              cons-sv
+                              (if now-d?
+                                  (let ((produced-sv (eval-in-stage-invoke-sv dict prod-sv '() f1 d1)))
+                                    (if (stage-csp-error? produced-sv)
+                                        produced-sv
+                                        (let* ((pay (stage-val-payload produced-sv))
+                                               (arg-svs (if (and (pair? pay) (eq? (car pay) '%core-anf-values))
+                                                            (map (lambda (v)
+                                                                   (make-static-val (stage-constant-type v) v #f #f))
+                                                                 (cdr pay))
+                                                            (list produced-sv))))
+                                          (eval-in-stage-invoke-sv dict cons-sv arg-svs f1 dtail))))
+                                  (make-dynamic-val
+                                   'any
+                                   (list '%call-with-values
+                                         (stage-sv->residual-expr dict prod-sv)
+                                         (stage-sv->residual-expr dict cons-sv))
+                                   #f #f))))))
+                  (stage-signal-csp-error dict 'invalid-call-with-values-syntax expr)))
+
+             ;; First-class continuation (call/cc / %raw-call/cc)
+             ((or (eq? head 'call/cc) (eq? head 'call-with-current-continuation) (eq? head '%raw-call/cc))
+              (if (pair? (cdr expr))
+                  (let ((proc-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? proc-sv) proc-sv)
+                      (now-d?
+                       (let ((hook (car *core-anf-trace-hook-cell*)))
+                         (if (procedure? hook)
+                             (hook 'deopt-callcc expr env #f)))
+                       (call-with-current-continuation
+                        (lambda (k)
+                          (let* ((k-proc (lambda (val) (k (make-static-val (stage-constant-type val) val #f #f))))
+                                 (k-sv (make-static-val 'procedure k-proc #f #f)))
+                            (eval-in-stage-invoke-sv dict proc-sv (list k-sv) f1 d1)))))
+                      (else
+                       (make-dynamic-val 'any (list '%raw-call/cc (stage-sv->residual-expr dict proc-sv)) #f #f))))
+                  (stage-signal-csp-error dict 'invalid-callcc-syntax expr)))
+
+             ;; Meta-tracing JIT merge point & speculative type guard hooks (Issue #1027)
+             ((or (eq? head 'jit-merge-point) (eq? head 'jit-merge-point!))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((tag-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? tag-sv)
+                        tag-sv
+                        (let ((st-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                          (if (stage-csp-error? st-sv)
+                              st-sv
+                              (if now-d?
+                                  (let ((hook (car *core-anf-trace-hook-cell*)))
+                                    (if (procedure? hook)
+                                        (hook 'merge-point
+                                              (stage-val-payload tag-sv)
+                                              (stage-val-payload st-sv)
+                                              env))
+                                    *stage-val-false*)
+                                  (make-dynamic-val
+                                   'any
+                                   (list 'jit-merge-point
+                                         (stage-sv->residual-expr dict tag-sv)
+                                         (stage-sv->residual-expr dict st-sv))
+                                   #f #f))))))
+                  (stage-signal-csp-error dict 'invalid-jit-merge-point expr)))
+
+             ((or (eq? head 'jit-guard-type) (eq? head 'jit-guard-type!))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+                  (let ((v-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? v-sv)
+                        v-sv
+                        (let ((t-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                          (if (stage-csp-error? t-sv)
+                              t-sv
+                              (let ((f-sv (eval-in-stage dict env (cadddr expr) f1 d1)))
+                                (if (stage-csp-error? f-sv)
+                                    f-sv
+                                    (if now-d?
+                                        (let ((hook (car *core-anf-trace-hook-cell*)))
+                                          (if (procedure? hook)
+                                              (hook 'guard-type
+                                                    (stage-val-payload v-sv)
+                                                    (stage-val-payload t-sv)
+                                                    (stage-val-payload f-sv)))
+                                          v-sv)
+                                        (make-dynamic-val
+                                         'any
+                                         (list 'jit-guard-type
+                                               (stage-sv->residual-expr dict v-sv)
+                                               (stage-sv->residual-expr dict t-sv)
+                                               (stage-sv->residual-expr dict f-sv))
+                                         #f #f))))))))
+                  (stage-signal-csp-error dict 'invalid-jit-guard-type expr)))
+
+             ;; Conditional: (if / if-anf test then [else])
+             ((or (eq? head 'if) (eq? head 'if-anf))
+              (let ((test-expr (cadr expr))
+                    (then-expr (caddr expr))
+                    (else-expr (if (null? (cdddr expr)) #f (cadddr expr))))
+                (let ((test-sv (eval-in-stage dict env test-expr f1 d1)))
+                  (cond
+                    ((stage-csp-error? test-sv) test-sv)
+                    ((stage-val-pure-static? test-sv)
+                     ;; Static branch decision: dead branch is eliminated at compile-time!
+                     (if (stage-val-payload test-sv)
+                         (step env then-expr f1 depth tail-target)
+                         (if else-expr
+                             (step env else-expr f1 depth tail-target)
+                             *stage-val-false*)))
+                    (else
+                     ;; Dynamic / PSDS branch: emit residual if-anf
+                     (let ((res-expr
+                            (stage-emit-if
+                             dict
+                             (stage-val-payload test-sv)
+                             (lambda ()
+                               (let ((th-sv (eval-in-stage dict env then-expr f1 d1)))
+                                 (if (stage-val? th-sv) (stage-val-payload th-sv) th-sv)))
+                             (lambda ()
+                               (if else-expr
+                                   (let ((el-sv (eval-in-stage dict env else-expr f1 d1)))
+                                     (if (stage-val? el-sv) (stage-val-payload el-sv) el-sv))
+                                   #f)))))
+                       (make-dynamic-val 'any res-expr #f #f)))))))
+
+             ;; Sequential: (begin e ...) with internal define support
+             ((eq? head 'begin)
+              (let ((prep (eval-in-stage-begin-prep dict env (cdr expr) f1 d1)))
+                (cond
+                  ((stage-csp-error? prep) prep)
+                  ((eq? (car prep) '%begin-tail)
+                   (step (cadr prep) (caddr prep) (cadddr prep) dtail tail-target))
+                  (else (cadr prep)))))
+
+             ;; Proof forms when evaluated directly
+             ((eq? head 'define/total)
+              (let* ((prev-err (proof-error-count))
+                     (def-form (proof-expand-define-total expr)))
+                (if (> (proof-error-count) prev-err)
+                    (stage-signal-csp-error dict 'proof-totality-failed expr)
+                    (step env def-form f1 depth tail-target))))
+             ((eq? head 'define-theorem)
+              (let ((prev-err (proof-error-count)))
+                (proof-expand-define-theorem expr)
+                (if (> (proof-error-count) prev-err)
+                    (stage-signal-csp-error dict 'proof-theorem-failed expr)
+                    *stage-val-true*)))
+             ((eq? head '%proof-seal)
+              (if (proof-valid-seal? expr)
+                  (step env (proof-seal-inner expr) f1 depth tail-target)
+                  (stage-signal-csp-error dict 'proof-forged-seal expr)))
+
+             ;; Function / variable definition: (define (fn params ...) body ...)
+             ((eq? head 'define)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((target (cadr expr)))
+                    (if (pair? target)
+                        (let ((fn-name (car target))
+                              (params (cdr target))
+                              (fbody (stage-wrap-body (cddr expr))))
+                          (make-static-val 'closure (list '%ctfe-closure params fbody env fn-name) #f #f))
+                        (eval-in-stage dict env (caddr expr) f1 d1)))
+                  (stage-signal-csp-error dict 'invalid-define-syntax expr)))
+
+             ;; Derived conditionals & short-circuit logic
+             ((eq? head 'cond)
+              (step env (stage-desugar-cond (cdr expr)) f1 dtail tail-target))
+
+             ((eq? head 'and)
+              (step env (stage-desugar-and (cdr expr)) f1 dtail tail-target))
+
+             ((eq? head 'or)
+              (step env (stage-desugar-or (cdr expr)) f1 dtail tail-target))
+
+             ;; Local Bindings: named let or standard let / let-anf / let-call
+             ((or (eq? head 'let) (eq? head 'let-anf) (eq? head 'let-call))
+              (cond
+                ((and (eq? head 'let)
+                      (pair? (cdr expr))
+                      (symbol? (cadr expr))
+                      (pair? (cddr expr))
+                      (pair? (cdddr expr)))
+                 (step env (stage-desugar-named-let (cadr expr) (caddr expr) (cdddr expr)) f1 dtail tail-target))
+                ((and (pair? (cdr expr)) (pair? (cddr expr)))
+                 (let ((bindings (cadr expr))
+                       (body (stage-wrap-body (cddr expr))))
+                   (if now-d?
+                       (if (and (pair? bindings) (null? (cdr bindings)))
+                           ;; Single-binding Now fast path (typical let-anf / let-call)
+                           (let* ((b (car bindings))
+                                  (val-sv (eval-in-stage dict env (cadr b) (ctfe-dec-fuel f1) d1)))
+                             (if (stage-csp-error? val-sv)
+                                 val-sv
+                                 (step (stage-env-extend env (car b) val-sv)
+                                       body (ctfe-dec-fuel f1) dtail tail-target)))
+                           (let ((res (eval-in-stage-let-env dict env bindings f1 d1)))
+                             (if (stage-csp-error? res)
+                                 res
+                                 (step (car res) body (cdr res) dtail tail-target))))
+                       (eval-in-stage-let dict env bindings body f1 d1))))
+                (else
+                 (stage-signal-csp-error dict 'invalid-let-syntax expr))))
+
+             ;; Mutual / Recursive Bindings: (letrec ((var val) ...) body ...)
+             ((eq? head 'letrec)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((bindings (cadr expr))
+                        (body (stage-wrap-body (cddr expr))))
+                    (if now-d?
+                        (let ((final-env (eval-in-stage-letrec-env dict env bindings f1 d1)))
+                          (if (stage-csp-error? final-env)
+                              final-env
+                              (step final-env body (ctfe-dec-fuel f1) dtail tail-target)))
+                        (eval-in-stage-letrec dict env bindings body f1 d1)))
+                  (stage-signal-csp-error dict 'invalid-let-syntax expr)))
+
+             ;; Case Dispatch: (case key-expr ((datum ...) body ...) ... [(else body ...)])
+             ((eq? head 'case)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (step env (stage-desugar-case (cadr expr) (cddr expr)) f1 dtail tail-target)
+                  (stage-signal-csp-error dict 'invalid-case-syntax expr)))
+
+             ;; Sequential Bindings: (let* ((var val) ...) body ...)
+             ((eq? head 'let*)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((bindings (cadr expr))
+                        (body (stage-wrap-body (cddr expr))))
+                    (if now-d?
+                        (let ((res (eval-in-stage-let-env dict env bindings f1 d1)))
+                          (if (stage-csp-error? res)
+                              res
+                              (step (car res) body (cdr res) dtail tail-target)))
+                        (eval-in-stage-let* dict env bindings body f1 d1)))
+                  (stage-signal-csp-error dict 'invalid-let-syntax expr)))
+
+             ;; Pure Lambda Definition & Local Invocation
+             ((eq? head 'lambda)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((params (cadr expr))
+                        (lbody (stage-wrap-body (cddr expr))))
+                    (if now-d?
+                        (make-static-val 'closure (list '%ctfe-closure params lbody env) #f #f)
+                        (make-dynamic-val 'procedure expr #f #f)))
+                  (stage-signal-csp-error dict 'invalid-lambda-syntax expr)))
+
+             ;; Meta-Stage Constructs (DSN-33-03 §6.1)
+             ((eq? head 'stage-now)
+              (if (pair? (cdr expr))
+                  (let* ((now-d (make-now-dict))
+                         (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? sv) sv)
+                      (now-d? sv)
+                      (else
+                       (let ((p (stage-val-payload sv)))
+                         (make-static-val (stage-val-tag sv) p (stage-val-host-span sv) (stage-val-guest-span sv))))))
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ((eq? head 'stage-later)
+              (if (pair? (cdr expr))
+                  (let ((later-d (make-later-dict)))
+                    (eval-in-stage later-d env (cadr expr) f1 d1))
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ((eq? head 'stage-lift)
+              (if (pair? (cdr expr))
+                  (let* ((now-d (make-now-dict))
+                         (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? sv) sv)
+                      ((stage-val-pure-static? sv)
+                       (let* ((later-d (make-later-dict))
+                              (lifted (stage-lift-val later-d (stage-val-payload sv) sv)))
+                         (if (stage-csp-error? lifted)
+                             lifted
+                             (make-static-val 'lifted lifted (stage-val-host-span sv) (stage-val-guest-span sv)))))
+                      (else
+                       (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))))
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ((eq? head 'stage-quasiquote)
+              (if (pair? (cdr expr))
+                  (eval-in-stage dict env (cadr expr) f1 d1)
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ;; BTA 4-Valued Lattice Annotated Form (DSN-33-03 §2.5, §4.1 & Issue #891)
+             ((eq? head '%bta-annotated)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((bt (cadr expr))
+                        (inner (caddr expr)))
+                    (cond
+                      ((and (eq? bt 'static) (stage-pure-expression? inner))
+                       (let* ((now-d (make-now-dict))
+                              (res-sv (eval-in-stage now-d env inner f1 d1)))
+                         (cond
+                           ((stage-csp-error? res-sv)
+                            (step env inner f1 dtail tail-target))
+                           (now-d?
+                            res-sv)
+                           (else
+                            (make-static-val (stage-val-tag res-sv)
+                                             (stage-val-payload res-sv)
+                                             (stage-val-host-span res-sv)
+                                             (stage-val-guest-span res-sv))))))
+                      (else
+                       (step env inner f1 dtail tail-target))))
+                  (stage-signal-csp-error dict 'invalid-bta-syntax expr)))
+
+             ((and (eq? head 'call-anf) (not (pair? (cdr expr))))
+              (stage-signal-csp-error dict 'invalid-call-anf-syntax expr))
+
+             ((not now-d?)
+              (if (eq? head 'call-anf)
+                  (eval-in-stage-apply dict env (cadr expr) (cddr expr) f1 d1)
+                  (eval-in-stage-apply dict env head (cdr expr) f1 d1)))
+
+             ;; Unified Now-mode Function / Primitive Application (call-anf & direct application)
+             (else
+              (let ((app-head (if (eq? head 'call-anf) (cadr expr) head))
+                    (app-args (if (eq? head 'call-anf) (cddr expr) (cdr expr))))
+                (if (and (stage-known-primitive? app-head)
+                         (pair? app-args)
+                         (pair? (cdr app-args))
+                         (null? (cddr app-args)))
+                    (let* ((fa (ctfe-dec-fuel f1))
+                           (sv1 (eval-in-stage dict env (car app-args) fa d1)))
+                      (if (stage-csp-error? sv1)
+                          sv1
+                          (let* ((fb (ctfe-dec-fuel fa))
+                                 (sv2 (eval-in-stage dict env (cadr app-args) fb d1)))
+                            (if (stage-csp-error? sv2)
+                                sv2
+                                (eval-in-stage-apply-known-prim-2 dict app-head sv1 sv2 #f)))))
+                    (let ((args-res (eval-in-stage-eval-args dict env app-args f1 d1)))
+                      (if (stage-csp-error? args-res)
+                          args-res
+                          (let ((evaled-args (car args-res))
+                                (curr-fuel (cdr args-res)))
+                            (if (stage-known-primitive? app-head)
+                                (eval-in-stage-apply-known-prim dict app-head evaled-args #f)
+                                (let ((callee-sv (eval-in-stage dict env app-head curr-fuel d1)))
+                                  (if (stage-csp-error? callee-sv)
+                                      callee-sv
+                                      (let ((callee (stage-val-payload callee-sv)))
+                                        (if (and (pair? callee)
+                                                 (or (eq? (car callee) '%ctfe-closure)
+                                                     (eq? (car callee) '%res-closure))
+                                                 (stage-arity-matches? (cadr callee) evaled-args))
+                                            (let* ((is-res? (eq? (car callee) '%res-closure))
+                                                   (params (cadr callee))
+                                                   (fbody (caddr callee)))
+                                              (if (and tail-target
+                                                       (eq? fbody (car tail-target))
+                                                       (eq? params (cadr tail-target)))
+                                                  (let ((frame-env (caddr tail-target)))
+                                                    (stage-update-frame! params evaled-args frame-env)
+                                                    (step frame-env fbody curr-fuel dtail tail-target))
+                                                  (let* ((cenv (cadddr callee))
+                                                         (tail (cddddr callee))
+                                                         (c-fname (if (and (not is-res?) (pair? tail))
+                                                                      (car tail)
+                                                                      (if (symbol? app-head) app-head #f)))
+                                                         (rec-specs (if is-res?
+                                                                        (if (pair? tail) (car tail) #f)
+                                                                        (if (and (pair? tail) (pair? (cdr tail)))
+                                                                            (cadr tail)
+                                                                            #f)))
+                                                         (rec-env (if rec-specs
+                                                                      (stage-bind-rec-specs cenv rec-specs)
+                                                                      (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
+                                                         (frame-env (stage-build-frame-cells params evaled-args rec-env))
+                                                         (next-tail (if (and dyn-m?
+                                                                             (pair? params)
+                                                                             (not (stage-expr-captures-closure? fbody)))
+                                                                        (list fbody params frame-env)
+                                                                        #f))
+                                                         (elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
+                                                         (prev-elide (car *ctfe-fuel-elided-active*)))
+                                                    (if elide-this?
+                                                        (proof-record-fuel-elided!))
+                                                    (if (eq? prev-elide elide-this?)
+                                                        (step frame-env fbody curr-fuel dtail next-tail)
+                                                        (begin
+                                                          (set-car! *ctfe-fuel-elided-active* elide-this?)
+                                                          (let ((res (eval-in-stage dict frame-env fbody curr-fuel dtail)))
+                                                            (set-car! *ctfe-fuel-elided-active* prev-elide)
+                                                            res))))))
+                                            (let* ((arg-vals (extract-payloads evaled-args))
+                                                   (res (stage-emit-call dict callee arg-vals)))
+                                              (if (ctfe-failure? res)
+                                                  (stage-signal-csp-error dict 'now-call-failed (cons app-head arg-vals))
+                                                  (make-static-val (stage-constant-type res) res #f #f)))))))))))))))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 13. Relative Stage-Level Transition & High-Level Evaluator Interface
@@ -3532,7 +3838,7 @@
     ((expr env stage-dict fuel depth)
      (let ((dict (if (stage-dict? stage-dict) stage-dict (make-now-dict))))
        (cond
-         ((<= fuel 0)
+         ((ctfe-fuel-exhausted? fuel)
           (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
          ((<= depth 0)
           (stage-signal-csp-error dict 'ctfe-depth-overflow expr))

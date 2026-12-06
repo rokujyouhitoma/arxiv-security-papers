@@ -1785,21 +1785,21 @@
          ;; (let ((var val) ...) body ...) or (let name ((var val) ...) body ...)
          ((eq? head 'let)
           (if (symbol? (cadr expr))
-              ;; Named let
+              ;; Named let (reuse single recursive binding cell across iterations)
               (let* ((name (cadr expr))
                      (bindings (caddr expr))
                      (body (cdddr expr))
                      (vars (map (lambda (x) (car x)) bindings))
                      (inits (map (lambda (x) (cadr x)) bindings))
-                     (init-vals (map (lambda (init) (%eval-core init lex-env dyn-env)) inits)))
-                (let do-loop ((cur-vals init-vals))
-                  (let* ((extended-env (%eval-bind-formals vars cur-vals
-                                         (cons (cons name
-                                                     (case-lambda
-                                                       (new-args
-                                                        (do-loop new-args))))
-                                               lex-env))))
-                    (%eval-sequence body extended-env dyn-env))))
+                     (init-vals (map (lambda (init) (%eval-core init lex-env dyn-env)) inits))
+                     (loop-cell (cons name #f))
+                     (loop-lex-env (cons loop-cell lex-env)))
+                (letrec ((do-loop
+                          (lambda (cur-vals)
+                            (let ((extended-env (%eval-bind-formals vars cur-vals loop-lex-env)))
+                              (%eval-sequence body extended-env dyn-env)))))
+                  (set-cdr! loop-cell (case-lambda (new-args (do-loop new-args))))
+                  (do-loop init-vals)))
               ;; Standard let
               (let* ((bindings (cadr expr))
                      (body (cddr expr))
