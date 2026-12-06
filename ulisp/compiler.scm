@@ -14578,6 +14578,10 @@
 (define (pipeline-dump-ir) (car *pipeline-dump-ir*))
 (define (set-pipeline-dump-ir! target) (set-car! *pipeline-dump-ir* target))
 
+(define *pipeline-dump-fn* (cons #f '()))
+(define (pipeline-dump-fn) (car *pipeline-dump-fn*))
+(define (set-pipeline-dump-fn! fn-sym) (set-car! *pipeline-dump-fn* fn-sym))
+
 (define *pipeline-print-after-all* (cons #f '()))
 (define (pipeline-print-after-all?) (car *pipeline-print-after-all*))
 (define (enable-pipeline-print-after-all!) (set-car! *pipeline-print-after-all* #t))
@@ -14598,10 +14602,114 @@
                 ((eq? (car ps) id) (loop (cdr ps)))
                 (else (cons (car ps) (loop (cdr ps))))))))
 
+(define (pipeline-valid-ident-char? ch)
+  (or (and (char>=? ch #\a) (char<=? ch #\z))
+      (and (char>=? ch #\A) (char<=? ch #\Z))
+      (and (char>=? ch #\0) (char<=? ch #\9))
+      (char=? ch #\_)
+      (char=? ch #\-)
+      (char=? ch #\.)))
+
+(define (pipeline-valid-ident-str? str)
+  (and (string? str)
+       (> (string-length str) 0)
+       (let ((len (string-length str)))
+         (let loop ((i 0))
+           (cond
+             ((>= i len) #t)
+             ((pipeline-valid-ident-char? (string-ref str i)) (loop (+ i 1)))
+             (else #f))))))
+
+(define (pipeline-split-csv str)
+  (if (not (string? str))
+      '()
+      (let ((len (string-length str)))
+        (let loop ((i 0) (start 0) (acc '()))
+          (cond
+            ((>= i len)
+             (reverse (cons (substring str start len) acc)))
+            ((char=? (string-ref str i) #\,)
+             (loop (+ i 1) (+ i 1) (cons (substring str start i) acc)))
+            (else
+             (loop (+ i 1) start acc)))))))
+
+(define (pipeline-disable-passes-csv! str)
+  (for-each
+   (lambda (tok)
+     (if (> (string-length tok) 0)
+         (disable-pass! (string->symbol tok))))
+   (pipeline-split-csv str)))
+
+(define (%pipeline-fn-match? entry target-name)
+  (and (pair? entry)
+       (pair? (cdr entry))
+       (symbol? (cadr entry))
+       (let ((s (symbol->string (cadr entry))))
+         (or (string=? s target-name)
+             (string=? s (string-append "ulisp_fn_" target-name))
+             (string=? s (string-append ".L_c99_static_fn_" target-name))))))
+
+(define (%pipeline-scheme-def-match? form target-name)
+  (and (pair? form)
+       (eq? (car form) 'define)
+       (pair? (cdr form))
+       (let ((hdr (cadr form)))
+         (cond
+           ((symbol? hdr) (string=? (symbol->string hdr) target-name))
+           ((and (pair? hdr) (symbol? (car hdr)))
+            (string=? (symbol->string (car hdr)) target-name))
+           (else #f)))))
+
+(define (pipeline-filter-ir-by-fn ir fn-sym)
+  (if (not fn-sym)
+      ir
+      (let ((target-name (if (symbol? fn-sym)
+                             (symbol->string fn-sym)
+                             (if (string? fn-sym) fn-sym ""))))
+        (cond
+          ((not (pair? ir)) ir)
+          ((or (eq? (car ir) '%lir-program) (eq? (car ir) '%asm-program))
+           (let ((fn-tag (if (eq? (car ir) '%lir-program) '%lir-functions '%asm-functions))
+                 (main-tag (if (eq? (car ir) '%lir-program) '%lir-main '%asm-main))
+                 (keep-main? (or (string=? target-name "main")
+                                 (string=? target-name "__main"))))
+             (cons (car ir)
+                   (let loop ((cs (cdr ir)) (acc '()))
+                     (if (null? cs)
+                         (reverse acc)
+                         (let ((c (car cs)))
+                           (cond
+                             ((and (pair? c) (eq? (car c) fn-tag))
+                              (let ((matched
+                                     (let fl ((fs (cdr c)) (facc '()))
+                                       (if (null? fs)
+                                           (reverse facc)
+                                           (fl (cdr fs)
+                                               (if (%pipeline-fn-match? (car fs) target-name)
+                                                   (cons (car fs) facc)
+                                                   facc))))))
+                                (loop (cdr cs) (cons (cons fn-tag matched) acc))))
+                             ((and (pair? c) (eq? (car c) main-tag))
+                              (loop (cdr cs) (if keep-main? (cons c acc) acc)))
+                             (else
+                              (loop (cdr cs) (cons c acc))))))))))
+          ((list? ir)
+           (let ((matched
+                  (let loop ((fs ir) (acc '()))
+                    (if (null? fs)
+                        (reverse acc)
+                        (loop (cdr fs)
+                              (if (%pipeline-scheme-def-match? (car fs) target-name)
+                                  (cons (car fs) acc)
+                                  acc))))))
+             (if (null? matched) ir matched)))
+          (else ir)))))
+
 (define (reset-pipeline-options!)
   (set-car! *pipeline-opt-level* 2)
   (set-car! *pipeline-time-passes* #f)
   (set-car! *pipeline-dump-ir* #f)
+  (set-car! *pipeline-dump-fn* #f)
   (set-car! *pipeline-print-after-all* #f)
   (set-car! *pipeline-disabled-passes* '())
   (reset-analysis-cache!)
@@ -14932,16 +15040,25 @@
 ;;; -----------------------------------------------------------------------
 
 (define (dump-pass-ir pass-id stage ast)
-  (display "\n----------------------------------------------------------------------\n")
-  (display "[PASS MANAGER IR DUMP] ")
-  (display pass-id)
-  (display " (")
-  (display stage)
-  (display ")\n")
-  (display "----------------------------------------------------------------------\n")
-  (write (truncate-expr-for-diagnostics ast))
-  (newline)
-  (display "======================================================================\n\n"))
+  (let* ((err (get-compiler-error-port))
+         (fn-filter (pipeline-dump-fn))
+         (payload (if fn-filter
+                      (pipeline-filter-ir-by-fn ast fn-filter)
+                      (truncate-expr-for-diagnostics ast))))
+    (display "\n----------------------------------------------------------------------\n" err)
+    (display "[PASS MANAGER IR DUMP] " err)
+    (display pass-id err)
+    (display " (" err)
+    (display stage err)
+    (if fn-filter
+        (begin
+          (display ", fn=" err)
+          (display fn-filter err)))
+    (display ")\n" err)
+    (display "----------------------------------------------------------------------\n" err)
+    (write payload err)
+    (newline err)
+    (display "======================================================================\n\n" err)))
 
 ;;; -----------------------------------------------------------------------
 ;;; 6b. Per-Pass VM Translation Validation Control (Issue #997)
@@ -63573,8 +63690,20 @@
 (define (compile-x86-64-ir prog gc-mode)
   (set-car! *backend-gc-mode* gc-mode)
   (set-car! *alloc-counter* 0)
-  (let ((asm-ast (select-instructions-x86 prog)))
-    (optimize-x86-peephole asm-ast)))
+  (let* ((asm-ast (select-instructions-x86 prog))
+         (asm-opt (if (memq 'x86-peephole (pipeline-disabled-passes))
+                      asm-ast
+                      (optimize-x86-peephole asm-ast))))
+    (if (or (pipeline-print-after-all?)
+            (eq? (pipeline-dump-ir) 'x86-peephole)
+            (eq? (pipeline-dump-ir) 'x86-post-peephole)
+            (eq? (pipeline-dump-ir) 'all))
+        (dump-pass-ir (if (eq? (pipeline-dump-ir) 'x86-post-peephole)
+                          'x86-post-peephole
+                          'x86-peephole)
+                      'output
+                      asm-opt))
+    asm-opt))
 
 (define (emit-x86-64 prog gc-mode)
   (let ((asm-opt (compile-x86-64-ir prog gc-mode)))
@@ -63587,8 +63716,19 @@
   (let* ((t0 (current-time-monotonic-us))
          (asm-ast (select-instructions-x86 prog))
          (t1 (current-time-monotonic-us))
-         (asm-opt (optimize-x86-peephole asm-ast))
+         (asm-opt (if (memq 'x86-peephole (pipeline-disabled-passes))
+                      asm-ast
+                      (optimize-x86-peephole asm-ast)))
          (t2 (current-time-monotonic-us)))
+    (if (or (pipeline-print-after-all?)
+            (eq? (pipeline-dump-ir) 'x86-peephole)
+            (eq? (pipeline-dump-ir) 'x86-post-peephole)
+            (eq? (pipeline-dump-ir) 'all))
+        (dump-pass-ir (if (eq? (pipeline-dump-ir) 'x86-post-peephole)
+                          'x86-post-peephole
+                          'x86-peephole)
+                      'output
+                      asm-opt))
     (emit-x86-asm-program asm-opt gc-mode)
     (let* ((t3 (current-time-monotonic-us))
            (d-isel (- t1 t0))
@@ -72694,7 +72834,9 @@
 
 (define (optimize-x86-peephole prog)
   (let* ((p1 (x86-peephole-compact-pass (x86-peephole-pass prog)))
-         (p2 (x86-transform-inst-lists p1 x86-post-peephole-insts)))
+         (p2 (if (memq 'x86-post-peephole (pipeline-disabled-passes))
+                 p1
+                 (x86-transform-inst-lists p1 x86-post-peephole-insts))))
     (if (or (eq? p1 p2) (equal? p1 p2)) p1 (x86-peephole-compact-pass (x86-peephole-pass p2)))))
 ;;; =======================================================================
 ;;; ULisp Compiler Backend: Common Static ELF64 Executable Builder
@@ -84107,6 +84249,9 @@
   (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
   (display "  --verify-each-pass-vm[=N] Verify per-pass LIR semantics preservation via VM (default N=8)\n")
   (display "  --dump-ir[=<pass>]    Dump intermediate representations to stderr\n")
+  (display "  --dump-after=<pass>   Dump IR/instructions immediately after pass (or all, lir-final, x86-peephole)\n")
+  (display "  --fn=<name>           Filter --dump-after/--dump-ir output to a single function\n")
+  (display "  --disable-pass=<list> Disable comma-separated optimization passes\n")
   (display "  --allow-extern        Allow external unresolved symbols in module linking\n")
   (display "  --module-name <name>  Specify compilation module name\n")
   (display "  --nostdlib            Disable automatic standard library prelude and linking\n")
@@ -84322,6 +84467,37 @@
             ((string-starts-with? arg "--dump-ir=")
              (let ((pname (string->symbol (substring arg 10 (string-length arg)))))
                (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes pname allow-extern module-name nostdlib)))
+            ((string-starts-with? arg "--dump-after=")
+             (let ((val (substring arg 13 (string-length arg))))
+               (if (not (pipeline-valid-ident-str? val))
+                   (begin
+                     (display-stderr (string-append "ulisp: error: invalid --dump-after pass name: " val "\n"))
+                     (exit 1)))
+               (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes (string->symbol val) allow-extern module-name nostdlib)))
+            ((string-starts-with? arg "--fn=")
+             (let ((val (substring arg 5 (string-length arg))))
+               (if (not (pipeline-valid-ident-str? val))
+                   (begin
+                     (display-stderr (string-append "ulisp: error: invalid --fn function name: " val "\n"))
+                     (exit 1)))
+               (set-pipeline-dump-fn! (string->symbol val))
+               (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib)))
+            ((string-starts-with? arg "--disable-pass=")
+             (let* ((val (substring arg 15 (string-length arg)))
+                    (toks (pipeline-split-csv val)))
+               (if (or (= (string-length val) 0) (null? toks))
+                   (begin
+                     (display-stderr "ulisp: error: --disable-pass requires at least one pass name\n")
+                     (exit 1)))
+               (for-each
+                (lambda (tok)
+                  (if (not (pipeline-valid-ident-str? tok))
+                      (begin
+                        (display-stderr (string-append "ulisp: error: invalid --disable-pass name: " tok "\n"))
+                        (exit 1))))
+                toks)
+               (pipeline-disable-passes-csv! val)
+               (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib)))
             ((string=? arg "--allow-extern")
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir #t module-name nostdlib))
             ((string=? arg "--module-name")
@@ -84909,6 +85085,9 @@
             ;; 3. Standard Full Pipeline (Frontend -> LIR -> Backend)
             (else
              (let ((lir (compile-to-lir forms verify-mode trace-mode)))
+               (if (or (eq? (pipeline-dump-ir) 'lir-final)
+                       (eq? (pipeline-dump-ir) 'all))
+                   (dump-pass-ir 'lir-final 'output lir))
                (cond
                  ((and (eq? target 'elf) (not cli-nostdlib))
                   (let ((stdlib-path (find-ulisp-stdlib-object)))

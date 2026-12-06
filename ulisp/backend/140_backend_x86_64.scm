@@ -11,8 +11,20 @@
 (define (compile-x86-64-ir prog gc-mode)
   (set-car! *backend-gc-mode* gc-mode)
   (set-car! *alloc-counter* 0)
-  (let ((asm-ast (select-instructions-x86 prog)))
-    (optimize-x86-peephole asm-ast)))
+  (let* ((asm-ast (select-instructions-x86 prog))
+         (asm-opt (if (memq 'x86-peephole (pipeline-disabled-passes))
+                      asm-ast
+                      (optimize-x86-peephole asm-ast))))
+    (if (or (pipeline-print-after-all?)
+            (eq? (pipeline-dump-ir) 'x86-peephole)
+            (eq? (pipeline-dump-ir) 'x86-post-peephole)
+            (eq? (pipeline-dump-ir) 'all))
+        (dump-pass-ir (if (eq? (pipeline-dump-ir) 'x86-post-peephole)
+                          'x86-post-peephole
+                          'x86-peephole)
+                      'output
+                      asm-opt))
+    asm-opt))
 
 (define (emit-x86-64 prog gc-mode)
   (let ((asm-opt (compile-x86-64-ir prog gc-mode)))
@@ -25,8 +37,19 @@
   (let* ((t0 (current-time-monotonic-us))
          (asm-ast (select-instructions-x86 prog))
          (t1 (current-time-monotonic-us))
-         (asm-opt (optimize-x86-peephole asm-ast))
+         (asm-opt (if (memq 'x86-peephole (pipeline-disabled-passes))
+                      asm-ast
+                      (optimize-x86-peephole asm-ast)))
          (t2 (current-time-monotonic-us)))
+    (if (or (pipeline-print-after-all?)
+            (eq? (pipeline-dump-ir) 'x86-peephole)
+            (eq? (pipeline-dump-ir) 'x86-post-peephole)
+            (eq? (pipeline-dump-ir) 'all))
+        (dump-pass-ir (if (eq? (pipeline-dump-ir) 'x86-post-peephole)
+                          'x86-post-peephole
+                          'x86-peephole)
+                      'output
+                      asm-opt))
     (emit-x86-asm-program asm-opt gc-mode)
     (let* ((t3 (current-time-monotonic-us))
            (d-isel (- t1 t0))

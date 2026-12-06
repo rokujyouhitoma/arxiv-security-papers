@@ -177,6 +177,61 @@
   (if (file-exists? prof-src) (delete-file prof-src))
   (if (file-exists? prof-obj) (delete-file prof-obj)))
 
+;;; -----------------------------------------------------------------------
+;;; Group 6: Pass Dump, Function Filter & Disable-Pass Bisect Flags (#1003)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 6: Pass Dump, Function Filter & Disable-Pass Flags (#1003) ---\n")
+
+(let ((opts-bisect
+       (parse-c-driver-args
+        '("--dump-after=lir-final" "--fn=sum8" "--disable-pass=x86-peephole,lir-peephole" "-c" "main.c"))))
+  (assert-equal "--dump-after=lir-final sets pipeline-dump-ir" 'lir-final (pipeline-dump-ir))
+  (assert-equal "--fn=sum8 sets pipeline-dump-fn" 'sum8 (pipeline-dump-fn))
+  (assert-true "--disable-pass registers x86-peephole" (if (memq 'x86-peephole (pipeline-disabled-passes)) #t #f))
+  (assert-true "--disable-pass registers lir-peephole" (if (memq 'lir-peephole (pipeline-disabled-passes)) #t #f))
+  (assert-equal "inputs parsed cleanly" '("main.c") (c-drv-inputs opts-bisect)))
+
+(assert-equal "C99-DRV-002 rejects empty --dump-after="
+              "C99-DRV-002"
+              (capture-drv-error (lambda () (parse-c-driver-args '("--dump-after=" "-c" "main.c")))))
+
+(assert-equal "C99-DRV-002 rejects shell chars in --fn="
+              "C99-DRV-002"
+              (capture-drv-error (lambda () (parse-c-driver-args '("--fn=foo;id" "-c" "main.c")))))
+
+(assert-equal "C99-DRV-002 rejects unsafe chars in --disable-pass="
+              "C99-DRV-002"
+              (capture-drv-error (lambda () (parse-c-driver-args '("--disable-pass=a,b$c" "-c" "main.c")))))
+
+(let* ((sample-lir
+        '(%lir-program
+          (%lir-functions
+           (%lir-fn other_fn () (%return (%imm 1)))
+           (%lir-fn sum8 (a b) (%return (%add a b))))
+          (%lir-main (%return (%imm 0)))))
+       (filtered (pipeline-filter-ir-by-fn sample-lir 'sum8))
+       (fns-clause (assq '%lir-functions (cdr filtered))))
+  (assert-equal "pipeline-filter-ir-by-fn keeps only 1 function" 1 (length (cdr fns-clause)))
+  (assert-equal "pipeline-filter-ir-by-fn selects sum8" 'sum8 (cadr (cadr fns-clause)))
+  (assert-equal "pipeline-filter-ir-by-fn drops %lir-main for non-main fn" #f (assq '%lir-main (cdr filtered))))
+
+(let ((bisect-src "build/tmp_drv_bisect_test.c")
+      (bisect-s "build/tmp_drv_bisect_test.s"))
+  (%c-drv-write-text-file!
+   bisect-src
+   "int helper_fn(int x) { return x * 2; }\nint sum8(int a, int b) { return helper_fn(a) + b; }\nint main(void) { return sum8(10, 22); }\n")
+  (assert-equal "c-driver-main -S with --dump-after=x86-peephole --fn=sum8 --disable-pass=x86-post-peephole exits 0"
+                0
+                (c-driver-main (list "--dump-after=x86-peephole"
+                                     "--fn=sum8"
+                                     "--disable-pass=x86-post-peephole"
+                                     "-O2" "-S" bisect-src "-o" bisect-s)))
+  (assert-true "bisect assembly file created" (file-exists? bisect-s))
+  (if (file-exists? bisect-src) (delete-file bisect-src))
+  (if (file-exists? bisect-s) (delete-file bisect-s)))
+
+(reset-pipeline-options!)
+
 (test-end)
 (display "-------------------------------------------------------\n")
 (display " [RESULT] C Compiler Driver & Pass 144a Suite (#917): ALL PASSED\n")

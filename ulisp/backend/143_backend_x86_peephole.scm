@@ -6439,5 +6439,7 @@
 
 (define (optimize-x86-peephole prog)
   (let* ((p1 (x86-peephole-compact-pass (x86-peephole-pass prog)))
-         (p2 (x86-transform-inst-lists p1 x86-post-peephole-insts)))
+         (p2 (if (memq 'x86-post-peephole (pipeline-disabled-passes))
+                 p1
+                 (x86-transform-inst-lists p1 x86-post-peephole-insts))))
     (if (or (eq? p1 p2) (equal? p1 p2)) p1 (x86-peephole-compact-pass (x86-peephole-pass p2)))))
