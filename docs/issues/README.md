@@ -7,7 +7,6 @@
 | Issue ID | タイトル | 種別 | ステータス | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
-| **1013** | DSN-33-43 Phase I5-1: インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型高速 Scheme インタプリタの実装 | Feature | New | [1013-implement-in-memory-compile-and-go-scheme-interpreter.md](1013-implement-in-memory-compile-and-go-scheme-interpreter.md) |
 | **1014** | DSN-33-43 Phase I5-2: AOT 化された高速バイトコード VM 型 Scheme インタプリタの実装および二系統比較評価 | Feature | New | [1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md](1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md) |
 | **1015** | 内蔵 SAST/DAST 高度化：MIR クロス言語テイント・Proof 連動計装・Pass 160 ハードニング C99 ＆ 四重オラクル統合 | Feature | New | [1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md](1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md) |
 | **1016** | 内蔵証明検証器 v2：Lean 概念ベースの機械語・LIR 機能等価性検証、S 式証明書 ＆ Verified AI Superoptimization 基盤 | Feature | New | [1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md](1016-implement-embedded-proof-verifier-relational-equivalence-and-ai-superopt.md) |
@@ -22,6 +21,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1013** | DSN-33-43 Phase I5-1: インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型高速 Scheme インタプリタの実装 | Feature | 2026-12-06 | [1013-implement-in-memory-compile-and-go-scheme-interpreter.md](closed/1013-implement-in-memory-compile-and-go-scheme-interpreter.md) |
 | **1011** | DSN-33-43 Phase I4-6: 3方式統合 Scheme インタプリタ多層セキュリティ防御（CWE-94/95/400/119/617）E2E 検証および台帳同期 | Feature | 2026-12-06 | [1011-verify-futamura-triad-security-defenses-and-sync-docs.md](closed/1011-verify-futamura-triad-security-defenses-and-sync-docs.md) |
 | **1010** | DSN-33-43 Phase I4-5: 四重差分オラクル（Now/Case-A/B/C）・Tower Collapse 構文消去・メタモルフィック検証ハーネス構築 | Feature | 2026-12-06 | [1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md](closed/1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md) |
 | **1009** | DSN-33-43 Phase I4-4: ケースC オフライン部分評価（Tower Collapse）＆ Direct Cogen（--cogen）自己再生閉路の統合実証 | Feature | 2026-12-06 | [1009-integrate-case-c-offline-pe-and-direct-cogen-cycle.md](closed/1009-integrate-case-c-offline-pe-and-direct-cogen-cycle.md) |
