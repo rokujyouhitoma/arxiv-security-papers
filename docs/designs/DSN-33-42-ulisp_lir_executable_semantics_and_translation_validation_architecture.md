@@ -9,6 +9,7 @@
   - [[DSN-33-21] ULisp ステージ多相メタコンパイラ ＆ 二村射影フラクタル実行基盤設計書](DSN-33-21-ulisp_stage_polymorphic_metacompiler_and_futamura_projection_architecture.md)
   - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)
   - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)
+  - [[DSN-33-45] ULisp コンパイラ内蔵 SAST / DAST・多層差分オラクル ＆ ハードニング C99 パイプラインアーキテクチャ設計書](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)
   - [[DSN-33-41] ILisp・ULisp AOT・ULisp JIT 3種実行系 継続的性能評価基盤 設計仕様書](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)
 - **対象サブシステム**: `ulisp/vm/lir_interpreter.scm`, `ulisp/lir/lir_semantics.scm`, `ulisp/lir/lir_verifier.scm`
 - **関連正典仕様**: [ULisp Canonical 低レベル IR (LIR) 正典仕様書](../../ulisp/docs/spec_lir.md) / [テスト実行ガイド](../../ulisp/docs/guide_testing.md)
@@ -27,7 +28,7 @@ ULisp は [fuzz_lir_differential.scm](../../ulisp/tests/fuzz_lir_differential.sc
 | **書換え規則の網羅検証不在** | Pass `133` や [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm) の局所書換えが全入力・全フラグ（`ZF`/`SF`/`OF`/`CF`）について等価であるかの網羅的裏付けがない。 |
 | **未定義動作 (UB) モデルの未定義** | C99 の符号付きオーバーフローやシフト範囲外、Scheme の 2 の補数ラップアラウンドに対する `%poison` / 即時 `%ub` の境界が未明文化で、LICM（[#976](../issues/closed/976-implement-ssa-loop-analysis-and-licm-pass.md)）や GVN（[#973](../issues/closed/973-implement-ssa-sccp-gvn-adce-and-decompose-lir-peephole.md)）の健全性基準が曖昧。 |
 
-本設計書では、外部ツールチェイン非依存（Zero-Dependency セルフホスト原則）を維持しつつ段階的に形式検証へ近づける 4 段構成のアーキテクチャを定義する。
+本設計書では、外部ツールチェイン非依存（Zero-Dependency セルフホスト原則）を維持しつつ段階的に形式検証へ近づける 4 段構成のアーキテクチャを定義する。なお、本仕様が担う「LIR 実行可能形式意味論・参照 VM・パス単位翻訳検証」を土台とし、フロントエンド表層 CST 監査・共通 MIR テイント追跡・PEG ファジング・Pass 160 ハードニング C99 出力を統合したコンパイラ内蔵 SAST/DAST 全体仕様は **[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)** に分離・正本化する。
 
 ---
 
@@ -172,8 +173,8 @@ Pass `133`（`133b` ウィンドウ / `133c` 拡張畳み込み）および Pass
 | :---: | :--- | :--- | :--- |
 | **第 1 段** *(最優先)* | **LIR 実行可能意味論の正本化 (`define-lir-op` + `poison`/`ub`) ＆ パス単位 VM 翻訳検証 (`--verify-each-pass-vm`)** | **[Issue #997](../issues/997-implement-executable-lir-semantics-and-per-pass-vm-translation-validation.md)** (`ulisp/lir/lir_semantics.scm`, [lir_interpreter.scm](../../ulisp/vm/lir_interpreter.scm), [pass_manager.scm](../../ulisp/compiler/pass_manager.scm)) | 意味論・畳み込み・メタデータの乖離を構造的に根絶し、既存全テストで「どの最適化パスが壊したか」を即特定。 |
 | **第 2 段** | **ピープホール規則 4/8-bit 網羅検証 ＋ SRFI 252 `mix` 等式検証** | 本仕様 §5–§6（[133_lir_peephole.scm](../../ulisp/lir/133_lir_peephole.scm), [143_backend_x86_peephole.scm](../../ulisp/backend/143_backend_x86_peephole.scm), [eval_in_language.scm](../../ulisp/compiler/eval_in_language.scm)） | ルール・部分評価器・フラグ副作用の高リスク箇所を数ミリ秒で網羅保証。 |
-| **第 3 段** | **SysV ABI 相互運用ジェネレータ ＋ VM 駆動 EMI / Csmith** | **[Issue #996](../issues/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md)** 連携（[type_layout.scm](../../ulisp/frontend_c/type_layout.scm), [c99_lower_abi.scm](../../ulisp/frontend_c/c99_lower_abi.scm), [124_lir_call_abi.scm](../../ulisp/lir/124_lir_call_abi.scm)） | C99 FE・構造体レイアウト・ABI 境界バグをランダム生成で炙り出し最小化。 |
-| **第 4 段** | **事後チェッカー（Regalloc / Braun SSA / Stackmap）導入** | **[Issue #990](../issues/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md)・[#992](../issues/992-beat-gcc-execution-speed-on-lua-547-workloads.md)** の安全網、[Issue #993](../issues/993-implement-self-sast-fused-attopass-and-sarif-gate.md) | 複雑 CFG レジスタ割付や高度 SSA 最適化の実装リスクを O(V+E) チェッカーで封じ込め。 |
+| **第 3 段** | **SysV ABI 相互運用ジェネレータ ＋ VM 駆動 EMI / Csmith** | **[Issue #996](../issues/closed/996-implement-self-dast-peg-fuzzing-triple-oracle-and-shrinking.md)**・[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md) 連携（[type_layout.scm](../../ulisp/frontend_c/type_layout.scm), [c99_lower_abi.scm](../../ulisp/frontend_c/c99_lower_abi.scm), [124_lir_call_abi.scm](../../ulisp/lir/124_lir_call_abi.scm)） | C99 FE・構造体レイアウト・ABI 境界バグをランダム生成で炙り出し最小化。 |
+| **第 4 段** | **事後チェッカー（Regalloc / Braun SSA / Stackmap）導入** | **[Issue #990](../issues/closed/990-reduce-c99-rsp-accesses-by-80-percent-via-global-ssa-and-xmm-regalloc.md)・[#992](../issues/closed/992-beat-gcc-execution-speed-on-lua-547-workloads.md)** の安全網、[Issue #993](../issues/closed/993-implement-self-sast-fused-attopass-and-sarif-gate.md)・[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md) | 複雑 CFG レジスタ割付や高度 SSA 最適化の実装リスクを O(V+E) チェッカーで封じ込め。 |
 
 ---
 

@@ -19,6 +19,7 @@
 | **1011** | DSN-33-43 Phase I4-6: 3方式統合 Scheme インタプリタ多層セキュリティ防御（CWE-94/95/400/119/617）E2E 検証および台帳同期 | Feature | New | [1011-verify-futamura-triad-security-defenses-and-sync-docs.md](1011-verify-futamura-triad-security-defenses-and-sync-docs.md) |
 | **1013** | DSN-33-43 Phase I5-1: インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型高速 Scheme インタプリタの実装 | Feature | New | [1013-implement-in-memory-compile-and-go-scheme-interpreter.md](1013-implement-in-memory-compile-and-go-scheme-interpreter.md) |
 | **1014** | DSN-33-43 Phase I5-2: AOT 化された高速バイトコード VM 型 Scheme インタプリタの実装および二系統比較評価 | Feature | New | [1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md](1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md) |
+| **1015** | 内蔵 SAST/DAST 高度化：MIR クロス言語テイント・Proof 連動計装・Pass 160 ハードニング C99 ＆ 四重オラクル統合 | Feature | New | [1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md](1015-advance-embedded-sast-dast-taint-and-hardened-c99-pipeline.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 

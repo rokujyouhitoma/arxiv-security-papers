@@ -18,6 +18,7 @@
     - [[DSN-33-42] ULisp LIR 実行可能形式意味論・参照 VM（`<lir-vm>`）＆ 翻訳検証・性質検証アーキテクチャ設計書](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)
     - [[DSN-33-43] ULisp 3方式統合・二村射影 Scheme インタプリタ自動生成・双対導出 ＆ メタ循環統合アーキテクチャ設計書](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md) *(旧 DSN-33-24)*
     - [[DSN-33-44] ULisp Lua (C言語実装) コンパイル ＆ musl libc セルフホスト実証アーキテクチャ設計書](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md) *(旧 DSN-33-32 / 旧 DSN-33-09)*
+    - [[DSN-33-45] ULisp コンパイラ内蔵 SAST / DAST・多層差分オラクル ＆ ハードニング C99 パイプラインアーキテクチャ設計書](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)
 - **文書ステータス**: `APPROVED / MASTER-ARCHITECTURE-MAP`
 - **関連設計書**:
   - [DSN-01 (High-Level Architecture)](DSN-01-high_level_design.md)
@@ -106,6 +107,7 @@ flowchart TB
         D41["DSN-33-41<br/>ILisp / AOT / JIT 継続的ベンチマーク基盤"]
         D43["DSN-33-43 (旧24)<br/>実証: Scheme インタプリタ 3方式統合 ＆ 四重オラクル"]
         D44["DSN-33-44 (旧32)<br/>実証: Lua 5.x / musl libc セルフホストビルド"]
+        D45["DSN-33-45<br/>内蔵 SAST/DAST・多層オラクル ＆ ハードニング C99"]
     end
 
     L20 -->|"Lowering / .rodata"| D13
@@ -114,6 +116,8 @@ flowchart TB
     L10 --> D44
     L20 --> D43
     D42 --> D43
+    L10 -->|"CST/IR/C99監査"| D45
+    D42 <-->|"Shadow VM / 4重検証"| D45
 ```
 
 | 層 | 文書番号 | 単一責務（正本） |
@@ -129,6 +133,7 @@ flowchart TB
 | **40** | **[DSN-33-42](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)** | `define-lir-op` 形式意味論、2層 UB モデル、参照 VM (`<lir-vm>`)、パス単位翻訳検証 |
 | **40** | **[DSN-33-43](DSN-33-43-ulisp_futamura_projection_scheme_interpreter_synthesis_architecture.md)** | Scheme インタプリタ自動生成 3 方式統合（Case-A/B/C）と四重差分オラクル実証 *(旧 DSN-33-24)* |
 | **40** | **[DSN-33-44](DSN-33-44-ulisp_lua_c_codebase_compilation_and_self_hosting_architecture.md)** | C99 フロントエンド＋バックエンドによる Lua 5.x・musl libc セルフホストビルド実証 *(旧 DSN-33-32)* |
+| **40** | **[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)** | コンパイラ内蔵 SAST（MIR テイント・CST/LIR 監査）・DAST（PEG 反転・4 重オラクル）・Pass 160 ハードニング C99 |
 
 ### 2.2 親文書が統括する横断不変条件（メモリ・GC・セルフホスト・ILisp 連携）
 
@@ -174,7 +179,7 @@ ulisp/
 
 ### 3.2 4大品質ゲートとテスト基準
 
-すべての変更は、以下の品質ゲートを通過することを完了条件とする（詳細は [DSN-33-41](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)、[DSN-33-42](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)、および [guide_testing.md](../../ulisp/docs/guide_testing.md) を参照）：
+すべての変更は、以下の品質ゲートを通過することを完了条件とする（詳細は [DSN-33-41](DSN-33-41-ulisp_ilisp_aot_jit_continuous_benchmarking_framework.md)、[DSN-33-42](DSN-33-42-ulisp_lir_executable_semantics_and_translation_validation_architecture.md)、[DSN-33-45](DSN-33-45-ulisp_embedded_sast_dast_and_hardened_c99_architecture.md)、および [guide_testing.md](../../ulisp/docs/guide_testing.md) を参照）：
 
 1. **構文・静的解析ゲート**: `make py_compile && make static_analysis` および `make -C ulisp lint_sexpr verify_zero_gauche` がエラー 0 件。
 2. **高速回帰 ＆ 全テストゲート**: `make -C ulisp test_fast` / `make -C ulisp check_scheme_no_diff` / 対象ドメインテストスイートが 100% PASS。
