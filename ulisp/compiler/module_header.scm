@@ -148,6 +148,15 @@
   L_lir_managed?
   L_mir_ssa?
   L_lir_mach?
+  *abstract-lir-registers*
+  *abstract-lir-float-registers*
+  *x86-mach-registers*
+  *x86-mach-float-registers*
+  lir-abstract-register?
+  lir-x86-physical-register?
+  lir-abstract-reg->x86
+  lir-lower-abstract-regs-to-x86
+  lir-verify-no-x86-physical-regs
   L_lir_raw?
   L_lir_canonical?
   L_asm_x86?

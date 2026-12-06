@@ -521,7 +521,7 @@
                  ((eq? (car term) '%return)
                   (let ((val (if (pair? (cdr term))
                                  (braun-resolve-val cfg (cadr term))
-                                 '%rax)))
+                                 '%ret)))
                     (list (list '%return val))))
                  (else
                   (list (map (lambda (elem) (braun-resolve-val cfg elem)) term)))))
@@ -732,7 +732,7 @@
                            (cond
                              ;; (%store %rsp offset val)
                              ((and (pair? inst) (eq? (car inst) '%store)
-                                   (eq? (cadr inst) '%rsp)
+                                   (eq? (cadr inst) '%sp)
                                    (braun-member? (caddr inst) candidate-offsets))
                               (let* ((offset (caddr inst))
                                      (val (cadddr inst))
@@ -741,7 +741,7 @@
                                 (loop (cdr is) acc)))
                              ;; (%load dst %rsp offset)
                              ((and (pair? inst) (eq? (car inst) '%load)
-                                   (eq? (caddr inst) '%rsp)
+                                   (eq? (caddr inst) '%sp)
                                    (braun-member? (cadddr inst) candidate-offsets))
                               (let* ((dst (cadr inst))
                                      (offset (cadddr inst))
@@ -763,16 +763,16 @@
 
 (define (%c99-m2r-reg? x)
   (case x
-    ((%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
-      %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15 %al %cl)
+    ((%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %fp %sp
+      %arg4 %arg5 %tmp0 %tmp1 %hp %env %hlim %tmp3 %ret8 %cl)
      #t)
     (else #f)))
 
 (define (%c99-m2r-caller-saved? x)
   (case x
-    ((%rax %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11 %al %cl
-      %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
-      %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15)
+    ((%ret %arg3 %arg2 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1 %ret8 %cl
+      %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+      %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15)
      #t)
     (else #f)))
 
@@ -841,23 +841,23 @@
       (let ((op (car inst)))
         (cond
           ((and (eq? op '%mov) (>= (length inst) 3))
-           (or (eq? (cadr inst) '%rsp) (eq? (caddr inst) '%rsp)))
+           (or (eq? (cadr inst) '%sp) (eq? (caddr inst) '%sp)))
           ((and (memq op '(%store %store-byte)) (>= (length inst) 4))
-           (or (not (eq? (cadr inst) '%rsp))
+           (or (not (eq? (cadr inst) '%sp))
                (not (integer? (caddr inst)))
-               (eq? (cadddr inst) '%rsp)))
+               (eq? (cadddr inst) '%sp)))
           ((and (eq? op '%store-typed) (>= (length inst) 5))
-           (or (not (eq? (caddr inst) '%rsp))
+           (or (not (eq? (caddr inst) '%sp))
                (not (integer? (cadddr inst)))
-               (eq? (car (cddddr inst)) '%rsp)))
+               (eq? (car (cddddr inst)) '%sp)))
           ((and (memq op '(%load %load-byte-zx)) (>= (length inst) 4))
-           (or (eq? (cadr inst) '%rsp)
-               (and (eq? (caddr inst) '%rsp) (not (integer? (cadddr inst))))))
+           (or (eq? (cadr inst) '%sp)
+               (and (eq? (caddr inst) '%sp) (not (integer? (cadddr inst))))))
           ((and (eq? op '%load-typed) (>= (length inst) 5))
-           (or (eq? (caddr inst) '%rsp)
-               (and (eq? (cadddr inst) '%rsp) (not (integer? (car (cddddr inst)))))))
+           (or (eq? (caddr inst) '%sp)
+               (and (eq? (cadddr inst) '%sp) (not (integer? (car (cddddr inst)))))))
           (else
-           (%c99-m2r-tree-has? inst '%rsp))))))
+           (%c99-m2r-tree-has? inst '%sp))))))
 
 (define (%c99-m2r-match-rsp-load inst)
   ;; Returns (dst off width kind) or #f
@@ -866,13 +866,13 @@
       (let ((op (car inst)))
         (cond
           ((and (eq? op '%load) (= (length inst) 4)
-                (eq? (caddr inst) '%rsp) (integer? (cadddr inst)))
+                (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
            (list (cadr inst) (cadddr inst) 8 'i64))
           ((and (eq? op '%load-byte-zx) (= (length inst) 4)
-                (eq? (caddr inst) '%rsp) (integer? (cadddr inst)))
+                (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
            (list (cadr inst) (cadddr inst) 1 'u8))
           ((and (eq? op '%load-typed) (= (length inst) 5)
-                (eq? (cadddr inst) '%rsp) (integer? (car (cddddr inst))))
+                (eq? (cadddr inst) '%sp) (integer? (car (cddddr inst))))
            (let* ((mty (cadr inst))
                   (w (%c99-m2r-type-width mty)))
              (if w
@@ -887,13 +887,13 @@
       (let ((op (car inst)))
         (cond
           ((and (eq? op '%store) (= (length inst) 4)
-                (eq? (cadr inst) '%rsp) (integer? (caddr inst)))
+                (eq? (cadr inst) '%sp) (integer? (caddr inst)))
            (list (caddr inst) 8 'i64 (cadddr inst)))
           ((and (eq? op '%store-byte) (= (length inst) 4)
-                (eq? (cadr inst) '%rsp) (integer? (caddr inst)))
+                (eq? (cadr inst) '%sp) (integer? (caddr inst)))
            (list (caddr inst) 1 'u8 (cadddr inst)))
           ((and (eq? op '%store-typed) (= (length inst) 5)
-                (eq? (caddr inst) '%rsp) (integer? (cadddr inst)))
+                (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
            (let* ((mty (cadr inst))
                   (w (%c99-m2r-type-width mty)))
              (if w
@@ -902,14 +902,14 @@
           (else #f)))))
 
 (define (%c99-m2r-all-gprs)
-  '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
-    %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15 %al %cl))
+  '(%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %fp %sp
+    %arg4 %arg5 %tmp0 %tmp1 %hp %env %hlim %tmp3 %ret8 %cl))
 
 (define (%c99-m2r-all-kill-regs)
-  '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
-    %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15 %al %cl
-    %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
-    %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
+  '(%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %fp %sp
+    %arg4 %arg5 %tmp0 %tmp1 %hp %env %hlim %tmp3 %ret8 %cl
+    %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15))
 
 (define (%c99-m2r-collect-used-gprs insts)
   (let ((regs-box (cons '() '())))
@@ -933,10 +933,10 @@
                  (or (and (pair? (car xs)) (eq? (caar xs) '%switch))
                      (loop (cdr xs))))))
          (p0 '())
-         (p1 (if (memq '%r8 used) p0 (cons '%r8 p0)))
-         (p2 (if (memq '%r9 used) p1 (cons '%r9 p1)))
-         (p3 (if (or has-switch? (memq '%r10 used)) p2 (cons '%r10 p2)))
-         (p4 (if (or has-switch? (memq '%r11 used)) p3 (cons '%r11 p3))))
+         (p1 (if (memq '%arg4 used) p0 (cons '%arg4 p0)))
+         (p2 (if (memq '%arg5 used) p1 (cons '%arg5 p1)))
+         (p3 (if (or has-switch? (memq '%tmp0 used)) p2 (cons '%tmp0 p2)))
+         (p4 (if (or has-switch? (memq '%tmp1 used)) p3 (cons '%tmp1 p3))))
     (reverse p4)))
 
 (define (%c99-m2r-free-callee-pool insts)
@@ -947,8 +947,8 @@
 
 (define (%c99-m2r-free-callee-pool-scan used)
   (let loop ((rs (if (car *lir-c99-mode*)
-                     '(%rbx %r12 %rbp %r13 %r14 %r15)
-                     '(%rbx %rbp %r13 %r14 %r15)))
+                     '(%tmp2 %hp %fp %env %hlim %tmp3)
+                     '(%tmp2 %fp %env %hlim %tmp3)))
              (acc '()))
     (if (null? rs)
         (reverse acc)
@@ -972,7 +972,7 @@
 (define (%c99-m2r-rsp-lea-offset inst next-inst)
   ;; Matches (%mov r %rsp) immediately followed by (%add/%raw-add r k) with integer k < 0; returns k or #f
   (and (pair? inst) (eq? (car inst) '%mov) (= (length inst) 3)
-       (%c99-m2r-reg? (cadr inst)) (eq? (caddr inst) '%rsp)
+       (%c99-m2r-reg? (cadr inst)) (eq? (caddr inst) '%sp)
        (pair? next-inst) (memq (car next-inst) '(%add %raw-add)) (= (length next-inst) 3)
        (eq? (cadr next-inst) (cadr inst))
        (integer? (caddr next-inst))
@@ -1009,7 +1009,7 @@
                         #f)))
                  ((lir-inst-terminates-block? inst)
                   #f)
-                 ((and (not ld) (not st) (%c99-m2r-tree-has? inst '%rsp))
+                 ((and (not ld) (not st) (%c99-m2r-tree-has? inst '%sp))
                   #f)
                  (else
                   (loop (+ k 1) (+ steps 1) visited))))))))))
@@ -1098,7 +1098,7 @@
                            (if (< (car st) 0)
                                (record-acc! (car st) (cadr st) (caddr st) #f idx)
                                (set-car! bad-box #t)))
-                          ((%c99-m2r-tree-has? inst '%rsp)
+                          ((%c99-m2r-tree-has? inst '%sp)
                            (set-car! bad-box #t)))
                         (scan-xs (cdr xs) (+ idx 1)))))))))
     (if (car bad-box)
@@ -1252,14 +1252,14 @@
                               (if (null? sm)
                                   (reverse acc)
                                   (if (list-ref (car sm) 3)
-                                      (collect (cdr sm) (cons (list '%store '%rsp (caar sm) (cadar sm)) acc))
+                                      (collect (cdr sm) (cons (list '%store '%sp (caar sm) (cadar sm)) acc))
                                       (collect (cdr sm) acc)))))
                            (callee-restores
                             (let collect ((sm slot-map) (acc '()))
                               (if (null? sm)
                                   acc
                                   (if (list-ref (car sm) 3)
-                                      (collect (cdr sm) (cons (list '%load (cadar sm) '%rsp (caar sm)) acc))
+                                      (collect (cdr sm) (cons (list '%load (cadar sm) '%sp (caar sm)) acc))
                                       (collect (cdr sm) acc)))))
                            (rewritten
                             (let loop ((xs insts) (acc '()))
@@ -1310,13 +1310,13 @@
       #f
       (let ((op (car inst)))
         (or (and (memq op '(%cqo %idiv %udiv %urem))
-                 (or (memq '%rax regs) (memq '%rdx regs)))
+                 (or (memq '%ret regs) (memq '%arg2 regs)))
             (and (memq op '(%shl %shr %sar))
                  (= (length inst) 3)
                  (not (integer? (caddr inst)))
-                 (memq '%rcx regs))
+                 (memq '%arg3 regs))
             (and (memq op '(%return))
-                 (memq '%rax regs))
+                 (memq '%ret regs))
             (let loop ((rs regs))
               (if (null? rs)
                   #f
@@ -1842,23 +1842,23 @@
                            ((and (eq? (car t) '%stack) (pair? (cdr t)) (integer? (cadr t)))
                             (note-off! (cadr t)))
                            ((and (memq (car t) '(%load %load-byte-zx)) (>= (length t) 4)
-                                 (eq? (caddr t) '%rsp) (integer? (cadddr t)))
-                            (add-used! '%rsp)
+                                 (eq? (caddr t) '%sp) (integer? (cadddr t)))
+                            (add-used! '%sp)
                             (note-off! (cadddr t))
                             (walk-tree (cadr t)))
                            ((and (memq (car t) '(%store %store-byte)) (>= (length t) 4)
-                                 (eq? (cadr t) '%rsp) (integer? (caddr t)))
-                            (add-used! '%rsp)
+                                 (eq? (cadr t) '%sp) (integer? (caddr t)))
+                            (add-used! '%sp)
                             (note-off! (caddr t))
                             (walk-tree (cadddr t)))
                            ((and (eq? (car t) '%load-typed) (>= (length t) 5)
-                                 (eq? (cadddr t) '%rsp) (integer? (car (cddddr t))))
-                            (add-used! '%rsp)
+                                 (eq? (cadddr t) '%sp) (integer? (car (cddddr t))))
+                            (add-used! '%sp)
                             (note-off! (car (cddddr t)))
                             (walk-tree (caddr t)))
                            ((and (eq? (car t) '%store-typed) (>= (length t) 5)
-                                 (eq? (caddr t) '%rsp) (integer? (cadddr t)))
-                            (add-used! '%rsp)
+                                 (eq? (caddr t) '%sp) (integer? (cadddr t)))
+                            (add-used! '%sp)
                             (note-off! (cadddr t))
                             (walk-tree (car (cddddr t))))
                            (else
@@ -1879,11 +1879,11 @@
          (free-gprs (if has-calls?
                         '()
                         (filter (lambda (r) (not (memq r used-phys)))
-                                '(%r8 %r9 %rsi %rdi %rdx %rcx))))
+                                '(%arg4 %arg5 %arg1 %arg0 %arg2 %arg3))))
          (free-fprs (if has-calls?
                         '()
                         (filter (lambda (r) (not (memq r used-phys)))
-                                '(%xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7 %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13)))))
+                                '(%f1 %f2 %f3 %f4 %f5 %f6 %f7 %f8 %f9 %f10 %f11 %f12 %f13)))))
     (let loop ((vs vregs) (gprs free-gprs) (fprs free-fprs) (cur-off start-off) (acc '()))
       (if (null? vs)
           (let* ((raw-fs (if (< cur-off 0) (- 0 cur-off) 0))
@@ -1906,7 +1906,7 @@
   (and (pair? x) (eq? (car x) '%stack) (pair? (cdr x)) (integer? (cadr x))))
 
 (define (%mir-emit-move dst src)
-  (lir-emit-single-move dst src '%r10))
+  (lir-emit-single-move dst src '%tmp0))
 
 (define (%mir-emit-parallel-moves dsts srcs)
   (lir-emit-parallel-moves dsts srcs *lir-pmov-gpr-scratch-pool* *lir-pmov-fpr-scratch-pool* #f))
@@ -1982,8 +1982,8 @@
                                      (and (symbol? o) (assq o vreg-map))))
                             (collect (cdr xs) (+ idx 1) (cons (list idx o m) acc))
                             (collect (cdr xs) (+ idx 1) acc))))))
-               (gpr-scratch '(%r10 %r11))
-               (fpr-scratch '(%xmm14 %xmm15)))
+               (gpr-scratch '(%tmp0 %tmp1))
+               (fpr-scratch '(%f14 %f15)))
           (cond
             ;; Fast path: 0 spilled vregs in top-level operand positions
             ((null? orig-has-vreg-pos?)
@@ -2018,8 +2018,8 @@
                                         (scratch (if existing
                                                      (cdr existing)
                                                      (if is-fpr?
-                                                         (if (pair? fpool) (car fpool) '%xmm15)
-                                                         (if (pair? gpool) (car gpool) '%r11))))
+                                                         (if (pair? fpool) (car fpool) '%f15)
+                                                         (if (pair? gpool) (car gpool) '%tmp1))))
                                         (next-g (if (and (not existing) (not is-fpr?) (pair? gpool)) (cdr gpool) gpool))
                                         (next-f (if (and (not existing) is-fpr? (pair? fpool)) (cdr fpool) fpool))
                                         (wo? (memv idx wo-idxs))
@@ -2030,14 +2030,14 @@
                                          (if (not wo?)
                                              (set-car! pre-box
                                                        (cons (if is-fpr?
-                                                                 (list '%load-typed 'f64 scratch '%rsp off)
-                                                                 (list '%load scratch '%rsp off))
+                                                                 (list '%load-typed 'f64 scratch '%sp off)
+                                                                 (list '%load scratch '%sp off))
                                                              (car pre-box))))))
                                    (if (or wo? rw?)
                                        (set-car! post-box
                                                  (cons (if is-fpr?
-                                                           (list '%store-typed 'f64 '%rsp off scratch)
-                                                           (list '%store '%rsp off scratch))
+                                                           (list '%store-typed 'f64 '%sp off scratch)
+                                                           (list '%store '%sp off scratch))
                                                        (car post-box))))
                                    (build (cdr xs) (+ idx 1) next-g next-f (cons scratch acc)))))))))
                (append (reverse (car pre-box))
@@ -2100,9 +2100,9 @@
            (let* ((raw-cond (cadr inst))
                   (cond-loc (%mir-resolve-opnd raw-cond vreg-map))
                   (pre-cond (if (%mir-stack-opnd? cond-loc)
-                                (list (list '%load '%r10 '%rsp (cadr cond-loc)))
+                                (list (list '%load '%tmp0 '%sp (cadr cond-loc)))
                                 '()))
-                  (cond-reg (if (%mir-stack-opnd? cond-loc) '%r10 cond-loc))
+                  (cond-reg (if (%mir-stack-opnd? cond-loc) '%tmp0 cond-loc))
                   (tgt (caddr inst))
                   (args (if (pair? (cdddr inst)) (cadddr inst) '()))
                   (edge (%mir-lower-edge-args tgt args block-param-locs vreg-map fallback-slot used-fb-box)))
@@ -2121,9 +2121,9 @@
            (let* ((raw-cond (cadr inst))
                   (cond-loc (%mir-resolve-opnd raw-cond vreg-map))
                   (pre-cond (if (%mir-stack-opnd? cond-loc)
-                                (list (list '%load '%r10 '%rsp (cadr cond-loc)))
+                                (list (list '%load '%tmp0 '%sp (cadr cond-loc)))
                                 '()))
-                  (cond-reg (if (%mir-stack-opnd? cond-loc) '%r10 cond-loc))
+                  (cond-reg (if (%mir-stack-opnd? cond-loc) '%tmp0 cond-loc))
                   (t-lbl (caddr inst))
                   (t-args (cadddr inst))
                   (e-lbl (car (cddddr inst)))
@@ -2138,9 +2138,9 @@
            (let* ((raw-val (cadr inst))
                   (val-loc (%mir-resolve-opnd raw-val vreg-map))
                   (pre-val (if (%mir-stack-opnd? val-loc)
-                               (list (list '%load '%r10 '%rsp (cadr val-loc)))
+                               (list (list '%load '%tmp0 '%sp (cadr val-loc)))
                                '()))
-                  (val-opnd (if (%mir-stack-opnd? val-loc) '%r10 val-loc))
+                  (val-opnd (if (%mir-stack-opnd? val-loc) '%tmp0 val-loc))
                   (def-lbl (caddr inst))
                   (has-def-args? (= (length inst) 5))
                   (def-args (if (and has-def-args? (list? (cadddr inst))) (cadddr inst) '()))
@@ -2313,7 +2313,7 @@
     ((symbol? x)
      (if (or (lir-physical-register-sym? x)
              (memq x *canonical-lir-float-registers*)
-             (eq? x '%al))
+             (eq? x '%ret8))
          #f
          x))
     (else #f)))
@@ -3521,14 +3521,14 @@
                               (off  (if (eq? op '%load-typed) (list-ref inst 4) (list-ref inst 3)))
                               (cbase (%mir-gvn-resolve-leader base ld))
                               (key (list op (if (eq? op '%load-typed) (list-ref inst 1) 'i64) cbase off ep))
-                              (hit (and (not (eq? cbase '%rsp)) (assoc key et))))
+                              (hit (and (not (eq? cbase '%sp)) (assoc key et))))
                          (if hit
                              (begin
                                (set-car! changed-box #t)
                                (iloop (cdr is) et (cons (cons dv (cdr hit)) ld) ep
                                       (cons (list '%mov dst-opnd (cdr hit)) acc)))
                              (iloop (cdr is)
-                                    (if (eq? cbase '%rsp) et (cons (cons key dst-opnd) et))
+                                    (if (eq? cbase '%sp) et (cons (cons key dst-opnd) et))
                                     ld ep (cons inst acc)))))
                       ;; Binary 3/4-arg %shr (write-only dst)
                       ((and (eq? op '%shr) (= len 4)

@@ -135,12 +135,12 @@
 (newline)
 
 (let* ((snapshot (make-deopt-snapshot 'pc-eval-loop
-                                      '((var-x . %rax)
-                                        (var-y . %rdx)
+                                      '((var-x . %ret)
+                                        (var-y . %arg2)
                                         (var-z . 42))
                                       '()))
-       (machine-state '((%rax . 100)
-                        (%rdx . 200)))
+       (machine-state '((%ret . 100)
+                        (%arg2 . 200)))
        (recovered-frame (restore-interpreter-frame snapshot machine-state)))
   (assert-equal "4.1 var-x recovered from %rax" 100 (cdr (assq 'var-x recovered-frame)))
   (assert-equal "4.2 var-y recovered from %rdx" 200 (cdr (assq 'var-y recovered-frame)))
@@ -149,7 +149,7 @@
 ;;; Test Deopt Trigger with handler
 (register-deopt-snapshot! 'bailout-target-g4
                           (make-deopt-snapshot 'loop-eval-main
-                                               '((i . %rax) (sum . %rdx))
+                                               '((i . %ret) (sum . %arg2))
                                                '()))
 (let* ((bailout-called #f)
        (passed-pc #f)
@@ -158,7 +158,7 @@
                   (set! bailout-called #t)
                   (set! passed-pc pc)
                   (set! passed-frame frame))))
-  (trigger-guard-deopt! 'loop-eval-main 'bailout-target-g4 '((%rax . 15) (%rdx . 120)) handler)
+  (trigger-guard-deopt! 'loop-eval-main 'bailout-target-g4 '((%ret . 15) (%arg2 . 120)) handler)
   (assert-true "4.4 Deopt handler invoked" bailout-called)
   (assert-equal "4.5 Handled PC matched" 'loop-eval-main passed-pc)
   (assert-equal "4.6 Recovered i in handler" 15 (cdr (assq 'i passed-frame)))
@@ -170,13 +170,13 @@
 (display "--- Group 5: Virtual Object Re-materialization ---")
 (newline)
 
-(let* ((v-defs '((virt-pair pair %rax %rdx)))
+(let* ((v-defs '((virt-pair pair %ret %arg2)))
        (snapshot (make-deopt-snapshot 'loop-pair-deopt
                                       '((result-pair . virt-pair)
-                                        (scalar-val . %rax))
+                                        (scalar-val . %ret))
                                       v-defs))
-       (machine-state '((%rax . 55)
-                        (%rdx . 99)))
+       (machine-state '((%ret . 55)
+                        (%arg2 . 99)))
        (recovered (restore-interpreter-frame snapshot machine-state)))
   (assert-equal "5.1 Scalar value preserved" 55 (cdr (assq 'scalar-val recovered)))
   (assert-equal "5.2 Virtual pair re-materialized into concrete cons cell"

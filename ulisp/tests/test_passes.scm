@@ -518,9 +518,9 @@
   (newline)
 
   ;; 1. Register formatting
-  (assert-equal "reg rax" "rax" (reg->str '%rax))
-  (assert-equal "reg r12" "r12" (reg->str '%r12))
-  (assert-equal "reg rsp" "rsp" (reg->str '%rsp))
+  (assert-equal "reg rax" "rax" (reg->str '%ret))
+  (assert-equal "reg r12" "r12" (reg->str '%hp))
+  (assert-equal "reg rsp" "rsp" (reg->str '%sp))
 
   ;; 2. Operand formatting
   (assert-equal "integer operand" "42" (operand->str 42))
@@ -528,8 +528,8 @@
   (assert-equal "stack operand pos" "[rsp + 16]" (operand->str '(%stack 16)))
 
   ;; 3. Memory operand formatting
-  (assert-equal "mem op rsp" "[rsp - 8]" (mem-op->str '%rsp -8))
-  (assert-equal "mem op reg" "[rax + 7]" (mem-op->str '%rax 7))
+  (assert-equal "mem op rsp" "[rsp - 8]" (mem-op->str '%sp -8))
+  (assert-equal "mem op reg" "[rax + 7]" (mem-op->str '%ret 7))
 
   ;; 4. GAS string escaping
   (assert-equal "escape normal" "hello" (escape-gas-string "hello")))
@@ -546,18 +546,18 @@
   (assert-equal "c sanitize normal" "scheme_entry" (c-sanitize-label "scheme_entry"))
 
   ;; 2. Register formatting
-  (assert-equal "c reg rax" "reg_rax" (c-reg->str '%rax))
-  (assert-equal "c reg r12" "reg_r12" (c-reg->str '%r12))
-  (assert-equal "c reg rsp" "reg_rsp" (c-reg->str '%rsp))
+  (assert-equal "c reg ret" "reg_ret" (c-reg->str '%ret))
+  (assert-equal "c reg hp" "reg_hp" (c-reg->str '%hp))
+  (assert-equal "c reg sp" "reg_sp" (c-reg->str '%sp))
 
   ;; 3. Memory reference formatting
-  (assert-equal "c mem rsp" "(*(uint64_t *)(reg_rsp + (-8)))" (c-mem-ref '%rsp -8))
-  (assert-equal "c mem reg" "(*(uint64_t *)(((char *)(uintptr_t)reg_rax) + (7)))" (c-mem-ref '%rax 7))
-  (assert-equal "c mem byte" "(*(uint8_t *)(((char *)(uintptr_t)reg_rdx) + (reg_rax)))" (c-mem-byte-ref '%rdx '%rax))
+  (assert-equal "c mem sp" "(*(uint64_t *)(reg_sp + (-8)))" (c-mem-ref '%sp -8))
+  (assert-equal "c mem reg" "(*(uint64_t *)(((char *)(uintptr_t)reg_ret) + (7)))" (c-mem-ref '%ret 7))
+  (assert-equal "c mem byte" "(*(uint8_t *)(((char *)(uintptr_t)reg_arg2) + (reg_ret)))" (c-mem-byte-ref '%arg2 '%ret))
 
   ;; 4. Operand formatting
   (assert-equal "c operand int" "42LL" (c-operand->str 42))
-  (assert-equal "c operand stack" "(*(uint64_t *)(reg_rsp + (-8)))" (c-operand->str '(%stack -8)))
+  (assert-equal "c operand stack" "(*(uint64_t *)(reg_sp + (-8)))" (c-operand->str '(%stack -8)))
 
   ;; 5. Target directive predicate
   (assert-true "c target directive matches" (c-target-directive? '(!target c)))
@@ -581,32 +581,32 @@
   (newline)
 
   ;; 1. Register formatting
-  (assert-equal "arm reg rax" "x0" (arm-reg->str '%rax))
-  (assert-equal "arm reg rsi" "x1" (arm-reg->str '%rsi))
-  (assert-equal "arm reg rdx" "x2" (arm-reg->str '%rdx))
-  (assert-equal "arm reg rcx" "x3" (arm-reg->str '%rcx))
-  (assert-equal "arm reg r10" "x10" (arm-reg->str '%r10))
-  (assert-equal "arm reg r12" "x19" (arm-reg->str '%r12))
-  (assert-equal "arm reg rsp" "sp" (arm-reg->str '%rsp))
-  (assert-equal "arm reg al" "w0" (arm-reg->str '%al))
+  (assert-equal "arm reg rax" "x0" (arm-reg->str '%ret))
+  (assert-equal "arm reg rsi" "x1" (arm-reg->str '%arg1))
+  (assert-equal "arm reg rdx" "x2" (arm-reg->str '%arg2))
+  (assert-equal "arm reg rcx" "x3" (arm-reg->str '%arg3))
+  (assert-equal "arm reg r10" "x10" (arm-reg->str '%tmp0))
+  (assert-equal "arm reg r12" "x19" (arm-reg->str '%hp))
+  (assert-equal "arm reg rsp" "sp" (arm-reg->str '%sp))
+  (assert-equal "arm reg al" "w0" (arm-reg->str '%ret8))
 
   ;; 2. 32-bit register formatting
-  (assert-equal "arm w reg rax" "w0" (arm-w-reg->str '%rax))
-  (assert-equal "arm w reg rsi" "w1" (arm-w-reg->str '%rsi))
-  (assert-equal "arm w reg rdx" "w2" (arm-w-reg->str '%rdx))
-  (assert-equal "arm w reg rcx" "w3" (arm-w-reg->str '%rcx))
-  (assert-equal "arm w reg r10" "w10" (arm-w-reg->str '%r10))
-  (assert-equal "arm w reg r12" "w19" (arm-w-reg->str '%r12))
+  (assert-equal "arm w reg rax" "w0" (arm-w-reg->str '%ret))
+  (assert-equal "arm w reg rsi" "w1" (arm-w-reg->str '%arg1))
+  (assert-equal "arm w reg rdx" "w2" (arm-w-reg->str '%arg2))
+  (assert-equal "arm w reg rcx" "w3" (arm-w-reg->str '%arg3))
+  (assert-equal "arm w reg r10" "w10" (arm-w-reg->str '%tmp0))
+  (assert-equal "arm w reg r12" "w19" (arm-w-reg->str '%hp))
 
   ;; 3. Memory operand formatting
-  (assert-equal "arm mem op rsp -8" "[sp, #-8]" (arm-mem-op->str '%rsp -8))
-  (assert-equal "arm mem op rax 7" "[x0, #7]" (arm-mem-op->str '%rax 7))
-  (assert-equal "arm mem op rdx rax" "[x2, x0]" (arm-mem-op->str '%rdx '%rax))
+  (assert-equal "arm mem op rsp -8" "[sp, #-8]" (arm-mem-op->str '%sp -8))
+  (assert-equal "arm mem op rax 7" "[x0, #7]" (arm-mem-op->str '%ret 7))
+  (assert-equal "arm mem op rdx rax" "[x2, x0]" (arm-mem-op->str '%arg2 '%ret))
 
   ;; 4. Operand formatting
   (assert-equal "arm operand int" "#42" (arm-operand->str 42))
   (assert-equal "arm operand stack" "[sp, #-8]" (arm-operand->str '(%stack -8)))
-  (assert-equal "arm operand mem" "[x19, #16]" (arm-operand->str '(%mem %r12 16)))
+  (assert-equal "arm operand mem" "[x19, #16]" (arm-operand->str '(%mem %hp 16)))
 
   ;; 5. Condition code mapping
   (assert-equal "arm cc sete" "eq" (arm-condition-code "sete"))

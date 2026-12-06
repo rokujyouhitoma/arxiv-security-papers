@@ -13,7 +13,7 @@
   - [バックエンド & コード生成仕様書](spec_backend.md)
   - [GC & メモリモデル仕様書](spec_gc_and_memory.md)
   - [テスト実行ガイド](guide_testing.md)
-- **関連 Issue**: #589 (Canonical LIR 仕様厳格化と境界バリデータ), #583 (LIR Nanopass 分割), #576 (IR Verifier), #826/#835 (Typed Core Machine LIR & Dialect 分離), #966 (MIR SSA / Machine LIR 分離), #997 (実行可能 LIR 意味論 & 翻訳検証)
+- **関連 Issue**: #589 (Canonical LIR 仕様厳格化と境界バリデータ), #583 (LIR Nanopass 分割), #576 (IR Verifier), #826/#835 (Typed Core Machine LIR & Dialect 分離), #966 (MIR SSA / Machine LIR 分離), #997 (実行可能 LIR 意味論 & 翻訳検証), #1017 (`L_lir_core` からの x86-64 物理レジスタ分離と抽象ロールレジスタ)
 
 ---
 
@@ -71,12 +71,19 @@ LIR は、高水準 Scheme の意味論（ラムダ式、レキシカルスコ�
 (* ================= オペランド定義 ================= *)
 <operand>         ::= <lvalue> | <integer> | <label-symbol>
 <lvalue>          ::= <register> | <stack-slot> | <mem-ref>
-<register>        ::= "%rax" | "%rbx" | "%rcx" | "%rdx" | "%rsi" | "%rdi"
+(* L_lir_core / L_mir_ssa: ターゲット中立の抽象ロールレジスタ + 仮想レジスタ *)
+<core-register>   ::= "%ret" | "%arg0" | "%arg1" | "%arg2" | "%arg3" | "%arg4" | "%arg5"
+                    | "%tmp0" | "%tmp1" | "%tmp2" | "%tmp3"
+                    | "%hp" | "%hlim" | "%env" | "%fp" | "%sp" | "%ret8"
+                    | "%f0" .. "%f15"
+                    | "(%reg" [<mty>] <symbol> ")"
+                    | "(%freg" <symbol> ")"
+(* L_lir_mach: x86-64 バックエンド直前の物理レジスタ拡張 *)
+<mach-x86-reg>    ::= "%rax" | "%rbx" | "%rcx" | "%rdx" | "%rsi" | "%rdi"
                     | "%rbp" | "%rsp" | "%r8"  | "%r9"  | "%r10" | "%r11"
                     | "%r12" | "%r13" | "%r14" | "%r15" | "%al"
                     | "%xmm0" .. "%xmm15"
-                    | "(%reg" [<mty>] <symbol> ")"
-                    | "(%freg" <symbol> ")"
+<register>        ::= <core-register> | <mach-x86-reg> (* mach 方言以降のみ *)
 <mty>             ::= "bool" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" | "ptr"
 <stack-slot>      ::= "(%stack" <integer> ")"
 <mem-ref>         ::= "(%mem" <register> <offset> ")"
@@ -266,8 +273,9 @@ LIR 命令の実行可能形式意味論は [lir_semantics.scm](../lir/lir_seman
    - 各関数の `frame-size` は 0 以上の整数であり、かつ 8 の倍数（偶数アライメント）であること。
 3. **オペコード正当性不変条件 (Opcode Validity)**:
    - すべての命令ノードの先頭オペコードは、セクション 3 で定義された Canonical オペコード集合に厳密に含まれること。
-4. **レジスタ集合不変条件 (Register Set)**:
-   - すべての物理レジスタ指定は `%rax`〜`%r15`, `%al`, `%xmm0`〜`%xmm15` のいずれかであり、仮想レジスタ `(%reg ...)` / `(%freg ...)` は `L_lir_core` / `L_mir_ssa` まで許容され、`L_lir_mach` 以降は物理レジスタのみが許容されること。
+4. **レジスタ集合不変条件 (Register Set & Target Neutrality — Issue #1017)**:
+   - **`L_lir_core` / `L_mir_ssa`（ターゲット中立層）**: 抽象ロールレジスタ（`%ret`, `%arg0`..`%arg5`, `%tmp0`..`%tmp3`, `%hp`, `%hlim`, `%env`, `%fp`, `%sp`, `%ret8`, `%f0`..`%f15`）および仮想レジスタ `(%reg ...)` / `(%freg ...)` のみが許容される。x86-64 物理レジスタ（`%rax`〜`%r15`, `%al`, `%xmm0`〜`%xmm15`）の混入は `L_lir_core?` / `L_mir_ssa?` および `validate-core-lir` / `validate-mir-ssa` によってコンパイル時に拒否される。
+   - **`L_lir_mach`（マシン層・Pass 140 境界）**: `(%reg ...)` / `(%freg ...)` を排除した実体レジスタ命令列であり、Pass 140 入口の `lir-lower-abstract-regs-to-x86` により必要に応じて x86-64 物理レジスタへ写像される。AArch64（`150_backend_aarch64.scm`）および C99（`160_backend_c.scm`）は x86-64 物理レジスタを経由せず抽象ロールレジスタを直接ターゲット表現へ写像する。
 5. **CFG ラベル一意性不変条件 (Label Uniqueness)**:
    - 同一関数／メインブロック内において、`%label` および `%block` で定義されるラベル名は重複してはならない。
 6. **CFG ジャンプ先閉包不変条件 (CFG Closure & Reachability)**:

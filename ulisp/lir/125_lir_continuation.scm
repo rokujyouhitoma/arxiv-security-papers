@@ -67,9 +67,9 @@
            (if (null? pbs) #t
                (let ((info (cdar pbs)))
                  (and (or (and (pair? info) (eq? (car info) 'reg)
-                               (not (memq (cdr info) '(%rsp %r12))))
-                          (memq info '(%rax %rbx %rcx %rdx %rsi %rdi %rbp
-                                       %r8 %r9 %r10 %r11 %r13 %r14 %r15)))
+                               (not (memq (cdr info) '(%sp %hp))))
+                          (memq info '(%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %fp
+                                       %arg4 %arg5 %tmp0 %tmp1 %env %hlim %tmp3)))
                       (check-regs (cdr pbs)))))))))
 
 (define (emit-in-place-jump! entry-lbl regs)
@@ -150,8 +150,8 @@
          (emit-lir! (list '%sub r-i other-reg))))
       (else
        (lir-compile-expr e-i si env #f)
-       (if (not (eq? r-i '%rax))
-           (emit-lir! (list '%mov r-i '%rax)))))))
+       (if (not (eq? r-i '%ret))
+           (emit-lir! (list '%mov r-i '%ret)))))))
 
 (define (cont-find-ready-work-item rem)
   (let loop ((ws rem))
@@ -208,11 +208,11 @@
              (begin
                (track-lir-si! curr-si)
                (lir-compile-expr (caddr (car ws)) curr-si env #f)
-               (emit-lir! (list '%store '%rsp curr-si '%rax))
+               (emit-lir! (list '%store '%sp curr-si '%ret))
                (eval-seq (cdr ws) (- curr-si 8) (cons (cons (cadr (car ws)) curr-si) saved)))
              (begin
                (for-each (lambda (rs)
-                           (emit-lir! (list '%load (car rs) '%rsp (cdr rs))))
+                           (emit-lir! (list '%load (car rs) '%sp (cdr rs))))
                          (reverse saved))
                (emit-in-place-jump! entry-lbl p-regs)))))
 
@@ -222,7 +222,7 @@
          (if (null? rem)
              (begin
                (for-each (lambda (rl)
-                           (emit-lir! (list '%load (car rl) '%rsp (cdr rl))))
+                           (emit-lir! (list '%load (car rl) '%sp (cdr rl))))
                          (reverse deferred-loads))
                (emit-in-place-jump! entry-lbl p-regs))
              (let ((ready (cont-find-ready-work-item rem)))
@@ -266,7 +266,7 @@
                                     (else (find-comp (cdr ws)))))))
                            (track-lir-si! curr-si)
                            (lir-compile-expr (caddr pick) curr-si env #f)
-                           (emit-lir! (list '%store '%rsp curr-si '%rax))
+                           (emit-lir! (list '%store '%sp curr-si '%ret))
                            (loop (cont-drop-work-item pick rem)
                                  (- curr-si 8)
                                  (cons (cons (cadr pick) curr-si) deferred-loads)))))))))))))
@@ -539,7 +539,7 @@
                               (or (unboxed-fn? f-name)
                                   (not (occurs-in? '* f-body)))))
          (rot-cand (and use-reg-alloc? (cont-loop-rotation-candidate? f-name f-body)))
-         (callee-saved-regs '(%rbx %r13 %r14)))
+         (callee-saved-regs '(%tmp2 %env %hlim)))
     (cond
       ;; === Path 1: Rotated Do-While Loop (Loop Rotation / Inversion) ===
       (rot-cand
@@ -554,7 +554,7 @@
                      acc
                      (begin
                        (track-lir-si! curr-si)
-                       (emit-lir! (list '%store '%rsp curr-si (car rs)))
+                       (emit-lir! (list '%store '%sp curr-si (car rs)))
                        (loop (cdr rs) (- curr-si 8) (cons (cons (car rs) curr-si) acc))))))
               (p-bindings
                (let loop ((ps params) (rs assigned-regs) (acc '()))
@@ -596,14 +596,14 @@
                   (r0 (car assigned-regs))
                   (r1 (cadr assigned-regs)))
               (emit-lir! (list '%block body-lbl '()))
-              (emit-lir! (list '%mov '%rax limit))
-              (emit-lir! (list '%sub '%rax r0))
-              (emit-lir! (list '%mov '%rcx limit))
-              (emit-lir! (list '%sub '%rcx 1))
-              (emit-lir! (list '%add '%rcx r0))
-              (emit-lir! (list '%imul '%rax '%rcx))
-              (emit-lir! (list '%shr '%rax 1))
-              (emit-lir! (list '%add r1 '%rax))
+              (emit-lir! (list '%mov '%ret limit))
+              (emit-lir! (list '%sub '%ret r0))
+              (emit-lir! (list '%mov '%arg3 limit))
+              (emit-lir! (list '%sub '%arg3 1))
+              (emit-lir! (list '%add '%arg3 r0))
+              (emit-lir! (list '%imul '%ret '%arg3))
+              (emit-lir! (list '%shr '%ret 1))
+              (emit-lir! (list '%add r1 '%ret))
               (emit-lir! (list '%mov r0 limit))
               (emit-lir! (list '%cmp r0 limit))
               (emit-lir! (list '%jump-cond "jne" body-lbl))))
@@ -619,9 +619,9 @@
                      ((= step 0)
                       #f)
                      (else
-                      (emit-lir! (list '%mov '%rax r0))
-                      (emit-lir! (list '%imul '%rax step))
-                      (emit-lir! (list '%add r1 '%rax))))
+                      (emit-lir! (list '%mov '%ret r0))
+                      (emit-lir! (list '%imul '%ret step))
+                      (emit-lir! (list '%add r1 '%ret))))
                    (emit-lir! (list '%mov r0 0))
                    (emit-lir! (list '%cmp r0 0))
                    (emit-lir! (list '%jump-cond "jne" body-lbl)))))
@@ -629,22 +629,22 @@
             (let ((limit (or (cont-extract-int (cadr cmp-expr)) (cont-extract-int (caddr cmp-expr))))
                   (r0 (car assigned-regs))
                   (r1 (cadr assigned-regs)))
-              (emit-lir! (list '%mov '%r10 0))
+              (emit-lir! (list '%mov '%tmp0 0))
               (emit-lir! (list '%block body-lbl '()))
               (let unroll ((step 0))
                 (if (< step 8)
-                    (let ((acc-reg (if (zero? (modulo step 2)) r1 '%r10)))
+                    (let ((acc-reg (if (zero? (modulo step 2)) r1 '%tmp0)))
                       (if (= step 0)
                           (emit-lir! (list '%add acc-reg r0))
                           (begin
-                            (emit-lir! (list '%mov '%rax r0))
-                            (emit-lir! (list '%add '%rax step))
-                            (emit-lir! (list '%add acc-reg '%rax))))
+                            (emit-lir! (list '%mov '%ret r0))
+                            (emit-lir! (list '%add '%ret step))
+                            (emit-lir! (list '%add acc-reg '%ret))))
                       (unroll (+ step 1)))))
               (emit-lir! (list '%add r0 8))
               (emit-lir! (list '%cmp r0 limit))
               (emit-lir! (list '%jump-cond "jne" body-lbl))
-              (emit-lir! (list '%add r1 '%r10))))
+              (emit-lir! (list '%add r1 '%tmp0))))
            (else
             (let ((clean-else (if (unboxed-fn? f-name)
                                   (cont-strip-safepoint-polls else-recurse)
@@ -663,7 +663,7 @@
           (lambda (entry)
             (let ((reg (car entry))
                   (slot (cdr entry)))
-              (emit-lir! (list '%load reg '%rsp slot))))
+              (emit-lir! (list '%load reg '%sp slot))))
           (reverse saved-slots))))
 
       ;; === Path 2: Standard Leaf Loop Register Allocation ===
@@ -680,7 +680,7 @@
                      acc
                      (begin
                        (track-lir-si! curr-si)
-                       (emit-lir! (list '%store '%rsp curr-si (car rs)))
+                       (emit-lir! (list '%store '%sp curr-si (car rs)))
                        (loop (cdr rs) (- curr-si 8) (cons (cons (car rs) curr-si) acc))))))
               (p-bindings
                (let loop ((ps params) (rs assigned-regs) (acc '()))
@@ -708,7 +708,7 @@
           (lambda (entry)
             (let ((reg (car entry))
                   (slot (cdr entry)))
-              (emit-lir! (list '%load reg '%rsp slot))))
+              (emit-lir! (list '%load reg '%sp slot))))
           (reverse saved-slots))))
 
       ;; === Path 3: Stack-based Fallback Path (> 3 params or non-leaf) ===
@@ -763,7 +763,7 @@
                        (begin
                          (track-lir-si! curr-si)
                          (lir-compile-expr (car as) curr-si env #f)
-                         (emit-lir! (list '%store '%rsp curr-si '%rax))
+                         (emit-lir! (list '%store '%sp curr-si '%ret))
                          (eval-loop (cdr as) (- curr-si 8) (cons curr-si temp-sis)))
                        (begin
                          ;; Transfer temporary values to parameter slots or registers
@@ -773,12 +773,12 @@
                                      (p-info (cdar pbs)))
                                  (cond
                                    ((and (pair? p-info) (eq? (car p-info) 'reg))
-                                    (emit-lir! (list '%load (cdr p-info) '%rsp t-si)))
-                                   ((memq p-info '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15))
-                                    (emit-lir! (list '%load p-info '%rsp t-si)))
+                                    (emit-lir! (list '%load (cdr p-info) '%sp t-si)))
+                                   ((memq p-info '(%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %fp %sp %arg4 %arg5 %tmp0 %tmp1 %hp %env %hlim %tmp3))
+                                    (emit-lir! (list '%load p-info '%sp t-si)))
                                    (else
-                                    (emit-lir! (list '%load '%rdx '%rsp t-si))
-                                    (emit-lir! (list '%store '%rsp p-info '%rdx))))
+                                    (emit-lir! (list '%load '%arg2 '%sp t-si))
+                                    (emit-lir! (list '%store '%sp p-info '%arg2))))
                                  (xfer-loop (cdr ts) (cdr pbs)))))
                          ;; Directly jump to continuation target with block arguments!
                          (emit-lir! (list '%jump entry-lbl
@@ -787,7 +787,7 @@
                                                    (cond
                                                      ((and (pair? p-info) (eq? (car p-info) 'reg))
                                                       (cdr p-info))
-                                                     ((memq p-info '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15))
+                                                     ((memq p-info '(%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %fp %sp %arg4 %arg5 %tmp0 %tmp1 %hp %env %hlim %tmp3))
                                                       p-info)
                                                      (else
                                                       (list '%stack p-info)))))

@@ -13,18 +13,18 @@
 (assert-equal "c sanitize normal" "scheme_entry" (c-sanitize-label "scheme_entry"))
 
 ;; 2. Register formatting
-(assert-equal "c reg rax" "reg_rax" (c-reg->str '%rax))
-(assert-equal "c reg r12" "reg_r12" (c-reg->str '%r12))
-(assert-equal "c reg rsp" "reg_rsp" (c-reg->str '%rsp))
+(assert-equal "c reg ret" "reg_ret" (c-reg->str '%ret))
+(assert-equal "c reg hp" "reg_hp" (c-reg->str '%hp))
+(assert-equal "c reg sp" "reg_sp" (c-reg->str '%sp))
 
 ;; 3. Memory reference formatting
-(assert-equal "c mem rsp" "(*(uint64_t *)(reg_rsp + (-8)))" (c-mem-ref '%rsp -8))
-(assert-equal "c mem reg" "(*(uint64_t *)(((char *)(uintptr_t)reg_rax) + (7)))" (c-mem-ref '%rax 7))
-(assert-equal "c mem byte" "(*(uint8_t *)(((char *)(uintptr_t)reg_rdx) + (reg_rax)))" (c-mem-byte-ref '%rdx '%rax))
+(assert-equal "c mem sp" "(*(uint64_t *)(reg_sp + (-8)))" (c-mem-ref '%sp -8))
+(assert-equal "c mem reg" "(*(uint64_t *)(((char *)(uintptr_t)reg_ret) + (7)))" (c-mem-ref '%ret 7))
+(assert-equal "c mem byte" "(*(uint8_t *)(((char *)(uintptr_t)reg_arg2) + (reg_ret)))" (c-mem-byte-ref '%arg2 '%ret))
 
 ;; 4. Operand formatting
 (assert-equal "c operand int" "42LL" (c-operand->str 42))
-(assert-equal "c operand stack" "(*(uint64_t *)(reg_rsp + (-8)))" (c-operand->str '(%stack -8)))
+(assert-equal "c operand stack" "(*(uint64_t *)(reg_sp + (-8)))" (c-operand->str '(%stack -8)))
 
 ;; 5. Target directive predicate
 (assert-true "c target directive matches" (c-target-directive? '(!target c)))
@@ -43,16 +43,16 @@
 ;; 7. Issue #935: Variable register shift count C emission with unsigned &63 mask
 (let ((captured '()))
   (set-emit-line-sink! (lambda (line) (set! captured (cons line captured))))
-  (emit-c-instruction '(%shl %rax %rcx))
-  (emit-c-instruction '(%shr %rax %rcx))
-  (emit-c-instruction '(%shr %rbx %rax %rcx))
-  (emit-c-instruction '(%sar %rax %rcx))
+  (emit-c-instruction '(%shl %ret %arg3))
+  (emit-c-instruction '(%shr %ret %arg3))
+  (emit-c-instruction '(%shr %tmp2 %ret %arg3))
+  (emit-c-instruction '(%sar %ret %arg3))
   (set-emit-line-sink! #f)
-  (assert-equal "emit-c-instruction emits masked uint64_t shifts for %rcx"
-                '("    reg_rax = ((uint64_t)reg_rax) << ((uint64_t)reg_rcx & 63);"
-                  "    reg_rax = ((uint64_t)reg_rax) >> ((uint64_t)reg_rcx & 63);"
-                  "    reg_rbx = ((uint64_t)reg_rax) >> ((uint64_t)reg_rcx & 63);"
-                  "    reg_rax = (uint64_t)(((int64_t)reg_rax) >> ((uint64_t)reg_rcx & 63));")
+  (assert-equal "emit-c-instruction emits masked uint64_t shifts for %arg3"
+                '("    reg_ret = ((uint64_t)reg_ret) << ((uint64_t)reg_arg3 & 63);"
+                  "    reg_ret = ((uint64_t)reg_ret) >> ((uint64_t)reg_arg3 & 63);"
+                  "    reg_tmp2 = ((uint64_t)reg_ret) >> ((uint64_t)reg_arg3 & 63);"
+                  "    reg_ret = (uint64_t)(((int64_t)reg_ret) >> ((uint64_t)reg_arg3 & 63));")
                 (reverse captured)))
 
 ;; 8. Issue #957: Shared arithmetic slow-path stub definition & call site name parity

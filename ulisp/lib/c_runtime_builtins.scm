@@ -41,11 +41,11 @@
         '(body
           (%inline-asm
             "mov [rdi + 0], rbx\nmov [rdi + 8], rbp\nmov [rdi + 16], r12\nmov [rdi + 24], r13\nmov [rdi + 32], r14\nmov [rdi + 40], r15\nlea rdx, [rsp + 8]\nmov [rdi + 48], rdx\nmov rdx, [rsp]\nmov [rdi + 56], rdx\nxor eax, eax"
-            (:outputs (((%reg %rax) "=a")))
-            (:inputs  (((%reg %rdi) "D")))
+            (:outputs (((%reg %ret) "=a")))
+            (:inputs  (((%reg %arg0) "D")))
             (:clobbers ("%rdx" "cc" "memory"))
             (:volatile? #t))
-          (%return %rax))))
+          (%return %ret))))
 
 (define (make-c99-builtin-longjmp-lir)
   (list '%lir-function
@@ -55,11 +55,11 @@
         '(body
           (%inline-asm
             "movsxd rax, esi\nmov rcx, 1\ntest esi, esi\ncmove rax, rcx\nmov rbx, [rdi + 0]\nmov rbp, [rdi + 8]\nmov r12, [rdi + 16]\nmov r13, [rdi + 24]\nmov r14, [rdi + 32]\nmov r15, [rdi + 40]\nmov rdx, [rdi + 56]\nmov rsp, [rdi + 48]\njmp rdx"
-            (:inputs  (((%reg %rdi) "D")
-                       ((%reg %rsi) "S")))
+            (:inputs  (((%reg %arg0) "D")
+                       ((%reg %arg1) "S")))
             (:clobbers ("%rax" "%rcx" "%rdx" "cc" "memory"))
             (:volatile? #t))
-          (%return %rax))))
+          (%return %ret))))
 
 ;;; Weak libc-independent sanitizer trap: sys_write(2, msg, len) + sys_exit_group(134) + hlt
 (define (make-c99-builtin-san-trap-lir)
@@ -70,8 +70,8 @@
         '(body
           (%inline-asm
             "mov rdx, rsi\nmov rsi, rdi\nmov rax, 1\nmov rdi, 2\nsyscall\nmov rax, 231\nmov rdi, 134\nsyscall\nhlt"
-            (:inputs  (((%reg %rdi) "D")
-                       ((%reg %rsi) "S")))
+            (:inputs  (((%reg %arg0) "D")
+                       ((%reg %arg1) "S")))
             (:clobbers ("%rax" "%rcx" "%rdx" "%r11" "cc" "memory"))
             (:volatile? #t))
-          (%return %rax))))
+          (%return %ret))))

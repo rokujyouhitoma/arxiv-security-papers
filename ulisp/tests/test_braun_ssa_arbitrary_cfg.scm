@@ -107,7 +107,7 @@
   (braun-new-block! cfg 'def_tgt)
   (braun-new-block! cfg 'c1_tgt)
   (braun-new-block! cfg 'c2_tgt)
-  (braun-auto-add-terminator-edges! cfg 'sw_head '(%switch %rax def_tgt ((1 c1_tgt) (2 c2_tgt))))
+  (braun-auto-add-terminator-edges! cfg 'sw_head '(%switch %ret def_tgt ((1 c1_tgt) (2 c2_tgt))))
   (assert-equal "succs of switch head" '(def_tgt c1_tgt c2_tgt) (braun-get-succs cfg 'sw_head))
   (assert-equal "preds of def_tgt" '(sw_head) (braun-get-preds cfg 'def_tgt))
   (assert-equal "preds of c1_tgt" '(sw_head) (braun-get-preds cfg 'c1_tgt))
@@ -309,10 +309,10 @@
   (braun-write-variable! cfg 'val 'case2 200)
   (braun-write-variable! cfg 'val 'def_block 999)
 
-  (braun-set-terminator! cfg 'entry '(%switch %rax def_block ((1 case1) (2 case2))))
-  (braun-set-terminator! cfg 'case1 '(%return %rax))
-  (braun-set-terminator! cfg 'case2 '(%return %rax))
-  (braun-set-terminator! cfg 'def_block '(%return %rax))
+  (braun-set-terminator! cfg 'entry '(%switch %ret def_block ((1 case1) (2 case2))))
+  (braun-set-terminator! cfg 'case1 '(%return %ret))
+  (braun-set-terminator! cfg 'case2 '(%return %ret))
+  (braun-set-terminator! cfg 'def_block '(%return %ret))
 
   (braun-seal-all-blocks! cfg)
   (let ((lir-blocks (braun-cfg->lir cfg)))
@@ -344,15 +344,15 @@
   (braun-add-edge! cfg 'else_b 'join_b)
 
   ;; Store to stack offset 8 in then and else
-  (braun-emit-inst! cfg 'then_b '(%store %rsp 8 111))
-  (braun-emit-inst! cfg 'else_b '(%store %rsp 8 222))
+  (braun-emit-inst! cfg 'then_b '(%store %sp 8 111))
+  (braun-emit-inst! cfg 'else_b '(%store %sp 8 222))
   ;; Load from stack offset 8 in join_b
-  (braun-emit-inst! cfg 'join_b '(%load %rax %rsp 8))
+  (braun-emit-inst! cfg 'join_b '(%load %ret %sp 8))
 
   (braun-set-terminator! cfg 'entry '(%jump-if %r0 then_b else_b))
   (braun-set-terminator! cfg 'then_b '(%jump join_b))
   (braun-set-terminator! cfg 'else_b '(%jump join_b))
-  (braun-set-terminator! cfg 'join_b '(%return %rax))
+  (braun-set-terminator! cfg 'join_b '(%return %ret))
 
   ;; Promote offset 8 to SSA register!
   (braun-promote-alloca-to-ssa cfg '(8))
@@ -379,7 +379,7 @@
   (braun-new-block! cfg 'b1)
   (braun-add-edge! cfg 'b0 'b1)
   (braun-set-terminator! cfg 'b0 '(%jump b1))
-  (braun-set-terminator! cfg 'b1 '(%return %rax))
+  (braun-set-terminator! cfg 'b1 '(%return %ret))
   (braun-seal-all-blocks! cfg)
   (assert-true "valid sealed CFG passes verification" (braun-verify-cfg cfg)))
 
@@ -404,8 +404,8 @@
           (%block outer_latch ()
             (%jump outer_hdr ()))
           (%block exit_b ()
-            (%mov %rax (%reg i64 inv2))
-            (%return %rax))))
+            (%mov %ret (%reg i64 inv2))
+            (%return %ret))))
        (loops (braun-detect-natural-loops nested-blocks)))
   (assert-equal "2 natural loops detected in nested loop CFG" 2 (length loops))
   (assert-equal "innermost loop sorted first (inner_hdr)" 'inner_hdr (cdr (assq 'header (car loops))))
@@ -493,8 +493,8 @@
             (%mov (%reg i64 live1) 42)
             (%jump next_b ((%reg i64 dead1) (%reg i64 live1))))
           (%block next_b (p_dead p_live)
-            (%mov %rax (%reg p_live))
-            (%return %rax))))
+            (%mov %ret (%reg p_live))
+            (%return %ret))))
        (adce-out (mir-ssa-adce-optimize adce-in))
        (b0 (car adce-out))
        (b1 (cadr adce-out)))

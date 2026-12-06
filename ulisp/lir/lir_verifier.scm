@@ -4,11 +4,16 @@
 ;;; =======================================================================
 
 (define *canonical-lir-registers*
-  '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+  '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+    %tmp0 %tmp1 %tmp2 %tmp3
+    %hp %hlim %env %fp %sp %ret8
+    %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
     %r8  %r9  %r10 %r11 %r12 %r13 %r14 %r15 %al))
 
 (define *canonical-lir-float-registers*
-  '(%xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
+  '(%f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
+    %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
     %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
 
 (define *canonical-lir-machine-types*
@@ -245,7 +250,7 @@
                          (lir-report-error "Invalid or out-of-range %inline-asm input constraint (THREAT-838-3)" (car is)))
                         ((and (eq? (car ic) 'imm) (not (integer? src)))
                          (lir-report-error "%inline-asm immediate constraint ('i'/'n') requires integer operand" (car is)))
-                        ((and (eq? (car ic) 'reg) (eq? (cadr ic) '%rsp) (not (eq? src '%rsp)))
+                        ((and (eq? (car ic) 'reg) (eq? (cadr ic) '%rsp) (not (memq src '(%sp %rsp))))
                          (lir-report-error "%inline-asm cannot bind non-%rsp value to %rsp (THREAT-838-1)" (car is)))
                         ((and (eq? (car ic) 'reg) (memq (cadr ic) seen-regs))
                          (lir-report-error "Duplicate fixed physical register in %inline-asm :inputs (THREAT-838-3)" (car is)))
@@ -608,23 +613,23 @@
            (if (and (= (length inst) 3)
                     (lir-valid-operand? (cadr inst))
                     (not (lir-float-register? (cadr inst)))
-                    (or (integer? (caddr inst)) (eq? (caddr inst) '%rcx)))
+                    (or (integer? (caddr inst)) (memq (caddr inst) '(%arg3 %rcx))))
                #t
-               (lir-report-error (string-append (symbol->string op) " shift count must be an integer or %rcx") inst)))
+               (lir-report-error (string-append (symbol->string op) " shift count must be an integer or %arg3/%rcx") inst)))
 
           ((%shr)
            (cond
              ((and (= (length inst) 3)
                    (lir-valid-operand? (cadr inst))
                    (not (lir-float-register? (cadr inst)))
-                   (or (integer? (caddr inst)) (eq? (caddr inst) '%rcx)))
+                   (or (integer? (caddr inst)) (memq (caddr inst) '(%arg3 %rcx))))
               #t)
              ((and (= (length inst) 4)
                    (lir-valid-register? (cadr inst))
                    (not (lir-float-register? (cadr inst)))
                    (lir-valid-operand? (caddr inst))
                    (not (lir-float-register? (caddr inst)))
-                   (or (integer? (cadddr inst)) (eq? (cadddr inst) '%rcx)))
+                   (or (integer? (cadddr inst)) (memq (cadddr inst) '(%arg3 %rcx))))
               #t)
              ((or (lir-float-register? (cadr inst))
                   (and (= (length inst) 4) (lir-float-register? (caddr inst))))
@@ -1055,8 +1060,8 @@
           (cond
             ((not (lir-valid-block-param? p))
              (lir-report-error "%block parameter must be a symbol or (%stack <offset>)" p))
-            ((or (eq? p '%rsp) (eq? p 'rsp))
-             (lir-report-error "%block parameter cannot be stack pointer %rsp" p))
+            ((memq p '(%sp %rsp rsp sp))
+             (lir-report-error "%block parameter cannot be stack pointer %sp/%rsp" p))
             ((let dup? ((ss seen))
                (and (pair? ss) (or (equal? p (car ss)) (dup? (cdr ss)))))
              (lir-report-error "Duplicate %block parameter" p))
@@ -1382,6 +1387,61 @@
              (lambda () (lir-check-no-managed-insts body-insts '%lir-main))))
          #t))))
 
+(define (lir-tree-has-x86-physical-reg? tree)
+  (cond
+    ((symbol? tree) (lir-x86-physical-register? tree))
+    ((pair? tree)
+     (or (lir-tree-has-x86-physical-reg? (car tree))
+         (lir-tree-has-x86-physical-reg? (cdr tree))))
+    (else #f)))
+
+(define (lir-check-no-x86-physical-regs insts fn-name)
+  (let loop ((is insts))
+    (if (null? is)
+        #t
+        (let ((inst (car is)))
+          (cond
+            ((not (pair? inst))
+             (loop (cdr is)))
+            ((eq? (car inst) '%block)
+             (let ((params (if (and (pair? (cdr inst)) (pair? (cddr inst)) (list? (caddr inst)))
+                               (caddr inst)
+                               '()))
+                   (body (if (and (pair? (cdr inst)) (pair? (cddr inst))) (cdddr inst) '())))
+               (if (lir-tree-has-x86-physical-reg? params)
+                   (begin
+                     (lir-report-error "x86-64 physical register forbidden in %block params of target-neutral L_lir_core" inst)
+                     #f)
+                   (and (lir-check-no-x86-physical-regs body fn-name)
+                        (loop (cdr is))))))
+            ((lir-tree-has-x86-physical-reg? inst)
+             (lir-report-error "x86-64 physical register forbidden in target-neutral L_lir_core / L_mir_ssa" inst)
+             #f)
+            (else
+             (loop (cdr is))))))))
+
+(define (lir-verify-no-x86-physical-regs prog)
+  (let* ((funcs-clause (assq '%lir-functions (cdr prog)))
+         (main-clause (assq '%lir-main (cdr prog)))
+         (funcs (if funcs-clause (cdr funcs-clause) '())))
+    (and
+     (let f-loop ((fs funcs))
+       (if (null? fs)
+           #t
+           (let* ((fn (car fs))
+                  (lbl (if (pair? (cdr fn)) (cadr fn) '%unknown-fn))
+                  (body-clause (assq 'body (cdr fn)))
+                  (body-insts (if body-clause (cdr body-clause) '())))
+             (and (with-verifier-context (list (cons 'phase 'core-lir) (cons 'function lbl))
+                    (lambda () (lir-check-no-x86-physical-regs body-insts lbl)))
+                  (f-loop (cdr fs))))))
+     (if main-clause
+         (let* ((body-clause (assq 'body (cdr main-clause)))
+                (body-insts (if body-clause (cdr body-clause) '())))
+           (with-verifier-context (list (cons 'phase 'core-lir) (cons 'function '%lir-main))
+             (lambda () (lir-check-no-x86-physical-regs body-insts '%lir-main))))
+         #t))))
+
 (define (lir-physical-register-sym? sym)
   (and (symbol? sym)
        (or (memq sym *canonical-lir-registers*)
@@ -1461,6 +1521,7 @@
 (define (validate-core-lir prog)
   (and (validate-lir prog)
        (lir-verify-core-purity prog)
+       (lir-verify-no-x86-physical-regs prog)
        (if (and (>= (verifier-level) 3)
                 (assq 'L_lir_core (nanopass-get-languages)))
            (if (not (nanopass-ast-valid? 'L_lir_core prog))
@@ -1478,6 +1539,7 @@
 (define (validate-mir-ssa prog)
   (and (validate-lir-general prog)
        (lir-verify-core-purity prog)
+       (lir-verify-no-x86-physical-regs prog)
        (if (and (>= (verifier-level) 3)
                 (assq 'L_mir_ssa (nanopass-get-languages)))
            (if (not (nanopass-ast-valid? 'L_mir_ssa prog))
@@ -1642,15 +1704,15 @@
 
 (define (lir-ver-pmov-norm-sym s)
   (case s
-    ((rax) '%rax) ((rbx) '%rbx) ((rcx) '%rcx) ((rdx) '%rdx)
-    ((rsi) '%rsi) ((rdi) '%rdi) ((rbp) '%rbp) ((rsp) '%rsp)
-    ((r8)  '%r8)  ((r9)  '%r9)  ((r10) '%r10) ((r11) '%r11)
-    ((r12) '%r12) ((r13) '%r13) ((r14) '%r14) ((r15) '%r15)
-    ((al)  '%al)  ((bl)  '%bl)  ((cl)  '%cl)  ((dl)  '%dl)
-    ((xmm0) '%xmm0) ((xmm1) '%xmm1) ((xmm2) '%xmm2) ((xmm3) '%xmm3)
-    ((xmm4) '%xmm4) ((xmm5) '%xmm5) ((xmm6) '%xmm6) ((xmm7) '%xmm7)
-    ((xmm8) '%xmm8) ((xmm9) '%xmm9) ((xmm10) '%xmm10) ((xmm11) '%xmm11)
-    ((xmm12) '%xmm12) ((xmm13) '%xmm13) ((xmm14) '%xmm14) ((xmm15) '%xmm15)
+    ((rax %ret) '%rax) ((rbx %tmp2) '%rbx) ((rcx %arg3) '%rcx) ((rdx %arg2) '%rdx)
+    ((rsi %arg1) '%rsi) ((rdi %arg0) '%rdi) ((rbp %fp) '%rbp) ((rsp %sp) '%rsp)
+    ((r8 %arg4)  '%r8)  ((r9 %arg5)  '%r9)  ((r10 %tmp0) '%r10) ((r11 %tmp1) '%r11)
+    ((r12 %hp)   '%r12) ((r13 %env)  '%r13) ((r14 %hlim) '%r14) ((r15 %tmp3) '%r15)
+    ((al %ret8)  '%al)  ((bl)  '%bl)  ((cl)  '%cl)  ((dl)  '%dl)
+    ((xmm0 %f0) '%xmm0) ((xmm1 %f1) '%xmm1) ((xmm2 %f2) '%xmm2) ((xmm3 %f3) '%xmm3)
+    ((xmm4 %f4) '%xmm4) ((xmm5 %f5) '%xmm5) ((xmm6 %f6) '%xmm6) ((xmm7 %f7) '%xmm7)
+    ((xmm8 %f8) '%xmm8) ((xmm9 %f9) '%xmm9) ((xmm10 %f10) '%xmm10) ((xmm11 %f11) '%xmm11)
+    ((xmm12 %f12) '%xmm12) ((xmm13 %f13) '%xmm13) ((xmm14 %f14) '%xmm14) ((xmm15 %f15) '%xmm15)
     (else s)))
 
 (define (lir-ver-pmov-gpr-fam s)
@@ -1692,7 +1754,11 @@
 (define (lir-ver-pmov-is-reg-sym? s)
   (and (symbol? s)
        (or (lir-physical-register-sym? s)
-           (memq s '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+           (memq s '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+                     %tmp0 %tmp1 %tmp2 %tmp3 %hp %hlim %env %fp %sp %ret8
+                     %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+                     %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
+                     %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
                      %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15
                      %al %bl %cl %dl %sil %dil %bpl %spl
                      %r8b %r9b %r10b %r11b %r12b %r13b %r14b %r15b

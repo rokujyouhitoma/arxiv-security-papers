@@ -171,7 +171,7 @@
   (assert-true "safepoint poll lowers to %safepoint-poll in LIR"
                (test-aarch64-tree-contains? lir '(%safepoint-poll)))
   (assert-true "safepoint poll yields #t (111) in LIR"
-               (test-aarch64-tree-contains? lir '(%mov %rax 111)))
+               (test-aarch64-tree-contains? lir '(%mov %ret 111)))
   ;; Phase 2: runtime unlinked -> weak stubs emitted exactly once
   (let ((lines (test-aarch64-capture lir)))
     (assert-true "emitted asm contains ldarb safepoint flag poll"

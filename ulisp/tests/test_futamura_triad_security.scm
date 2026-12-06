@@ -139,8 +139,8 @@
               '(%lir-functions)
               (list '%lir-main
                     '(frame-size 32)
-                    '(body (%mov %rbx 0)
-                           (%load %rax %rbx 0)
+                    '(body (%mov %tmp2 0)
+                           (%load %ret %tmp2 0)
                            (%return)))))
        (vm-res (eval-lir-program-scheme-checked null-prog)))
   (assert-true "3.1 <lir-vm> traps NULL page load (CWE-119)"

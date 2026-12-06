@@ -577,12 +577,17 @@
     ((and (pair? opnd) (or (eq? (car opnd) '%reg) (eq? (car opnd) '%freg))) opnd)
     (else #f)))
 
+(define (%taint-key-equal? k1 k2)
+  (or (equal? k1 k2)
+      (and (symbol? k1) (symbol? k2)
+           (eq? (lir-abstract-reg->x86 k1) (lir-abstract-reg->x86 k2)))))
+
 (define (%taint-opnd-tainted? opnd tainted-list)
   (let ((k (%taint-reg-key opnd)))
     (and k
          (let loop ((xs tainted-list))
            (and (pair? xs)
-                (or (equal? k (car xs))
+                (or (%taint-key-equal? k (car xs))
                     (loop (cdr xs))))))))
 
 (define (%taint-add-reg reg tainted-list)
@@ -598,7 +603,7 @@
         (let loop ((xs tainted-list) (acc '()))
           (if (null? xs)
               (reverse acc)
-              (if (equal? k (car xs))
+              (if (%taint-key-equal? k (car xs))
                   (loop (cdr xs) acc)
                   (loop (cdr xs) (cons (car xs) acc))))))))
 
@@ -633,14 +638,14 @@
                                       (else "")))
                             (new-sinks
                              (if (and (member s-name *taint-sink-c-calls*)
-                                      (or (%taint-opnd-tainted? '%rdi cur-tainted)
-                                          (%taint-opnd-tainted? '%rsi cur-tainted)))
+                                      (or (%taint-opnd-tainted? '%arg0 cur-tainted)
+                                          (%taint-opnd-tainted? '%arg1 cur-tainted)))
                                  (cons inst sinks)
                                  sinks))
                             (next-tainted
                              (if (member s-name *taint-source-c-calls*)
-                                 (%taint-add-reg '%rax cur-tainted)
-                                 (%taint-del-reg '%rax cur-tainted))))
+                                 (%taint-add-reg '%ret cur-tainted)
+                                 (%taint-del-reg '%ret cur-tainted))))
                        (step (cdr xs) next-tainted new-sinks)))
                     ((memq op '(%mov %add %sub %mul %shl %shr %sar %and %or %xor
                                 %load %load-typed %load-byte-zx))

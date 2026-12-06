@@ -18,10 +18,10 @@
 ;;; =======================================================================
 
 (define *lir-pmov-gpr-scratch-pool*
-  '(%r10 %r11 %rax %rdx %rcx %r8 %r9))
+  '(%tmp0 %tmp1 %ret %arg2 %arg3 %arg4 %arg5))
 
 (define *lir-pmov-fpr-scratch-pool*
-  '(%xmm15 %xmm14 %xmm13 %xmm12))
+  '(%f15 %f14 %f13 %f12))
 
 (define (lir-pmov-unwrap-reg x)
   (cond
@@ -36,7 +36,11 @@
 (define (lir-pmov-phys-reg-sym? s)
   (and (symbol? s)
        (case s
-         ((%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+         ((%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+           %tmp0 %tmp1 %tmp2 %tmp3 %hp %hlim %env %fp %sp %ret8
+           %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+           %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
+           %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
            %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15
            %al %bl %cl %dl %sil %dil %bpl %spl
            %r8b %r9b %r10b %r11b %r12b %r13b %r14b %r15b
@@ -57,43 +61,47 @@
 
 (define (lir-pmov-canon-exact-reg r)
   (case r
-    ((%rax rax) '%rax) ((%rbx rbx) '%rbx) ((%rcx rcx) '%rcx) ((%rdx rdx) '%rdx)
-    ((%rsi rsi) '%rsi) ((%rdi rdi) '%rdi) ((%rbp rbp) '%rbp) ((%rsp rsp) '%rsp)
-    ((%r8  r8)  '%r8)  ((%r9  r9)  '%r9)  ((%r10 r10) '%r10) ((%r11 r11) '%r11)
-    ((%r12 r12) '%r12) ((%r13 r13) '%r13) ((%r14 r14) '%r14) ((%r15 r15) '%r15)
+    ((%rax rax %ret)  '%rax) ((%rbx rbx %tmp2) '%rbx) ((%rcx rcx %arg3) '%rcx) ((%rdx rdx %arg2) '%rdx)
+    ((%rsi rsi %arg1) '%rsi) ((%rdi rdi %arg0) '%rdi) ((%rbp rbp %fp)   '%rbp) ((%rsp rsp %sp)   '%rsp)
+    ((%r8  r8  %arg4) '%r8)  ((%r9  r9  %arg5) '%r9)  ((%r10 r10 %tmp0) '%r10) ((%r11 r11 %tmp1) '%r11)
+    ((%r12 r12 %hp)   '%r12) ((%r13 r13 %env)  '%r13) ((%r14 r14 %hlim) '%r14) ((%r15 r15 %tmp3) '%r15)
     ((%eax eax) '%eax) ((%ebx ebx) '%ebx) ((%ecx ecx) '%ecx) ((%edx edx) '%edx)
     ((%esi esi) '%esi) ((%edi edi) '%edi) ((%ebp ebp) '%ebp) ((%esp esp) '%esp)
     ((%r8d r8d) '%r8d) ((%r9d r9d) '%r9d) ((%r10d r10d) '%r10d) ((%r11d r11d) '%r11d)
     ((%r12d r12d) '%r12d) ((%r13d r13d) '%r13d) ((%r14d r14d) '%r14d) ((%r15d r15d) '%r15d)
-    ((%al  al)  '%al)  ((%bl  bl)  '%bl)  ((%cl  cl)  '%cl)  ((%dl  dl)  '%dl)
+    ((%al  al  %ret8) '%al)  ((%bl  bl)  '%bl)  ((%cl  cl)  '%cl)  ((%dl  dl)  '%dl)
     ((%sil sil) '%sil) ((%dil dil) '%dil) ((%bpl bpl) '%bpl) ((%spl spl) '%spl)
     ((%r8b r8b) '%r8b) ((%r9b r9b) '%r9b) ((%r10b r10b) '%r10b) ((%r11b r11b) '%r11b)
     ((%r12b r12b) '%r12b) ((%r13b r13b) '%r13b) ((%r14b r14b) '%r14b) ((%r15b r15b) '%r15b)
-    ((%xmm0 xmm0) '%xmm0) ((%xmm1 xmm1) '%xmm1) ((%xmm2 xmm2) '%xmm2) ((%xmm3 xmm3) '%xmm3)
-    ((%xmm4 xmm4) '%xmm4) ((%xmm5 xmm5) '%xmm5) ((%xmm6 xmm6) '%xmm6) ((%xmm7 xmm7) '%xmm7)
-    ((%xmm8 xmm8) '%xmm8) ((%xmm9 xmm9) '%xmm9) ((%xmm10 xmm10) '%xmm10) ((%xmm11 xmm11) '%xmm11)
-    ((%xmm12 xmm12) '%xmm12) ((%xmm13 xmm13) '%xmm13) ((%xmm14 xmm14) '%xmm14) ((%xmm15 xmm15) '%xmm15)
+    ((%xmm0  xmm0  %f0)  '%xmm0)  ((%xmm1  xmm1  %f1)  '%xmm1)
+    ((%xmm2  xmm2  %f2)  '%xmm2)  ((%xmm3  xmm3  %f3)  '%xmm3)
+    ((%xmm4  xmm4  %f4)  '%xmm4)  ((%xmm5  xmm5  %f5)  '%xmm5)
+    ((%xmm6  xmm6  %f6)  '%xmm6)  ((%xmm7  xmm7  %f7)  '%xmm7)
+    ((%xmm8  xmm8  %f8)  '%xmm8)  ((%xmm9  xmm9  %f9)  '%xmm9)
+    ((%xmm10 xmm10 %f10) '%xmm10) ((%xmm11 xmm11 %f11) '%xmm11)
+    ((%xmm12 xmm12 %f12) '%xmm12) ((%xmm13 xmm13 %f13) '%xmm13)
+    ((%xmm14 xmm14 %f14) '%xmm14) ((%xmm15 xmm15 %f15) '%xmm15)
     (else r)))
 
 (define (lir-pmov-canon-gpr-family r)
   (let ((u (lir-pmov-unwrap-reg r)))
     (case u
-      ((%rax rax %eax eax %al al) '%rax)
-      ((%rbx rbx %ebx ebx %bl bl) '%rbx)
-      ((%rcx rcx %ecx ecx %cl cl) '%rcx)
-      ((%rdx rdx %edx edx %dl dl) '%rdx)
-      ((%rsi rsi %esi esi %sil sil) '%rsi)
-      ((%rdi rdi %edi edi %dil dil) '%rdi)
-      ((%rbp rbp %ebp ebp %bpl bpl) '%rbp)
-      ((%rsp rsp %esp esp %spl spl) '%rsp)
-      ((%r8  r8  %r8d r8d %r8b r8b) '%r8)
-      ((%r9  r9  %r9d r9d %r9b r9b) '%r9)
-      ((%r10 r10 %r10d r10d %r10b r10b) '%r10)
-      ((%r11 r11 %r11d r11d %r11b r11b) '%r11)
-      ((%r12 r12 %r12d r12d %r12b r12b) '%r12)
-      ((%r13 r13 %r13d r13d %r13b r13b) '%r13)
-      ((%r14 r14 %r14d r14d %r14b r14b) '%r14)
-      ((%r15 r15 %r15d r15d %r15b r15b) '%r15)
+      ((%rax rax %eax eax %al al %ret %ret8) '%rax)
+      ((%rbx rbx %ebx ebx %bl bl %tmp2) '%rbx)
+      ((%rcx rcx %ecx ecx %cl cl %arg3) '%rcx)
+      ((%rdx rdx %edx edx %dl dl %arg2) '%rdx)
+      ((%rsi rsi %esi esi %sil sil %arg1) '%rsi)
+      ((%rdi rdi %edi edi %dil dil %arg0) '%rdi)
+      ((%rbp rbp %ebp ebp %bpl bpl %fp) '%rbp)
+      ((%rsp rsp %esp esp %spl spl %sp) '%rsp)
+      ((%r8  r8  %r8d r8d %r8b r8b %arg4) '%r8)
+      ((%r9  r9  %r9d r9d %r9b r9b %arg5) '%r9)
+      ((%r10 r10 %r10d r10d %r10b r10b %tmp0) '%r10)
+      ((%r11 r11 %r11d r11d %r11b r11b %tmp1) '%r11)
+      ((%r12 r12 %r12d r12d %r12b r12b %hp) '%r12)
+      ((%r13 r13 %r13d r13d %r13b r13b %env) '%r13)
+      ((%r14 r14 %r14d r14d %r14b r14b %hlim) '%r14)
+      ((%r15 r15 %r15d r15d %r15b r15b %tmp3) '%r15)
       (else u))))
 
 (define (lir-pmov-gpr-sym? r)

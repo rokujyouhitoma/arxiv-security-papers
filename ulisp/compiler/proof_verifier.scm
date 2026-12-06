@@ -1534,7 +1534,7 @@
          (fuel2 (cons *proof-equiv-max-steps* '()))
          (st1 (proof-sym-exec-block orig-insts (proof-sym-init-state) '() '() fuel1))
          (st2 (proof-sym-exec-block opt-insts (proof-sym-init-state) '() '() fuel2))
-         (r0 (if (pair? obs-regs) (car obs-regs) '%rax))
+         (r0 (if (pair? obs-regs) (car obs-regs) '%ret))
          (e1 (%equiv-expr->lean4 (%sym-reg-ref st1 r0 #f)))
          (e2 (%equiv-expr->lean4 (%sym-reg-ref st2 r0 #f)))
          (nm (if (symbol? thm-name) (symbol->string thm-name) "ulisp_equiv")))
@@ -1567,7 +1567,7 @@
                          (fn-name (if fn-f (cadr fn-f) 'anon))
                          (orig (if orig-f (cadr orig-f) '()))
                          (opt (if opt-f (cadr opt-f) '()))
-                         (obs (if obs-f (cadr obs-f) '(%rax)))
+                         (obs (if obs-f (cadr obs-f) '(%ret)))
                          (cert (if cert-f (cadr cert-f) #f))
                          (facts (if facts-f (cadr facts-f) '())))
                     (if export-lean4?

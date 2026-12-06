@@ -174,13 +174,13 @@
   (register-c-foreign-handler!
    vm 'puts
    (lambda (m)
-     (let ((ptr (vm-get-reg m '%rdi)))
+     (let ((ptr (vm-get-reg m '%arg0)))
        (let loop ((i 0) (acc '()))
          (let ((b (vm-mem-read-u8 m (+ ptr i))))
            (if (= b 0)
                (begin
                  (set! captured (list->string (reverse acc)))
-                 (vm-set-reg! m '%rax i))
+                 (vm-set-reg! m '%ret i))
                (loop (+ i 1) (cons (integer->char b) acc))))))))
   (lir-vm-load! vm lir)
   (lir-vm-run! vm)
@@ -189,7 +189,7 @@
                 captured)
   (assert-equal "4.4 main return value after puts call is 99"
                 99
-                (vm-get-reg vm '%rax)))
+                (vm-get-reg vm '%ret)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 5: Semantic Error Diagnostics (C99-SEMA-001 .. C99-SEMA-005)
@@ -249,7 +249,7 @@ int main(void) {
   (lir-vm-run! vm)
   (assert-equal "6.1b (unsigned int)-1 compares as 0x00000000FFFFFFFF"
                 34
-                (vm-get-reg vm '%rax)))
+                (vm-get-reg vm '%ret)))
 
 ;; 6.2 Deeply nested call-free arithmetic + member + index produces 0 temporary spills
 (let* ((src "
@@ -282,9 +282,9 @@ int main(void) {
                            (count-s (cdr is)
                                     (if (and (pair? in)
                                              (memq (car in) '(%store %store-typed))
-                                             (or (eq? (cadr in) '%rsp)
+                                             (or (eq? (cadr in) '%sp)
                                                  (and (eq? (car in) '%store-typed)
-                                                      (eq? (caddr in) '%rsp))))
+                                                      (eq? (caddr in) '%sp))))
                                         (+ k 1)
                                         k)))))))
   (lir-vm-load! vm opt)
@@ -292,7 +292,7 @@ int main(void) {
   ;; c-3=17, b*17=34, a+34=44, +100 +50 + (4^3=7) = 201
   (assert-equal "6.2a deeply nested call-free expression computes exact value"
                 201
-                (vm-get-reg vm '%rax))
+                (vm-get-reg vm '%ret))
   (assert-true "6.2b eval_deep has zero extra temporary stack spill stores beyond param homes"
                (<= rsp-stores 7)))
 
@@ -319,7 +319,7 @@ int main(void) {
   ;; r1 = 1*1000 + 2*100 + 5*10 + 14 = 1264; r2 = 1234; x = 5 => 2503
   (assert-equal "6.3b multi-arg call preserves left-to-right side effects without spills"
                 2503
-                (vm-get-reg vm '%rax)))
+                (vm-get-reg vm '%ret)))
 
 ;; 6.4 Issue #935: Variable bit shifts (%cl single inst) across 32/64-bit, signed/unsigned, counts 0..63 & CWE-681 upper-bits
 (let* ((src "
@@ -369,7 +369,7 @@ int main(void) {
   (lir-vm-run! vm)
   (assert-equal "6.4c variable shifts compute exact C99 values across 32/64-bit & CWE-681 guard"
                 0
-                (vm-get-reg vm '%rax)))
+                (vm-get-reg vm '%ret)))
 
 ;; 6.5 Issue #936: Omit SysV AMD64 %al setup on prototyped non-variadic external %c-call, keep on variadic & K&R
 (let* ((src "
@@ -450,11 +450,11 @@ int main(void) {
                        (%lir-functions)
                        (%lir-main (frame-size 16)
                                   (body (%inline-asm "movl $42, %0"
-                                                     (:outputs ((%reg %rax) "=r"))
+                                                     (:outputs ((%reg %ret) "=r"))
                                                      (:inputs ())
                                                      (:clobbers ())
                                                      (:volatile? #f))
-                                        (%return %rax)))))
+                                        (%return %ret)))))
        (norm-att-lir (c99-lower-inline-asm-ir raw-att-lir))
        (norm-att-again (c99-lower-inline-asm-ir norm-att-lir))
        (norm-inst (car (cdr (assq 'body (cdr (assq '%lir-main (cdr norm-att-lir))))))))
@@ -478,6 +478,6 @@ int main(void) {
   (lir-vm-run! vm)
   (assert-equal "6.6k C99 -> L_mir_ssa -> L_lir_mach executes on VM with exact sum 55"
                 55
-                (vm-get-reg vm '%rax)))
+                (vm-get-reg vm '%ret)))
 
 (test-end "C99 Sema Core & Integer Subset Core LIR Lowering (Issue #916)")

@@ -147,7 +147,7 @@
 (assert-true "valid %block with parameters and %jump with atomic args"
              (verify-ssa-ast
               '(%block .L_b0 (p0 p1)
-                 (%mov %rax p0)
+                 (%mov %ret p0)
                  (%jump .L_b1 p0 42))))
 
 ;; 5.2 Invalid SSA blocks

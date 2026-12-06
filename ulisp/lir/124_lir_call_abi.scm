@@ -8,7 +8,7 @@
 ;;; and exact GC safepoint registration.
 ;;; =======================================================================
 
-(define *arg-registers* '(%rdi %rsi %rdx %rcx %r8 %r9))
+(define *arg-registers* '(%arg0 %arg1 %arg2 %arg3 %arg4 %arg5))
 
 (define (lir-compile-call proc args si env tail?)
   (let* ((num-args (length args))
@@ -34,14 +34,14 @@
           (begin
             (track-lir-si! curr-si)
             (lir-compile-expr (car as) curr-si env #f)
-            (emit-lir! (list '%store '%rsp curr-si '%rax))
+            (emit-lir! (list '%store '%sp curr-si '%ret))
             (loop (cdr as) (- curr-si 8)))))
 
     (let ((end-args-si (- aligned-si (* num-args 8))))
       (track-lir-si! end-args-si)
       ;; 2. Evaluate procedure expression -> RAX
       (lir-compile-expr proc end-args-si env #f)
-      (emit-lir! '(%mov %r10 %rax))
+      (emit-lir! '(%mov %tmp0 %ret))
 
       (if can-tco?
           ;; --- TAIL CALL OPTIMIZATION (TCO) ---
@@ -51,16 +51,16 @@
                   (if (< i 6)
                       (let ((temp-offset (- aligned-si (* i 8)))
                             (reg (list-ref *arg-registers* i)))
-                        (emit-lir! (list '%load reg '%rsp temp-offset))
+                        (emit-lir! (list '%load reg '%sp temp-offset))
                         (loop (+ i 1)))
                       (let ((temp-offset (- aligned-si (* i 8)))
                             (param-offset (* 8 (- num-args i))))
-                        (emit-lir! (list '%load '%r11 '%rsp temp-offset))
-                        (emit-lir! (list '%store '%rsp param-offset '%r11))
+                        (emit-lir! (list '%load '%tmp1 '%sp temp-offset))
+                        (emit-lir! (list '%store '%sp param-offset '%tmp1))
                         (loop (+ i 1))))))
-            (emit-lir! '(%load %r11 %r10 -1))
-            (emit-lir! (list '%mov '%rax (* num-args 4)))
-            (emit-lir! '(%jump %r11)))
+            (emit-lir! '(%load %tmp1 %tmp0 -1))
+            (emit-lir! (list '%mov '%ret (* num-args 4)))
+            (emit-lir! '(%jump %tmp1)))
 
           ;; --- NON-TAIL CALL ---
           (let* ((bitmap (compute-stackmap-bitmap frame-shift aligned-si args env))
@@ -71,9 +71,9 @@
               (if (and (< i num-args) (< i 6))
                   (let ((temp-offset (- aligned-si (* i 8)))
                         (reg (list-ref *arg-registers* i)))
-                    (emit-lir! (list '%load reg '%rsp temp-offset))
+                    (emit-lir! (list '%load reg '%sp temp-offset))
                     (loop (+ i 1)))))
-            (emit-lir! (list '%mov '%rax (* num-args 4)))
+            (emit-lir! (list '%mov '%ret (* num-args 4)))
             (emit-lir! (list '%call-closure frame-shift safepoint-lbl)))))))
 
 (define (direct-call-simple-arg? arg env)
@@ -103,13 +103,13 @@
      (emit-lir! (list '%mov reg (* arg 4))))
     ((symbol? arg)
      (let ((slot (env-stack-slot? arg env)))
-       (emit-lir! (list '%load reg '%rsp slot))))
+       (emit-lir! (list '%load reg '%sp slot))))
     ((and (pair? arg) (eq? (car arg) '%unbox-fixnum))
      (let ((inner (cadr arg)))
        (if (integer? inner)
            (emit-lir! (list '%mov reg inner))
            (let ((slot (env-stack-slot? inner env)))
-             (emit-lir! (list '%load reg '%rsp slot))))))))
+             (emit-lir! (list '%load reg '%sp slot))))))))
 
 (define (lir-compile-direct-call label args si env tail?)
   (let* ((num-args (length args))
@@ -138,14 +138,14 @@
                   (emit-lir! (list '%jump self-loop-head))
                   (begin
                     (if (not (unboxed-fn? label))
-                        (emit-lir! (list '%mov '%rax (* num-args 4))))
+                        (emit-lir! (list '%mov '%ret (* num-args 4))))
                     (emit-lir! (list '%direct-jump label))))
               (let ((is-unboxed? (unboxed-fn? label)))
                 (if (not is-unboxed?)
                     (let* ((bitmap (compute-stackmap-bitmap frame-shift (- 0 frame-shift) '() env))
                            (safepoint-lbl (new-safepoint-label!)))
                       (record-safepoint! safepoint-lbl frame-shift bitmap)
-                      (emit-lir! (list '%mov '%rax (* num-args 4)))
+                      (emit-lir! (list '%mov '%ret (* num-args 4)))
                       (emit-lir! (list '%direct-call label frame-shift safepoint-lbl)))
                     (emit-lir! (list '%direct-call label frame-shift))))))
         ;; Standard path: Evaluate arguments sequentially into temporary stack slots
@@ -161,7 +161,7 @@
                 (begin
                   (track-lir-si! curr-si)
                   (lir-compile-expr (car as) curr-si env #f)
-                  (emit-lir! (list '%store '%rsp curr-si '%rax))
+                  (emit-lir! (list '%store '%sp curr-si '%ret))
                   (loop (cdr as) (- curr-si 8)))))
 
           (if can-tco?
@@ -172,18 +172,18 @@
                       (if (< i 6)
                           (let ((temp-offset (- aligned-si (* i 8)))
                                 (reg (list-ref *arg-registers* i)))
-                            (emit-lir! (list '%load reg '%rsp temp-offset))
+                            (emit-lir! (list '%load reg '%sp temp-offset))
                             (loop (+ i 1)))
                           (let ((temp-offset (- aligned-si (* i 8)))
                                 (param-offset (* 8 (- num-args i))))
-                            (emit-lir! (list '%load '%r11 '%rsp temp-offset))
-                            (emit-lir! (list '%store '%rsp param-offset '%r11))
+                            (emit-lir! (list '%load '%tmp1 '%sp temp-offset))
+                            (emit-lir! (list '%store '%sp param-offset '%tmp1))
                             (loop (+ i 1))))))
                 (if (and self-loop-head (= cur-num-params num-args))
                     (emit-lir! (list '%jump self-loop-head))
                     (begin
                       (if (not (unboxed-fn? label))
-                          (emit-lir! (list '%mov '%rax (* num-args 4))))
+                          (emit-lir! (list '%mov '%ret (* num-args 4))))
                       (emit-lir! (list '%direct-jump label)))))
 
               ;; --- NON-TAIL DIRECT CALL ---
@@ -197,9 +197,9 @@
                         (if (and (< i num-args) (< i 6))
                             (let ((temp-offset (- aligned-si (* i 8)))
                                   (reg (list-ref *arg-registers* i)))
-                              (emit-lir! (list '%load reg '%rsp temp-offset))
+                              (emit-lir! (list '%load reg '%sp temp-offset))
                               (loop (+ i 1)))))
-                      (emit-lir! (list '%mov '%rax (* num-args 4)))
+                      (emit-lir! (list '%mov '%ret (* num-args 4)))
                       (emit-lir! (list '%direct-call label frame-shift safepoint-lbl)))
                     (begin
                       ;; Load register arguments (0..min(num-args, 6)-1)
@@ -207,7 +207,7 @@
                         (if (and (< i num-args) (< i 6))
                             (let ((temp-offset (- aligned-si (* i 8)))
                                   (reg (list-ref *arg-registers* i)))
-                              (emit-lir! (list '%load reg '%rsp temp-offset))
+                              (emit-lir! (list '%load reg '%sp temp-offset))
                               (loop (+ i 1)))))
                       (emit-lir! (list '%direct-call label frame-shift))))))))))
 
@@ -263,26 +263,26 @@
                 (begin
                   (if (integer? expr)
                       (begin
-                        (emit-lir! (list '%mov '%rax expr))
-                        (emit-lir! '(%sitofp %xmm0 %rax)))
+                        (emit-lir! (list '%mov '%ret expr))
+                        (emit-lir! '(%sitofp %f0 %ret)))
                       (begin
-                        (emit-lir! (list '%mov '%rax (inexact->exact (round (* expr 1000000)))))
-                        (emit-lir! '(%sitofp %xmm0 %rax))))
-                  (emit-lir! (list '%store-typed 'f64 '%rsp curr-si '%xmm0)))
+                        (emit-lir! (list '%mov '%ret (inexact->exact (round (* expr 1000000)))))
+                        (emit-lir! '(%sitofp %f0 %ret))))
+                  (emit-lir! (list '%store-typed 'f64 '%sp curr-si '%f0)))
                 (begin
                   (lir-compile-expr expr curr-si env #f)
                   (cond
                     ((memq ty '(string cstr))
-                     (emit-lir! '(%sub %rax 3))
-                     (emit-lir! (list '%store '%rsp curr-si '%rax)))
+                     (emit-lir! '(%sub %ret 3))
+                     (emit-lir! (list '%store '%sp curr-si '%ret)))
                     ((eq? ty 'fixnum)
-                     (emit-lir! '(%sar %rax 2))
-                     (emit-lir! (list '%store '%rsp curr-si '%rax)))
+                     (emit-lir! '(%sar %ret 2))
+                     (emit-lir! (list '%store '%sp curr-si '%ret)))
                     ((arg-type-float? ty)
-                     (emit-lir! '(%unbox-flonum %xmm0 %rax))
-                     (emit-lir! (list '%store-typed 'f64 '%rsp curr-si '%xmm0)))
+                     (emit-lir! '(%unbox-flonum %f0 %ret))
+                     (emit-lir! (list '%store-typed 'f64 '%sp curr-si '%f0)))
                     (else
-                     (emit-lir! (list '%store '%rsp curr-si '%rax))))))
+                     (emit-lir! (list '%store '%sp curr-si '%ret))))))
             (loop (cdr as) (cdr types) (- curr-si 8) (+ i 1)))))
 
     (let* ((end-si (- aligned-si (* num-args 8)))
@@ -302,11 +302,11 @@
                     (track-lir-si! target-slot)
                     (if (arg-type-float? ty)
                         (begin
-                          (emit-lir! (list '%load-typed 'f64 '%xmm0 '%rsp temp-slot))
-                          (emit-lir! (list '%store-typed 'f64 '%rsp target-slot '%xmm0)))
+                          (emit-lir! (list '%load-typed 'f64 '%f0 '%sp temp-slot))
+                          (emit-lir! (list '%store-typed 'f64 '%sp target-slot '%f0)))
                         (begin
-                          (emit-lir! (list '%load '%r11 '%rsp temp-slot))
-                          (emit-lir! (list '%store '%rsp target-slot '%r11))))))
+                          (emit-lir! (list '%load '%tmp1 '%sp temp-slot))
+                          (emit-lir! (list '%store '%sp target-slot '%tmp1))))))
               (loop (cdr locs)))))
 
       ;; 3. Load register arguments (GPR and XMM)
@@ -318,15 +318,15 @@
                  (let* ((idx (abi-arg-loc-index loc))
                         (temp-slot (- aligned-si (* idx 8)))
                         (reg (abi-arg-loc-target loc)))
-                   (emit-lir! (list '%load reg '%rsp temp-slot))))
+                   (emit-lir! (list '%load reg '%sp temp-slot))))
                 ((eq? (abi-arg-loc-kind loc) 'xmm)
                  (let* ((idx (abi-arg-loc-index loc))
                         (temp-slot (- aligned-si (* idx 8)))
                         (reg (abi-arg-loc-target loc))
                         (ty (abi-arg-loc-type loc)))
                    (if (eq? ty 'f32)
-                       (emit-lir! (list '%load-typed 'f32 reg '%rsp temp-slot))
-                       (emit-lir! (list '%load-typed 'f64 reg '%rsp temp-slot))))))
+                       (emit-lir! (list '%load-typed 'f32 reg '%sp temp-slot))
+                       (emit-lir! (list '%load-typed 'f64 reg '%sp temp-slot))))))
               (loop (cdr locs)))))
 
       ;; 4. Emit foreign call instruction
@@ -339,12 +339,12 @@
       ;; 5. Handle return value
       (cond
         ((eq? return-type 'void)
-         (emit-lir! '(%mov %rax 63)))
+         (emit-lir! '(%mov %ret 63)))
         ((arg-type-float? return-type)
-         (emit-lir! '(%alloc %rax 16 3))
-         (emit-lir! '(%store-typed f64 %rax 8 %xmm0)))
+         (emit-lir! '(%alloc %ret 16 3))
+         (emit-lir! '(%store-typed f64 %ret 8 %f0)))
         ((memq return-type '(fixnum int))
-         (emit-lir! '(%shl %rax 2)))
+         (emit-lir! '(%shl %ret 2)))
         (else #t)))))
 
 (define (lir-compile-c-call expr si env tail?)

@@ -262,17 +262,17 @@
        (var-fn (assq 'L_var (map cdr (cdr (assq '%lir-functions (cdr lir-var))))))
        (var-body (cdr (assq 'body (cdr var-fn)))))
   (assert-false "plain function omits (%store %rsp -8 %r10)"
-                (pair? (filter (lambda (i) (equal? i '(%store %rsp -8 %r10))) plain-body)))
+                (pair? (filter (lambda (i) (equal? i '(%store %sp -8 %tmp0))) plain-body)))
   (assert-false "plain function omits (%store %rsp -16 %rax)"
-                (pair? (filter (lambda (i) (equal? i '(%store %rsp -16 %rax))) plain-body)))
+                (pair? (filter (lambda (i) (equal? i '(%store %sp -16 %ret))) plain-body)))
   (assert-true "closure function referencing %self emits (%store %rsp -8 %r10)"
-               (pair? (filter (lambda (i) (equal? i '(%store %rsp -8 %r10))) self-body)))
+               (pair? (filter (lambda (i) (equal? i '(%store %sp -8 %tmp0))) self-body)))
   (assert-false "closure function without %num-args omits (%store %rsp -16 %rax)"
-                (pair? (filter (lambda (i) (equal? i '(%store %rsp -16 %rax))) self-body)))
+                (pair? (filter (lambda (i) (equal? i '(%store %sp -16 %ret))) self-body)))
   (assert-true "variadic function referencing %num-args emits (%store %rsp -16 %rax)"
-               (pair? (filter (lambda (i) (equal? i '(%store %rsp -16 %rax))) var-body)))
+               (pair? (filter (lambda (i) (equal? i '(%store %sp -16 %ret))) var-body)))
   (assert-false "variadic function without %self omits (%store %rsp -8 %r10)"
-                (pair? (filter (lambda (i) (equal? i '(%store %rsp -8 %r10))) var-body))))
+                (pair? (filter (lambda (i) (equal? i '(%store %sp -8 %tmp0))) var-body))))
 
 (newline)
 ;;; Test Group 10: Static Quoted Constants in .rodata (Issue #959)

@@ -106,15 +106,15 @@
 
 (let* ((tainted-insts
         '((%c-call "gets" 0)
-          (%add %rbx %rax 8)
-          (%store (%mem %rdi 0) %rbx)))
+          (%add %tmp2 %ret 8)
+          (%store (%mem %arg0 0) %tmp2)))
        (res (sast-analyze-mir-taint tainted-insts))
        (tainted-regs (car res))
        (sinks (cadr res)))
   (assert-true "2.1 %rax tainted by %c-call gets"
-               (pair? (memq '%rax tainted-regs)))
+               (pair? (memq '%ret tainted-regs)))
   (assert-true "2.2 %rbx tainted via %add propagation"
-               (pair? (memq '%rbx tainted-regs)))
+               (pair? (memq '%tmp2 tainted-regs)))
   (assert-equal "2.3 Tainted %store sink captured"
                 1
                 (length sinks))
@@ -123,7 +123,7 @@
                 (sast-needs-instrumentation? (car sinks) 'unsafe_fn tainted-regs)))
 
 ;; Clean untainted sealed form needs zero instrumentation (CWE-345 check passes)
-(let* ((inner '(%store (%mem %rdi 0) %r8))
+(let* ((inner '(%store (%mem %arg0 0) %arg4))
        (sealed (proof-make-seal '(bounds-safe) inner)))
   (assert-equal "2.5 Untainted proof-sealed op gets zero-overhead instrumentation=#f"
                 #f
@@ -131,7 +131,7 @@
 
 ;; Forged %proof-seal must fail-closed (instrumentation=#t) & increment proof-error-count (CWE-345/807)
 (let* ((prev-errs (proof-error-count))
-       (forged-form (list '%proof-seal (vector '%proof-seal-cap) '(bounds-safe) '(%store (%mem %rdi 0) %r8)))
+       (forged-form (list '%proof-seal (vector '%proof-seal-cap) '(bounds-safe) '(%store (%mem %arg0 0) %arg4)))
        (needs-inst? (sast-needs-instrumentation? forged-form 'forged_fn '())))
   (assert-equal "2.6a Forged *proof-seal-cap* fails closed (instrumentation=#t)"
                 #t
@@ -149,8 +149,8 @@
             (frame-size 32)
             (body
               (%c-call "getenv" 0)
-              (%mov %rsi %rax)
-              (%store (%mem %rdi 0) %rsi)
+              (%mov %arg1 %ret)
+              (%store (%mem %arg0 0) %arg1)
               (%return 0))))
          (%lir-main (frame-size 0) (%return 0)))))
   (assert-equal "2.7 sast-audit-lir-program rejects tainted FFI sink"
@@ -167,9 +167,9 @@
           (%lir-function safe_add ()
             (frame-size 16)
             (body
-              (%mov %rax %rdi)
-              (%add %rax %rsi)
-              (%return %rax))))
+              (%mov %ret %arg0)
+              (%add %ret %arg1)
+              (%return %ret))))
          (%lir-main (frame-size 0) (%return 0)))))
   (assert-equal "2.9 Clean LIR passes sast-audit-lir-program with 0 false positives"
                 #t

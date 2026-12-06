@@ -171,44 +171,44 @@
 (display "\n--- Group 4: Boxing Code Generators & Context Safety ---\n")
 
 (assert-equal "4.1 scheme-standard box-fixnum same/different reg"
-              (list '((%shl %rax 2))
-                    '((%mov %rax %rcx) (%shl %rax 2)))
-              (list (repr-emit-box-fixnum '%rax '%rax 'scheme-standard)
-                    (repr-emit-box-fixnum '%rax '%rcx 'scheme-standard)))
+              (list '((%shl %ret 2))
+                    '((%mov %ret %arg3) (%shl %ret 2)))
+              (list (repr-emit-box-fixnum '%ret '%ret 'scheme-standard)
+                    (repr-emit-box-fixnum '%ret '%arg3 'scheme-standard)))
 
 (assert-equal "4.2 scheme-standard unbox-fixnum same/different reg"
-              (list '((%sar %rax 2))
-                    '((%mov %rax %rcx) (%sar %rax 2)))
-              (list (repr-emit-unbox-fixnum '%rax '%rax 'scheme-standard)
-                    (repr-emit-unbox-fixnum '%rax '%rcx 'scheme-standard)))
+              (list '((%sar %ret 2))
+                    '((%mov %ret %arg3) (%sar %ret 2)))
+              (list (repr-emit-unbox-fixnum '%ret '%ret 'scheme-standard)
+                    (repr-emit-unbox-fixnum '%ret '%arg3 'scheme-standard)))
 
 (assert-equal "4.3 c-unboxed box/unbox fixnum (zero shifts)"
               (list '()
-                    '((%mov %rax %rcx))
+                    '((%mov %ret %arg3))
                     '()
-                    '((%mov %rax %rcx)))
-              (list (repr-emit-box-fixnum '%rax '%rax 'c-unboxed)
-                    (repr-emit-box-fixnum '%rax '%rcx 'c-unboxed)
-                    (repr-emit-unbox-fixnum '%rax '%rax 'c-unboxed)
-                    (repr-emit-unbox-fixnum '%rax '%rcx 'c-unboxed)))
+                    '((%mov %ret %arg3)))
+              (list (repr-emit-box-fixnum '%ret '%ret 'c-unboxed)
+                    (repr-emit-box-fixnum '%ret '%arg3 'c-unboxed)
+                    (repr-emit-unbox-fixnum '%ret '%ret 'c-unboxed)
+                    (repr-emit-unbox-fixnum '%ret '%arg3 'c-unboxed)))
 
 (assert-equal "4.4 custom-1bit box/unbox fixnum (shift 1 + bit-or tag 1)"
-              (list '((%shl %rax 1) (%bit-or %rax 1))
-                    '((%sar %rax 1)))
-              (list (repr-emit-box-fixnum '%rax '%rax 'custom-1bit)
-                    (repr-emit-unbox-fixnum '%rax '%rax 'custom-1bit)))
+              (list '((%shl %ret 1) (%bit-or %ret 1))
+                    '((%sar %ret 1)))
+              (list (repr-emit-box-fixnum '%ret '%ret 'custom-1bit)
+                    (repr-emit-unbox-fixnum '%ret '%ret 'custom-1bit)))
 
 (assert-equal "4.5 scheme-standard vs c-unboxed flonum box/unbox"
-              (list '((%mov %rax %r12) (%add %rax 11) (%add %r12 16) (%store-typed f64 %rax -3 %xmm0))
-                    '((%load-typed f64 %xmm0 %rax -3))
-                    '((%fmov %rax %xmm0))
-                    '((%fmov %xmm0 %rax))
+              (list '((%mov %ret %hp) (%add %ret 11) (%add %hp 16) (%store-typed f64 %ret -3 %f0))
+                    '((%load-typed f64 %f0 %ret -3))
+                    '((%fmov %ret %f0))
+                    '((%fmov %f0 %ret))
                     '())
-              (list (repr-emit-box-flonum '%rax '%xmm0 'scheme-standard)
-                    (repr-emit-unbox-flonum '%xmm0 '%rax 'scheme-standard)
-                    (repr-emit-box-flonum '%rax '%xmm0 'c-unboxed)
-                    (repr-emit-unbox-flonum '%xmm0 '%rax 'c-unboxed)
-                    (repr-emit-box-flonum '%xmm0 '%xmm0 'c-unboxed)))
+              (list (repr-emit-box-flonum '%ret '%f0 'scheme-standard)
+                    (repr-emit-unbox-flonum '%f0 '%ret 'scheme-standard)
+                    (repr-emit-box-flonum '%ret '%f0 'c-unboxed)
+                    (repr-emit-unbox-flonum '%f0 '%ret 'c-unboxed)
+                    (repr-emit-box-flonum '%f0 '%f0 'c-unboxed)))
 
 ;; THREAT-836-4: Verify with-value-repr restores active context even on exception
 (guard (ex (else #t))
@@ -254,25 +254,25 @@
       (reverse (car *lir-instructions*)))))
 
 (assert-equal "5.3 Pass 129 car offset derives from value-repr (-1 vs 0)"
-              (list '((%load %rax %rsp -8) (%load %rax %rax -1))
-                    '((%load %rax %rsp -8) (%load %rax %rax 0)))
+              (list '((%load %ret %sp -8) (%load %ret %ret -1))
+                    '((%load %ret %sp -8) (%load %ret %ret 0)))
               (list (capture-unary-lir 'scheme-standard 'car 'x)
                     (capture-unary-lir 'c-unboxed 'car 'x)))
 
 (assert-equal "5.4 Pass 129 fxadd1 step derives from value-repr (4 vs 1)"
-              (list '((%load %rax %rsp -8) (%add %rax 4))
-                    '((%load %rax %rsp -8) (%add %rax 1)))
+              (list '((%load %ret %sp -8) (%add %ret 4))
+                    '((%load %ret %sp -8) (%add %ret 1)))
               (list (capture-unary-lir 'scheme-standard 'fxadd1 'x)
                     (capture-unary-lir 'c-unboxed 'fxadd1 'x)))
 
 ;; 5.5 Pass 131 lowering under scheme-standard vs c-unboxed + Reference VM execution
 (define managed-arith-prog
   (make-repr-test-prog
-    '((%mov %rax 10)
-      (%mov %rbx 32)
-      (%add %rax %rbx)
-      (%box-fixnum %rax %rax)
-      (%return %rax))))
+    '((%mov %ret 10)
+      (%mov %tmp2 32)
+      (%add %ret %tmp2)
+      (%box-fixnum %ret %ret)
+      (%return %ret))))
 
 (define lowered-scheme-prog
   (with-value-repr 'scheme-standard

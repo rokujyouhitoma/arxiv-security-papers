@@ -178,10 +178,10 @@
        (vmap (allocate-lir-registers vars-6)))
   (assert-equal "6.1 vmap allocated for 6 variables" 6 (length vmap))
   ;; First 4 variables must receive hardware registers
-  (assert-equal "6.2 v1 gets %rax" '%rax (cdr (assq 'v1 vmap)))
-  (assert-equal "6.3 v2 gets %rdx" '%rdx (cdr (assq 'v2 vmap)))
-  (assert-equal "6.4 v3 gets %rcx" '%rcx (cdr (assq 'v3 vmap)))
-  (assert-equal "6.5 v4 gets %r10" '%r10 (cdr (assq 'v4 vmap)))
+  (assert-equal "6.2 v1 gets %rax" '%ret (cdr (assq 'v1 vmap)))
+  (assert-equal "6.3 v2 gets %rdx" '%arg2 (cdr (assq 'v2 vmap)))
+  (assert-equal "6.4 v3 gets %rcx" '%arg3 (cdr (assq 'v3 vmap)))
+  (assert-equal "6.5 v4 gets %r10" '%tmp0 (cdr (assq 'v4 vmap)))
   ;; 5th and 6th variables must spill to stack
   (assert-equal "6.6 v5 spilled to (%stack -16)" '(%stack -16) (cdr (assq 'v5 vmap)))
   (assert-equal "6.7 v6 spilled to (%stack -24)" '(%stack -24) (cdr (assq 'v6 vmap))))

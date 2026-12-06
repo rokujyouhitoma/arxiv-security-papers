@@ -21,26 +21,26 @@
           (strings ())
           (stackmaps ())
           (%lir-functions
-           (%lir-function .calc (%rdi %rsi)
+           (%lir-function .calc (%arg0 %arg1)
              (frame-size 16)
              (body
-              (%mov %rax %rdi)
-              (%add %rax %rsi)
-              (%imul %rax 2)
-              (%cmp %rdi 0)
+              (%mov %ret %arg0)
+              (%add %ret %arg1)
+              (%imul %ret 2)
+              (%cmp %arg0 0)
               (%jump-cond jg .L_pos)
-              (%sub %rax 3)
-              (%return %rax)
+              (%sub %ret 3)
+              (%return %ret)
               (%label .L_pos)
-              (%add %rax 5)
-              (%return %rax))))
+              (%add %ret 5)
+              (%return %ret))))
           (%lir-main
            (frame-size 0)
            (body
-            (%mov %rdi 10)
-            (%mov %rsi 4)
+            (%mov %arg0 10)
+            (%mov %arg1 4)
             (%direct-call .calc 0)
-            (%return %rax)))))
+            (%return %ret)))))
        ;; Run SSA + MIR opt + Mach lowering + Branch Fusion + Peephole fixpoint via pass_manager
        (mir0 (run-single-pass (lookup-pass 'pass-132-mir-ssa) sample-core #f #f))
        (mir1 (run-single-pass (lookup-pass 'pass-132a-mir-sccp) mir0 #f #f))
@@ -108,18 +108,18 @@
           (strings ())
           (stackmaps ())
           (%lir-functions
-           (%lir-function .f (%rdi)
+           (%lir-function .f (%arg0)
              (frame-size 0)
              (body
-              (%mov %rax %rdi)
-              (%add %rax 1)
-              (%return %rax))))
+              (%mov %ret %arg0)
+              (%add %ret 1)
+              (%return %ret))))
           (%lir-main
            (frame-size 0)
            (body
-            (%mov %rdi 41)
+            (%mov %arg0 41)
             (%direct-call .f 0)
-            (%return %rax)))))
+            (%return %ret)))))
        (buggy-const-desc
         (make-pass-descriptor
          'pass-133a-buggy-test
@@ -131,18 +131,18 @@
              (strings ())
              (stackmaps ())
              (%lir-functions
-              (%lir-function .f (%rdi)
+              (%lir-function .f (%arg0)
                 (frame-size 0)
                 (body
-                 (%mov %rax %rdi)
-                 (%add %rax 2)
-                 (%return %rax))))
+                 (%mov %ret %arg0)
+                 (%add %ret 2)
+                 (%return %ret))))
              (%lir-main
               (frame-size 0)
               (body
-               (%mov %rdi 41)
+               (%mov %arg0 41)
                (%direct-call .f 0)
-               (%return %rax)))))
+               (%return %ret)))))
          #f 'L_lir_core 'L_lir_core '() #f))
        (src-prog2
         '(%lir-program
@@ -152,8 +152,8 @@
           (%lir-main
            (frame-size 0)
            (body
-            (%mov %rax 10)
-            (%return %rax)))))
+            (%mov %ret 10)
+            (%return %ret)))))
        (buggy-ub-desc
         (make-pass-descriptor
          'pass-132a-buggy-ub
@@ -168,11 +168,11 @@
              (%lir-main
               (frame-size 0)
               (body
-               (%mov %rax 10)
-               (%mov %rbx 0)
+               (%mov %ret 10)
+               (%mov %tmp2 0)
                (%cqo)
-               (%idiv %rbx)
-               (%return %rax)))))
+               (%idiv %tmp2)
+               (%return %ret)))))
          #f 'L_lir_core 'L_lir_core '() #f)))
   (set-car! *compiler-abort-on-error* #f)
   (set-car! *compiler-suppress-diagnostics* #t)

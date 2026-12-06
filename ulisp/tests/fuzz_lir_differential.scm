@@ -69,65 +69,65 @@
 
 ;; 1.1 %add
 (emit-fuzz-pair "alu_add_basic"
-  '((%mov %rax 123)
-    (%mov %rbx 456)
-    (%add %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 123)
+    (%mov %tmp2 456)
+    (%add %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 1.2 %sub
 (emit-fuzz-pair "alu_sub_negative"
-  '((%mov %rax 100)
-    (%mov %rbx 350)
-    (%sub %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 100)
+    (%mov %tmp2 350)
+    (%sub %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 1.3 %imul
 (emit-fuzz-pair "alu_imul_basic"
-  '((%mov %rax -15)
-    (%mov %rbx 12)
-    (%imul %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -15)
+    (%mov %tmp2 12)
+    (%imul %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 1.4 %neg
 (emit-fuzz-pair "alu_neg_basic"
-  '((%mov %rax 42)
-    (%neg %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 42)
+    (%neg %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 1.5 %not (bitwise NOT)
 (emit-fuzz-pair "alu_not_zero"
-  '((%mov %rax 0)
-    (%not %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 0)
+    (%not %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 (emit-fuzz-pair "alu_not_pattern"
-  '((%mov %rax 15)
-    (%not %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 15)
+    (%not %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 1.6 %bit-and, %bit-or, %bit-xor
 (emit-fuzz-pair "alu_bit_ops"
-  '((%mov %rax 255)
-    (%bit-and %rax 170)
-    (%bit-or %rax 5)
-    (%bit-xor %rax 255)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 255)
+    (%bit-and %ret 170)
+    (%bit-or %ret 5)
+    (%bit-xor %ret 255)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 1.7 Shifts (%shl, %shr, %sar)
 (emit-fuzz-pair "alu_shifts"
-  '((%mov %rax 1)
-    (%shl %rax 8)
-    (%mov %rbx -16)
-    (%sar %rbx 2)
-    (%add %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 1)
+    (%shl %ret 8)
+    (%mov %tmp2 -16)
+    (%sar %tmp2 2)
+    (%add %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;;; -----------------------------------------------------------------------
@@ -137,61 +137,61 @@
 
 ;; 2.1 %add-overflow (no overflow)
 (emit-fuzz-pair "of_add_no_overflow"
-  '((%mov %rax 500)
-    (%mov %rbx 300)
-    (%add-overflow %rax %rdx %rax %rbx)
+  '((%mov %ret 500)
+    (%mov %tmp2 300)
+    (%add-overflow %ret %arg2 %ret %tmp2)
     ;; Return res + (flag * 1000) -> 800
-    (%imul %rdx 1000)
-    (%add %rax %rdx)
-    (%box-fixnum %rax %rax)
+    (%imul %arg2 1000)
+    (%add %ret %arg2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 2.2 %add-overflow (overflow)
 (emit-fuzz-pair "of_add_with_overflow"
-  '((%mov %rax 9223372036854775807)
-    (%mov %rbx 1)
-    (%add-overflow %rax %rdx %rax %rbx)
+  '((%mov %ret 9223372036854775807)
+    (%mov %tmp2 1)
+    (%add-overflow %ret %arg2 %ret %tmp2)
     ;; Return flag (should be 1)
-    (%mov %rax %rdx)
-    (%box-fixnum %rax %rax)
+    (%mov %ret %arg2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 2.3 %sub-overflow (no overflow)
 (emit-fuzz-pair "of_sub_no_overflow"
-  '((%mov %rax 500)
-    (%mov %rbx 200)
-    (%sub-overflow %rax %rdx %rax %rbx)
-    (%imul %rdx 1000)
-    (%add %rax %rdx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 500)
+    (%mov %tmp2 200)
+    (%sub-overflow %ret %arg2 %ret %tmp2)
+    (%imul %arg2 1000)
+    (%add %ret %arg2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 2.4 %sub-overflow (overflow)
 (emit-fuzz-pair "of_sub_with_overflow"
-  '((%mov %rax -9223372036854775808)
-    (%mov %rbx 1)
-    (%sub-overflow %rax %rdx %rax %rbx)
-    (%mov %rax %rdx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -9223372036854775808)
+    (%mov %tmp2 1)
+    (%sub-overflow %ret %arg2 %ret %tmp2)
+    (%mov %ret %arg2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 2.5 %mul-overflow (no overflow)
 (emit-fuzz-pair "of_mul_no_overflow"
-  '((%mov %rax 25)
-    (%mov %rbx 4)
-    (%mul-overflow %rax %rdx %rax %rbx)
-    (%imul %rdx 1000)
-    (%add %rax %rdx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 25)
+    (%mov %tmp2 4)
+    (%mul-overflow %ret %arg2 %ret %tmp2)
+    (%imul %arg2 1000)
+    (%add %ret %arg2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 2.6 %mul-overflow (overflow)
 (emit-fuzz-pair "of_mul_with_overflow"
-  '((%mov %rax 4611686018427387904)
-    (%mov %rbx 4)
-    (%mul-overflow %rax %rdx %rax %rbx)
-    (%mov %rax %rdx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 4611686018427387904)
+    (%mov %tmp2 4)
+    (%mul-overflow %ret %arg2 %ret %tmp2)
+    (%mov %ret %arg2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;;; -----------------------------------------------------------------------
@@ -201,64 +201,64 @@
 
 ;; 3.1 %udiv
 (emit-fuzz-pair "unsigned_udiv"
-  '((%mov %rax 100)
-    (%mov %rbx 7)
-    (%udiv %rax %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 100)
+    (%mov %tmp2 7)
+    (%udiv %ret %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 3.2 %urem
 (emit-fuzz-pair "unsigned_urem"
-  '((%mov %rax 100)
-    (%mov %rbx 7)
-    (%urem %rax %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 100)
+    (%mov %tmp2 7)
+    (%urem %ret %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 3.3 %set-boolean setb (10 < -1 unsigned -> #t)
 (emit-fuzz-pair "unsigned_setb_true"
-  '((%mov %rax 10)
-    (%mov %rbx -1)
-    (%cmp %rax %rbx)
-    (%set-boolean %rax "setb")
+  '((%mov %ret 10)
+    (%mov %tmp2 -1)
+    (%cmp %ret %tmp2)
+    (%set-boolean %ret "setb")
     (%return)))
 
 ;; 3.4 %set-boolean seta (10 > -1 unsigned -> #f)
 (emit-fuzz-pair "unsigned_seta_false"
-  '((%mov %rax 10)
-    (%mov %rbx -1)
-    (%cmp %rax %rbx)
-    (%set-boolean %rax "seta")
+  '((%mov %ret 10)
+    (%mov %tmp2 -1)
+    (%cmp %ret %tmp2)
+    (%set-boolean %ret "seta")
     (%return)))
 
 ;; 3.5 %set-boolean setae (20 >= 20 unsigned -> #t)
 (emit-fuzz-pair "unsigned_setae_true"
-  '((%mov %rax 20)
-    (%mov %rbx 20)
-    (%cmp %rax %rbx)
-    (%set-boolean %rax "setae")
+  '((%mov %ret 20)
+    (%mov %tmp2 20)
+    (%cmp %ret %tmp2)
+    (%set-boolean %ret "setae")
     (%return)))
 
 ;; 3.6 %set-boolean setbe (25 <= 20 unsigned -> #f)
 (emit-fuzz-pair "unsigned_setbe_false"
-  '((%mov %rax 25)
-    (%mov %rbx 20)
-    (%cmp %rax %rbx)
-    (%set-boolean %rax "setbe")
+  '((%mov %ret 25)
+    (%mov %tmp2 20)
+    (%cmp %ret %tmp2)
+    (%set-boolean %ret "setbe")
     (%return)))
 
 ;; 3.7 %jump-cond jb
 (emit-fuzz-pair "unsigned_branch_jb"
-  '((%mov %rax 5)
-    (%mov %rbx -1)
-    (%cmp %rax %rbx)
+  '((%mov %ret 5)
+    (%mov %tmp2 -1)
+    (%cmp %ret %tmp2)
     (%jump-cond "jb" lbl_below)
-    (%mov %rax 100)
-    (%box-fixnum %rax %rax)
+    (%mov %ret 100)
+    (%box-fixnum %ret %ret)
     (%return)
     (%label lbl_below)
-    (%mov %rax 200)
-    (%box-fixnum %rax %rax)
+    (%mov %ret 200)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;;; -----------------------------------------------------------------------
@@ -268,63 +268,63 @@
 
 ;; 4.1 %trunc i8 / u8 (-5 -> 251)
 (emit-fuzz-pair "conv_trunc_i8"
-  '((%mov %rax -5)
-    (%trunc i8 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -5)
+    (%trunc i8 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 (emit-fuzz-pair "conv_trunc_u8"
-  '((%mov %rax -5)
-    (%trunc u8 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -5)
+    (%trunc u8 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 4.2 %trunc i16 / u16 (-100 -> 65436)
 (emit-fuzz-pair "conv_trunc_i16"
-  '((%mov %rax -100)
-    (%trunc i16 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -100)
+    (%trunc i16 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 (emit-fuzz-pair "conv_trunc_u16"
-  '((%mov %rax -100)
-    (%trunc u16 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -100)
+    (%trunc u16 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 4.3 %trunc i32 / u32 (-100 -> 4294967196)
 (emit-fuzz-pair "conv_trunc_i32"
-  '((%mov %rax -100)
-    (%trunc i32 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -100)
+    (%trunc i32 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 4.4 %zext u8
 (emit-fuzz-pair "conv_zext_u8"
-  '((%mov %rax 200)
-    (%zext u8 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 200)
+    (%zext u8 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 4.5 %sext i8 (251 -> -5)
 (emit-fuzz-pair "conv_sext_i8"
-  '((%mov %rax 251)
-    (%sext i8 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 251)
+    (%sext i8 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 4.6 %sext i16 (65436 -> -100)
 (emit-fuzz-pair "conv_sext_i16"
-  '((%mov %rax 65436)
-    (%sext i16 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 65436)
+    (%sext i16 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 4.7 %sext i32 (4294967196 -> -100)
 (emit-fuzz-pair "conv_sext_i32"
-  '((%mov %rax 4294967196)
-    (%sext i32 %rax %rax)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 4294967196)
+    (%sext i32 %ret %ret)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;;; -----------------------------------------------------------------------
@@ -334,75 +334,75 @@
 
 ;; 5.1 i8 load/store (sign extension)
 (emit-fuzz-pair "mem_i8_store_load"
-  '((%mov %rax -42)
-    (%store-typed i8 %rsp -8 %rax)
-    (%load-typed i8 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -42)
+    (%store-typed i8 %sp -8 %ret)
+    (%load-typed i8 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.2 u8 load/store (zero extension: store -42 (214), load -> 214)
 (emit-fuzz-pair "mem_u8_store_load"
-  '((%mov %rax -42)
-    (%store-typed u8 %rsp -8 %rax)
-    (%load-typed u8 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -42)
+    (%store-typed u8 %sp -8 %ret)
+    (%load-typed u8 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.3 i16 load/store
 (emit-fuzz-pair "mem_i16_store_load"
-  '((%mov %rax -1234)
-    (%store-typed i16 %rsp -8 %rax)
-    (%load-typed i16 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -1234)
+    (%store-typed i16 %sp -8 %ret)
+    (%load-typed i16 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.4 u16 load/store
 (emit-fuzz-pair "mem_u16_store_load"
-  '((%mov %rax -1234)
-    (%store-typed u16 %rsp -8 %rax)
-    (%load-typed u16 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -1234)
+    (%store-typed u16 %sp -8 %ret)
+    (%load-typed u16 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.5 i32 load/store
 (emit-fuzz-pair "mem_i32_store_load"
-  '((%mov %rax -987654)
-    (%store-typed i32 %rsp -8 %rax)
-    (%load-typed i32 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -987654)
+    (%store-typed i32 %sp -8 %ret)
+    (%load-typed i32 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.6 u32 load/store
 (emit-fuzz-pair "mem_u32_store_load"
-  '((%mov %rax -987654)
-    (%store-typed u32 %rsp -8 %rax)
-    (%load-typed u32 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret -987654)
+    (%store-typed u32 %sp -8 %ret)
+    (%load-typed u32 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.7 i64 load/store
 (emit-fuzz-pair "mem_i64_store_load"
-  '((%mov %rax 1234567890123)
-    (%store-typed i64 %rsp -8 %rax)
-    (%load-typed i64 %rbx %rsp -8)
-    (%mov %rax %rbx)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 1234567890123)
+    (%store-typed i64 %sp -8 %ret)
+    (%load-typed i64 %tmp2 %sp -8)
+    (%mov %ret %tmp2)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 5.8 f64 load/store
 (emit-fuzz-pair "mem_f64_store_load"
-  '((%mov %rax 77)
-    (%sitofp %xmm0 %rax)
-    (%store-typed f64 %rsp -8 %xmm0)
-    (%load-typed f64 %xmm1 %rsp -8)
-    (%fptosi %rax %xmm1)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 77)
+    (%sitofp %f0 %ret)
+    (%store-typed f64 %sp -8 %f0)
+    (%load-typed f64 %f1 %sp -8)
+    (%fptosi %ret %f1)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;;; -----------------------------------------------------------------------
@@ -412,46 +412,46 @@
 
 ;; 6.1 %sitofp, %fadd, %fptosi
 (emit-fuzz-pair "fp_add"
-  '((%mov %rax 100)
-    (%sitofp %xmm0 %rax)
-    (%mov %rax 25)
-    (%sitofp %xmm1 %rax)
-    (%fadd %xmm0 %xmm1)
-    (%fptosi %rax %xmm0)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 100)
+    (%sitofp %f0 %ret)
+    (%mov %ret 25)
+    (%sitofp %f1 %ret)
+    (%fadd %f0 %f1)
+    (%fptosi %ret %f0)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 6.2 %fsub
 (emit-fuzz-pair "fp_sub"
-  '((%mov %rax 100)
-    (%sitofp %xmm0 %rax)
-    (%mov %rax 37)
-    (%sitofp %xmm1 %rax)
-    (%fsub %xmm0 %xmm1)
-    (%fptosi %rax %xmm0)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 100)
+    (%sitofp %f0 %ret)
+    (%mov %ret 37)
+    (%sitofp %f1 %ret)
+    (%fsub %f0 %f1)
+    (%fptosi %ret %f0)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 6.3 %fmul
 (emit-fuzz-pair "fp_mul"
-  '((%mov %rax 12)
-    (%sitofp %xmm0 %rax)
-    (%mov %rax 8)
-    (%sitofp %xmm1 %rax)
-    (%fmul %xmm0 %xmm1)
-    (%fptosi %rax %xmm0)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 12)
+    (%sitofp %f0 %ret)
+    (%mov %ret 8)
+    (%sitofp %f1 %ret)
+    (%fmul %f0 %f1)
+    (%fptosi %ret %f0)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;; 6.4 %fdiv
 (emit-fuzz-pair "fp_div"
-  '((%mov %rax 144)
-    (%sitofp %xmm0 %rax)
-    (%mov %rax 12)
-    (%sitofp %xmm1 %rax)
-    (%fdiv %xmm0 %xmm1)
-    (%fptosi %rax %xmm0)
-    (%box-fixnum %rax %rax)
+  '((%mov %ret 144)
+    (%sitofp %f0 %ret)
+    (%mov %ret 12)
+    (%sitofp %f1 %ret)
+    (%fdiv %f0 %f1)
+    (%fptosi %ret %f0)
+    (%box-fixnum %ret %ret)
     (%return)))
 
 ;;; -----------------------------------------------------------------------
@@ -464,35 +464,35 @@
         (insts '()))
     ;; Initialize rax and rbx with random values
     (set! insts (append insts
-      (list (list '%mov '%rax (prng-range -1000 1000))
-            (list '%mov '%rbx (prng-range 1 500)))))
+      (list (list '%mov '%ret (prng-range -1000 1000))
+            (list '%mov '%tmp2 (prng-range 1 500)))))
     ;; Generate random ALU / bitwise chain of 10 operations
     (let loop ((step 0))
       (when (< step 10)
         (let ((op (prng-choice '(add sub imul bit-and bit-or bit-xor shl-small sar-small trunc-i16))))
           (case op
             ((add)
-             (set! insts (append insts (list (list '%add '%rax (prng-range -100 100))))))
+             (set! insts (append insts (list (list '%add '%ret (prng-range -100 100))))))
             ((sub)
-             (set! insts (append insts (list (list '%sub '%rax (prng-range -100 100))))))
+             (set! insts (append insts (list (list '%sub '%ret (prng-range -100 100))))))
             ((imul)
-             (set! insts (append insts (list (list '%imul '%rax (prng-choice '(2 3 -2 -1 5)))))))
+             (set! insts (append insts (list (list '%imul '%ret (prng-choice '(2 3 -2 -1 5)))))))
             ((bit-and)
-             (set! insts (append insts (list (list '%bit-and '%rax 65535)))))
+             (set! insts (append insts (list (list '%bit-and '%ret 65535)))))
             ((bit-or)
-             (set! insts (append insts (list (list '%bit-or '%rax (prng-range 1 127))))))
+             (set! insts (append insts (list (list '%bit-or '%ret (prng-range 1 127))))))
             ((bit-xor)
-             (set! insts (append insts (list (list '%bit-xor '%rax (prng-range 1 127))))))
+             (set! insts (append insts (list (list '%bit-xor '%ret (prng-range 1 127))))))
             ((shl-small)
-             (set! insts (append insts (list (list '%shl '%rax (prng-range 1 3))))))
+             (set! insts (append insts (list (list '%shl '%ret (prng-range 1 3))))))
             ((sar-small)
-             (set! insts (append insts (list (list '%sar '%rax (prng-range 1 3))))))
+             (set! insts (append insts (list (list '%sar '%ret (prng-range 1 3))))))
             ((trunc-i16)
-             (set! insts (append insts (list '(%trunc i16 %rax %rax)))))))
+             (set! insts (append insts (list '(%trunc i16 %ret %ret)))))))
         (loop (+ step 1))))
     ;; Final box and return
     (set! insts (append insts
-      (list '(%box-fixnum %rax %rax)
+      (list '(%box-fixnum %ret %ret)
             '(%return))))
     (emit-fuzz-pair name insts)))
 

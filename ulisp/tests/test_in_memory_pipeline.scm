@@ -33,20 +33,20 @@
                      (%lir-func fn_add
                        (frame-size 16)
                        (body
-                         (%mov %rax 7)
-                         (%cmp %rax 7)
+                         (%mov %ret 7)
+                         (%cmp %ret 7)
                          (%jump-if-zero .L_eq)
-                         (%mov %rax 0)
+                         (%mov %ret 0)
                          (%jump .L_done)
                          (%label .L_eq)
-                         (%mov %rax 42)
+                         (%mov %ret 42)
                          (%cqo)
                          (%label .L_done)
                          (%return))))
                    (%lir-main
                      (frame-size 16)
                      (body
-                       (%mov %rax 84)
+                       (%mov %ret 84)
                        (%return)))))
        (structured-obj (build-x86-64-elf-obj lir-prog 'none))
        (lines-box (vector '()))

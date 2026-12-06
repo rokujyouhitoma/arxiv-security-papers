@@ -124,7 +124,7 @@
 ;; Redundant consecutive %loc with same file and line should be collapsed
 (let* ((insts (list '(%loc 1 10 1)
                     '(%loc 1 10 5)
-                    '(%mov %rax 42)
+                    '(%mov %ret 42)
                     '(%loc 1 20 1)
                     '(%loc 1 20 2)
                     '(%return)))

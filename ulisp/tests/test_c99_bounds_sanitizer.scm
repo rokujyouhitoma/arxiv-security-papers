@@ -71,7 +71,7 @@
     (let ((res (lir-vm-run! vm)))
       (if (eq? res 'trapped)
           (list 'trap (vm-trap-type (vm-last-trap vm)) (vm-trap-message (vm-last-trap vm)))
-          (list 'ok (vm-get-reg vm '%rax))))))
+          (list 'ok (vm-get-reg vm '%ret))))))
 
 (display "=== [Test Suite: C99 Bounds & NULL Sanitizer (--sanitize-bounds, Issue #930)] ===\n\n")
 
@@ -446,8 +446,8 @@ int main(void) { int *p = 0; return p[0]; }
                                 "[ulisp-sanitizer] error[C99-SAN-999]: custom heap guard at test.c:1:1"))
 
 (assert-equal "6.5 mem-check-emit-bounds-lir projects ja for one-past-end"
-              '((%cmp %rcx 8) (%jump-cond ja L_t))
-              (mem-check-emit-bounds-lir 'mem-check:heap-bounds '%rcx 8 #t 'L_t))
+              '((%cmp %arg3 8) (%jump-cond ja L_t))
+              (mem-check-emit-bounds-lir 'mem-check:heap-bounds '%arg3 8 #t 'L_t))
 
 (let ((vm (make-lir-vm)))
   (vm-trigger-mem-check! vm 'mem-check:custom-test-check #f 12345)

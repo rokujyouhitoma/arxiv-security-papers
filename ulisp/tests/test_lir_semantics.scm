@@ -36,17 +36,17 @@
    %capture-cc %push-handler %pop-handler %raise %set-values-count %store-values-buf))
 
 (assert-true "1.3 lir-op-arity-ok? accepts (%not %rax)"
-             (lir-op-arity-ok? '(%not %rax)))
+             (lir-op-arity-ok? '(%not %ret)))
 (assert-false "1.4 lir-op-arity-ok? rejects (%not %rax %rbx)"
-              (lir-op-arity-ok? '(%not %rax %rbx)))
+              (lir-op-arity-ok? '(%not %ret %tmp2)))
 (assert-true "1.5 lir-op-arity-ok? accepts 3-op (%udiv %rax %rbx %rcx)"
-             (lir-op-arity-ok? '(%udiv %rax %rbx %rcx)))
+             (lir-op-arity-ok? '(%udiv %ret %tmp2 %arg3)))
 (assert-true "1.6 lir-op-arity-ok? accepts 1-op (%udiv %rbx)"
-             (lir-op-arity-ok? '(%udiv %rbx)))
+             (lir-op-arity-ok? '(%udiv %tmp2)))
 (assert-true "1.7 lir-valid-inst? accepts (%not %rax) via SSOT verifier projection"
-             (lir-valid-inst? '(%not %rax)))
+             (lir-valid-inst? '(%not %ret)))
 (assert-false "1.8 lir-valid-inst? rejects (%not %rax %rbx) via SSOT verifier projection"
-              (lir-valid-inst? '(%not %rax %rbx)))
+              (lir-valid-inst? '(%not %ret %tmp2)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 2: nanopass_meta Projection Parity (Issues #988 & #989)
@@ -54,30 +54,30 @@
 (display "\n--- Group 2: nanopass_meta Metadata Projection Parity ---\n")
 
 (assert-true "2.1 %c-call defines %rax"
-             (lir-inst-defines-reg? '(%c-call foo 0) '%rax))
+             (lir-inst-defines-reg? '(%c-call foo 0) '%ret))
 (assert-true "2.2 %load (%load %rcx %rax 8) defines %rcx and not %rax"
-             (and (lir-inst-defines-reg? '(%load %rcx %rax 8) '%rcx)
-                  (not (lir-inst-defines-reg? '(%load %rcx %rax 8) '%rax))))
+             (and (lir-inst-defines-reg? '(%load %arg3 %ret 8) '%arg3)
+                  (not (lir-inst-defines-reg? '(%load %arg3 %ret 8) '%ret))))
 (assert-true "2.3 %load dst=%rax (-1 path) defines %rax and clobbers %rcx"
-             (and (lir-inst-defines-reg? '(%load %rax %rax -1) '%rax)
-                  (lir-inst-defines-reg? '(%load %rax %rax -1) '%rcx)))
+             (and (lir-inst-defines-reg? '(%load %ret %ret -1) '%ret)
+                  (lir-inst-defines-reg? '(%load %ret %ret -1) '%arg3)))
 (assert-true "2.4 #989: %store heap WB indexed write on %rdx defines %rdx & %rax"
-             (and (lir-inst-defines-reg? '(%store %rdx %rcx %r8) '%rdx)
-                  (lir-inst-defines-reg? '(%store %rdx %rcx %r8) '%rax)
-                  (lir-inst-defines-reg? '(%store %rdx -1 %r8) '%rdx)))
+             (and (lir-inst-defines-reg? '(%store %arg2 %arg3 %arg4) '%arg2)
+                  (lir-inst-defines-reg? '(%store %arg2 %arg3 %arg4) '%ret)
+                  (lir-inst-defines-reg? '(%store %arg2 -1 %arg4) '%arg2)))
 (assert-false "2.5 #989: %store stack spill writes nothing to %rdx or %rax"
-              (or (lir-inst-defines-reg? '(%store %rsp 0 %rcx) '%rdx)
-                  (lir-inst-defines-reg? '(%store %rsp 0 %rcx) '%rax)))
+              (or (lir-inst-defines-reg? '(%store %sp 0 %arg3) '%arg2)
+                  (lir-inst-defines-reg? '(%store %sp 0 %arg3) '%ret)))
 (assert-true "2.6 #989: %atomic-cas! defines %rax and %rdx"
-             (and (lir-inst-defines-reg? '(%atomic-cas! %rbx %rcx %r8) '%rax)
-                  (lir-inst-defines-reg? '(%atomic-cas! %rbx %rcx %r8) '%rdx)))
+             (and (lir-inst-defines-reg? '(%atomic-cas! %tmp2 %arg3 %arg4) '%ret)
+                  (lir-inst-defines-reg? '(%atomic-cas! %tmp2 %arg3 %arg4) '%arg2)))
 (assert-true "2.7 #988: %c-call clobbers volatile x86_64 regs"
              (let ((cs (lir-op-clobbers '(%c-call foo 0) 'x86_64)))
-               (and (memq '%rdi cs) (memq '%r11 cs) #t)))
+               (and (memq '%arg0 cs) (memq '%tmp1 cs) #t)))
 (assert-true "2.8 %atomic-cas! is memory barrier"
-             (lir-inst-memory-barrier? '(%atomic-cas! %rbx %rcx %r8)))
+             (lir-inst-memory-barrier? '(%atomic-cas! %tmp2 %arg3 %arg4)))
 (assert-false "2.9 %add is not memory barrier"
-              (lir-inst-memory-barrier? '(%add %rax %rbx)))
+              (lir-inst-memory-barrier? '(%add %ret %tmp2)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 3: %not 1-Op Bitwise NOT & Constant Folding / SCCP / VM Parity
@@ -121,9 +121,9 @@
                  (%lir-main
                   (frame-size 0)
                   (body
-                   (%mov %rax 5)
-                   (%not %rax)
-                   (%return %rax))))))
+                   (%mov %ret 5)
+                   (%not %ret)
+                   (%return %ret))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 4: 2-Layer %poison / %ub Model (Pure Eval + VM Strict Execution)
@@ -151,13 +151,13 @@
           (%lir-main
            (frame-size 16)
            (body
-            (%mov %rbx 1)
-            (%shl %rbx 64)
-            (%add %rbx 5)
-            (%mov (%stack 0) %rbx)
-            (%mov %rcx (%stack 0))
-            (%mov %rax 99)
-            (%return %rax))))
+            (%mov %tmp2 1)
+            (%shl %tmp2 64)
+            (%add %tmp2 5)
+            (%mov (%stack 0) %tmp2)
+            (%mov %arg3 (%stack 0))
+            (%mov %ret 99)
+            (%return %ret))))
         '%main '() 10000)))
   (assert-equal "4.6 dead %poison does not trap and returns 99"
                 'ok
@@ -176,14 +176,14 @@
           (%lir-main
            (frame-size 0)
            (body
-            (%mov %rbx 1)
-            (%shl %rbx 64)
-            (%jump-if-false %rbx .L_bad)
-            (%mov %rax 1)
-            (%return %rax)
+            (%mov %tmp2 1)
+            (%shl %tmp2 64)
+            (%jump-if-false %tmp2 .L_bad)
+            (%mov %ret 1)
+            (%return %ret)
             (%label .L_bad)
-            (%mov %rax 2)
-            (%return %rax))))
+            (%mov %ret 2)
+            (%return %ret))))
         '%main '() 10000)))
   (assert-equal "4.8 %poison reaching %jump-if-false promotes to %ub"
                 'ub
@@ -199,10 +199,10 @@
           (%lir-main
            (frame-size 0)
            (body
-            (%mov %rbx 1)
-            (%shr %rbx 64)
-            (%load %rax %rbx 0)
-            (%return %rax))))
+            (%mov %tmp2 1)
+            (%shr %tmp2 64)
+            (%load %ret %tmp2 0)
+            (%return %ret))))
         '%main '() 10000)))
   (assert-equal "4.9 %poison reaching %load address promotes to %ub"
                 'ub
@@ -218,11 +218,11 @@
               (list '%lir-main
                     '(frame-size 0)
                     (list 'body
-                          (list '%mov '%rax *lir-sem-min-s64*)
-                          '(%mov %rbx -1)
+                          (list '%mov '%ret *lir-sem-min-s64*)
+                          '(%mov %tmp2 -1)
                           '(%cqo)
-                          '(%idiv %rbx)
-                          '(%return %rax))))
+                          '(%idiv %tmp2)
+                          '(%return %ret))))
         '%main '() 10000)))
   (assert-equal "4.10 INT64_MIN / -1 promotes to %ub"
                 'ub
@@ -238,11 +238,11 @@
          (strings ())
          (stackmaps ())
          (%lir-functions
-          (%lir-function .fact (%rdi)
+          (%lir-function .fact (%arg0)
             (frame-size 0)
             (body
              (%block %entry ()
-               (%mov (vreg 0) %rdi)
+               (%mov (vreg 0) %arg0)
                (%cmp (vreg 0) 1)
                (%jump-cond jle .L_base)
                (%jump .L_rec ()))
@@ -251,17 +251,17 @@
              (%block .L_rec ()
                (%mov (%reg i64 v1) (vreg 0))
                (%sub (%reg i64 v1) 1)
-               (%mov %rdi (%reg i64 v1))
+               (%mov %arg0 (%reg i64 v1))
                (%direct-call .fact 0)
-               (%mov (%reg i64 v2) %rax)
+               (%mov (%reg i64 v2) %ret)
                (%imul (%reg i64 v2) (vreg 0))
                (%return (%reg i64 v2))))))
          (%lir-main
           (frame-size 0)
           (body
-           (%mov %rdi 6)
+           (%mov %arg0 6)
            (%direct-call .fact 0)
-           (%return %rax))))))
+           (%return %ret))))))
   (assert-equal "5.1 L_mir_ssa recursive factorial(6) evaluates to 720 with vreg frame isolation"
                 720
                 (eval-lir-program mir-rec-prog)))
@@ -271,11 +271,11 @@
          (strings ())
          (stackmaps ())
          (%lir-functions
-          (%lir-function .sel (%rdi)
+          (%lir-function .sel (%arg0)
             (frame-size 0)
             (body
              (%block %entry ()
-               (%mov x %rdi)
+               (%mov x %arg0)
                (%switch x .L_def ((0 .L_zero (10)) (1 .L_one (20)))))
              (%block .L_zero (p0)
                (%add p0 5)
@@ -288,9 +288,9 @@
          (%lir-main
           (frame-size 0)
           (body
-           (%mov %rdi 1)
+           (%mov %arg0 1)
            (%direct-call .sel 0)
-           (%return %rax))))))
+           (%return %ret))))))
   (assert-equal "5.2 L_mir_ssa %switch with block args evaluates to 27"
                 27
                 (eval-lir-program mir-switch-prog)))

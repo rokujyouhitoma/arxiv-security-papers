@@ -42,12 +42,12 @@
 ;;; -----------------------------------------------------------------------
 
 ;; System V AMD64 ABI (x86-64)
-(define *sysv-gpr-arg-registers* '(%rdi %rsi %rdx %rcx %r8 %r9))
-(define *sysv-xmm-arg-registers* '(%xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7))
-(define *sysv-callee-saved-gprs* '(%rbx %rsp %rbp %r12 %r13 %r14 %r15))
-(define *sysv-caller-saved-gprs* '(%rax %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11))
-(define *sysv-return-gpr* '%rax)
-(define *sysv-return-xmm* '%xmm0)
+(define *sysv-gpr-arg-registers* '(%arg0 %arg1 %arg2 %arg3 %arg4 %arg5))
+(define *sysv-xmm-arg-registers* '(%f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7))
+(define *sysv-callee-saved-gprs* '(%tmp2 %sp %fp %hp %env %hlim %tmp3))
+(define *sysv-caller-saved-gprs* '(%ret %arg3 %arg2 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1))
+(define *sysv-return-gpr* '%ret)
+(define *sysv-return-xmm* '%f0)
 
 ;; System V AMD64 psABI §3.5.7 Variable Argument List & Register Save Area Constants
 (define *sysv-va-reg-save-area-size* 176) ; 6 GPRs * 8B (0..47) + 8 XMMs * 16B (48..175)
@@ -58,12 +58,12 @@
 
 ;; Scheme Internal Fast Convention (x86-64)
 ;; All arguments passed in GPRs as tagged pointers or unboxed values
-(define *scheme-fast-arg-registers* '(%rdi %rsi %rdx %rcx %r8 %r9))
-(define *scheme-fast-count-reg* '%rax)
-(define *scheme-fast-closure-reg* '%r10)
-(define *scheme-fast-temp-reg* '%r11)
-(define *scheme-fast-nursery-reg* '%r12)
-(define *scheme-fast-callee-saved* '(%rbx %rsp %rbp %r12 %r13 %r14 %r15))
+(define *scheme-fast-arg-registers* '(%arg0 %arg1 %arg2 %arg3 %arg4 %arg5))
+(define *scheme-fast-count-reg* '%ret)
+(define *scheme-fast-closure-reg* '%tmp0)
+(define *scheme-fast-temp-reg* '%tmp1)
+(define *scheme-fast-nursery-reg* '%hp)
+(define *scheme-fast-callee-saved* '(%tmp2 %sp %fp %hp %env %hlim %tmp3))
 
 ;; ARM64 AAPCS64 ABI
 (define *aapcs64-gpr-arg-registers* '(%x0 %x1 %x2 %x3 %x4 %x5 %x6 %x7))

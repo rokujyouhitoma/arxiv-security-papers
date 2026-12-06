@@ -645,48 +645,48 @@
 ;;; Conditional clobber / memory-effect functions matching nanopass_meta & 140a_x86_isel
 (define (%sem-load-clobbers inst arch)
   (if (and (= (length inst) 4)
-           (eq? (cadr inst) '%rax)
-           (eq? (caddr inst) '%rax)
+           (memq (cadr inst) '(%ret %rax))
+           (memq (caddr inst) '(%ret %rax))
            (or (eqv? (cadddr inst) -1)
                (eqv? (cadddr inst) 7)))
-      '(%rcx)
+      '(%arg3)
       '()))
 
 (define (%sem-store-clobbers inst arch)
   (if (and (>= (length inst) 4)
-           (eq? (cadr inst) '%rdx)
+           (memq (cadr inst) '(%arg2 %rdx))
            (not (integer? (cadddr inst))))
       (let ((off (caddr inst)))
         (cond
           ((or (eqv? off -1) (eqv? off 7))
-           '(%rdx))
-          ((or (eq? off '%rcx)
+           '(%arg2))
+          ((or (memq off '(%arg3 %rcx))
                (and (pair? off) (eq? (car off) '%sib)))
-           '(%rdx %rax))
+           '(%arg2 %ret))
           (else '())))
       '()))
 
 (define (%sem-call-clobbers inst arch)
   (if (eq? arch 'aarch64)
-      '(%rax %rbx %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11 %al
-        %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
-        %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15)
-      '(%rax %rcx %rdx %rsi %rdi %r8 %r9 %r10 %r11 %al
-        %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
-        %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15)))
+      '(%ret %tmp2 %arg3 %arg2 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1 %ret8
+        %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+        %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15)
+      '(%ret %arg3 %arg2 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1 %ret8
+        %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+        %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15)))
 
 (define (%sem-syscall-clobbers inst arch)
   (if (eq? arch 'aarch64)
-      '(%rax %rcx %r11)
-      '(%rax %rcx %r11)))
+      '(%ret %arg3 %tmp1)
+      '(%ret %arg3 %tmp1)))
 
 (define (%sem-div-writes inst)
   (if (= (length inst) 4)
       (list (cadr inst))
-      '(%rax %rdx)))
+      '(%ret %arg2)))
 
 (define (%sem-div-clobbers inst arch)
-  '(%rax %rdx %r11))
+  '(%ret %arg2 %tmp1))
 
 ;;; -----------------------------------------------------------------------
 ;;; 7. Canonical LIR Opcode Definitions (`define-lir-op` Registry)
@@ -1012,7 +1012,7 @@
   (:arity '(3 3))
   (:flags-effect 'none)
   (:writes 'op1)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'read)
   (:summary "グローバル変数領域からのロード"))
 
@@ -1032,7 +1032,7 @@
   (:arity '(3 3))
   (:flags-effect 'none)
   (:writes 'none)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'write)
   (:summary "グローバル変数領域へのストア"))
 
@@ -1141,8 +1141,8 @@
   (:syntax "(%cqo)")
   (:arity '(1 1))
   (:flags-effect 'none)
-  (:writes '(%rdx))
-  (:clobbers '(%rax %rdx %r11))
+  (:writes '(%arg2))
+  (:clobbers '(%ret %arg2 %tmp1))
   (:mem-effect 'none)
   (:summary "除算用符号拡張 `rdx:rax = sign_extend(rax)`"))
 
@@ -1151,7 +1151,7 @@
   (:syntax "(%idiv <src>)")
   (:arity '(2 2))
   (:flags-effect 'clobber-all)
-  (:writes '(%rax %rdx))
+  (:writes '(%ret %arg2))
   (:clobbers %sem-div-clobbers)
   (:mem-effect 'none)
   (:pure-eval %sem-eval-idiv)
@@ -1251,7 +1251,7 @@
   (:arity '(3 3))
   (:flags-effect 'set-cmp)
   (:writes 'none)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'none)
   (:summary "64-bit 比較（`ZF`/`SF`/`OF`/`CF` 更新、`%poison` 入力時はフラグも汚染）"))
 
@@ -1261,7 +1261,7 @@
   (:arity '(3 3))
   (:flags-effect 'set-cmp)
   (:writes 'none)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'none)
   (:summary "アンボックス生 64-bit 比較"))
 
@@ -1271,7 +1271,7 @@
   (:arity '(3 3))
   (:flags-effect 'reads-flags)
   (:writes 'op1)
-  (:clobbers '(%rax))
+  (:clobbers '(%ret))
   (:mem-effect 'none)
   (:summary "条件フラグに基づき Scheme 真偽値（`1` / `47`）を生成"))
 
@@ -1314,7 +1314,7 @@
   (:arity '(2 4))
   (:flags-effect 'reads-flags)
   (:writes 'op1)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'none)
   (:summary "符号なし `<`（CF=1）なら 1、そうでなければ 0"))
 
@@ -1324,7 +1324,7 @@
   (:arity '(2 4))
   (:flags-effect 'reads-flags)
   (:writes 'op1)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'none)
   (:summary "符号なし `<=`（CF=1 or ZF=1）なら 1、そうでなければ 0"))
 
@@ -1334,7 +1334,7 @@
   (:arity '(2 4))
   (:flags-effect 'reads-flags)
   (:writes 'op1)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'none)
   (:summary "符号なし `>`（CF=0 and ZF=0）なら 1、そうでなければ 0"))
 
@@ -1344,7 +1344,7 @@
   (:arity '(2 4))
   (:flags-effect 'reads-flags)
   (:writes 'op1)
-  (:clobbers '(%r11))
+  (:clobbers '(%tmp1))
   (:mem-effect 'none)
   (:summary "符号なし `>=`（CF=0）なら 1、そうでなければ 0"))
 
@@ -1448,7 +1448,7 @@
   (:arity '(4 4))
   (:flags-effect 'none)
   (:writes 'op2)
-  (:clobbers '(%r10 %r11))
+  (:clobbers '(%tmp0 %tmp1))
   (:mem-effect 'none)
   (:summary "IEEE 754 符号ビット反転"))
 
@@ -1488,7 +1488,7 @@
   (:arity '(3 3))
   (:flags-effect 'none)
   (:writes 'op1)
-  (:clobbers '(%rcx %r9 %r10 %r11))
+  (:clobbers '(%arg3 %arg5 %tmp0 %tmp1))
   (:mem-effect 'none)
   (:summary "符号なし 64-bit 整数 -> f64 変換"))
 
@@ -1508,7 +1508,7 @@
   (:arity '(3 3))
   (:flags-effect 'none)
   (:writes 'op1)
-  (:clobbers '(%r10 %r11 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
+  (:clobbers '(%tmp0 %tmp1 %f11 %f12 %f13 %f14 %f15))
   (:mem-effect 'none)
   (:summary "f64 -> 符号なし 64-bit 整数変換"))
 
@@ -1518,7 +1518,7 @@
   (:arity '(4 4))
   (:flags-effect 'set-cmp)
   (:writes 'op1)
-  (:clobbers '(%r10 %r11))
+  (:clobbers '(%tmp0 %tmp1))
   (:mem-effect 'none)
   (:summary "順序付き浮動小数点 `==` 比較（1/0 を `<dst-gpr>` へ格納）"))
 
@@ -1528,7 +1528,7 @@
   (:arity '(4 4))
   (:flags-effect 'set-cmp)
   (:writes 'op1)
-  (:clobbers '(%r10 %r11))
+  (:clobbers '(%tmp0 %tmp1))
   (:mem-effect 'none)
   (:summary "非順序付き浮動小数点 `!=` 比較"))
 
@@ -1538,7 +1538,7 @@
   (:arity '(4 4))
   (:flags-effect 'set-cmp)
   (:writes 'op1)
-  (:clobbers '(%xmm14 %xmm15))
+  (:clobbers '(%f14 %f15))
   (:mem-effect 'none)
   (:summary "順序付き浮動小数点 `<` 比較"))
 
@@ -1548,7 +1548,7 @@
   (:arity '(4 4))
   (:flags-effect 'set-cmp)
   (:writes 'op1)
-  (:clobbers '(%xmm14 %xmm15))
+  (:clobbers '(%f14 %f15))
   (:mem-effect 'none)
   (:summary "順序付き浮動小数点 `<=` 比較"))
 
@@ -1598,7 +1598,7 @@
   (:syntax "(%syscall [<si>])")
   (:arity '(1 2))
   (:flags-effect 'clobber-all)
-  (:writes '(%rax))
+  (:writes '(%ret))
   (:clobbers %sem-syscall-clobbers)
   (:mem-effect 'barrier)
   (:summary "OS システムコール（TV 時には実カーネル発行せず抽象トレースへ記録）"))
@@ -1629,7 +1629,7 @@
   (:arity '(4 4))
   (:flags-effect 'set-cmp)
   (:writes 'op1)
-  (:clobbers '(%rax %rdx %r10))
+  (:clobbers '(%ret %arg2 %tmp0))
   (:mem-effect 'barrier)
   (:summary "アトミック Compare-And-Swap（`%rax`/`%rdx`/`%r10` 破壊＋バリア）"))
 
@@ -1699,7 +1699,7 @@
   (:arity '(4 4))
   (:flags-effect 'none)
   (:writes 'none)
-  (:clobbers '(%r10 %r11))
+  (:clobbers '(%tmp0 %tmp1))
   (:mem-effect 'barrier)
   (:summary "管理ヒープ用ライトバリア"))
 
@@ -1811,7 +1811,7 @@
   (:arity '(2 2))
   (:flags-effect 'none)
   (:writes 'none)
-  (:clobbers '(%rdx))
+  (:clobbers '(%arg2))
   (:mem-effect 'none)
   (:summary "多値返却カウントのセット"))
 

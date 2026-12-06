@@ -25,7 +25,7 @@
     (assert-true "loop %block instruction exists" (pair? block-inst))
     (let ((params (caddr block-inst)))
       (assert-true "loop %block parameters are registers (%rbx %r13)"
-                   (and (equal? params '(%rbx %r13))))))
+                   (and (equal? params '(%tmp2 %env))))))
 
   ;; 2. Verify %cont-call emits %jump with register arguments
   (let ((jump-insts (filter (lambda (i) (and (pair? i) (eq? (car i) '%jump) (pair? (cddr i)))) main-body)))
@@ -33,14 +33,14 @@
                  (pair? jump-insts))
     (let ((jump-args (caddr (car jump-insts))))
       (assert-true "%jump arguments are registers (%rbx %r13)"
-                   (equal? jump-args '(%rbx %r13)))))
+                   (equal? jump-args '(%tmp2 %env)))))
 
   ;; 3. Verify callee-saved registers are saved and restored
-  (let ((saved-stores (filter (lambda (i) (and (pair? i) (eq? (car i) '%store) (memq (cadddr i) '(%rbx %r13)))) main-body))
+  (let ((saved-stores (filter (lambda (i) (and (pair? i) (eq? (car i) '%store) (memq (cadddr i) '(%tmp2 %env)))) main-body))
         (restored-loads (filter (lambda (i) (and (pair? i)
                                                  (eq? (car i) '%load)
-                                                 (or (and (eq? (cadr i) '%rbx) (= (cadddr i) -8))
-                                                     (and (eq? (cadr i) '%r13) (= (cadddr i) -16)))))
+                                                 (or (and (eq? (cadr i) '%tmp2) (= (cadddr i) -8))
+                                                     (and (eq? (cadr i) '%env) (= (cadddr i) -16)))))
                                 main-body)))
     (assert-true "callee-saved registers %rbx and %r13 are saved before loop"
                  (= (length saved-stores) 2))
@@ -49,10 +49,10 @@
 
   ;; 4. Verify variable reads use direct registers (%rbx and %r13) instead of stack loads
   (let ((var-uses (filter (lambda (i) (and (pair? i)
-                                           (or (and (eq? (car i) '%mov) (memq (caddr i) '(%rbx %r13)))
-                                               (and (eq? (car i) '%cmp) (memq (cadr i) '(%rbx %r13)))
-                                               (and (eq? (car i) '%add) (or (memq (cadr i) '(%rbx %r13))
-                                                                            (memq (caddr i) '(%rbx %r13)))))))
+                                           (or (and (eq? (car i) '%mov) (memq (caddr i) '(%tmp2 %env)))
+                                               (and (eq? (car i) '%cmp) (memq (cadr i) '(%tmp2 %env)))
+                                               (and (eq? (car i) '%add) (or (memq (cadr i) '(%tmp2 %env))
+                                                                            (memq (caddr i) '(%tmp2 %env)))))))
                           main-body)))
     (assert-true "variables i and acc are read directly from %rbx and %r13"
                  (>= (length var-uses) 2)))

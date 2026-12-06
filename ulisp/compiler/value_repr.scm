@@ -1068,9 +1068,9 @@
             '()
             (list (list '%fmov dst src)))
         ;; Heap-allocated boxed flonum cell
-        (list (list '%mov dst '%r12)
+        (list (list '%mov dst '%hp)
               (list '%add dst fl-tag)
-              (list '%add '%r12 cell-bytes)
+              (list '%add '%hp cell-bytes)
               (list '%store-typed 'f64 dst fl-offset src)))))
 
 (define repr-emit-box-flonum

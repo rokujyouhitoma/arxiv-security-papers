@@ -10,7 +10,7 @@
 ;;; =======================================================================
 
 ;;; Map symbolic variable names to LIR virtual registers or stack offsets
-(define *reg-pool* '(%rax %rdx %rcx %r10))
+(define *reg-pool* '(%ret %arg2 %arg3 %tmp0))
 
 (define (allocate-lir-registers vars)
   (let loop ((vs vars)
@@ -33,7 +33,7 @@
     ((boolean? x) (if x 111 47))
     ((symbol? x)
      (let ((entry (assq x vmap)))
-       (if entry (cdr entry) '%rax)))
+       (if entry (cdr entry) '%ret)))
     (else x)))
 
 ;;; Generate unique labels for trace control flow
@@ -105,9 +105,9 @@
          (case cond-type
            ;; Type fixnum check: test if lowest 2 bits are zero
            ((type-fixnum fixnum-check)
-            (list (list '%mov '%rdx arg1)
-                  (list '%bit-and '%rdx 3)
-                  (list '%cmp '%rdx 0)
+            (list (list '%mov '%arg2 arg1)
+                  (list '%bit-and '%arg2 3)
+                  (list '%cmp '%arg2 0)
                   (list '%jump-if-zero ok-lbl)
                   (list '%jump fail-lbl)
                   (list '%label ok-lbl)))
@@ -116,16 +116,16 @@
            ((cmp-lt <)
             (list (list '%cmp arg1 arg2)
                   ;; if arg1 < arg2, continue to ok-lbl, else bail out
-                  (list '%set-boolean '%rax "setl")
-                  (list '%cmp '%rax 111)   ; 111 is #t
+                  (list '%set-boolean '%ret "setl")
+                  (list '%cmp '%ret 111)   ; 111 is #t
                   (list '%jump-if-zero ok-lbl)
                   (list '%jump fail-lbl)
                   (list '%label ok-lbl)))
 
            ((cmp-ge >=)
             (list (list '%cmp arg1 arg2)
-                  (list '%set-boolean '%rax "setge")
-                  (list '%cmp '%rax 111)
+                  (list '%set-boolean '%ret "setge")
+                  (list '%cmp '%ret 111)
                   (list '%jump-if-zero ok-lbl)
                   (list '%jump fail-lbl)
                   (list '%label ok-lbl)))
@@ -175,14 +175,14 @@
          (rebox-insts
           (map (lambda (entry)
                  (let ((loc (cdr entry)))
-                   (if (and (symbol? loc) (not (eq? loc '%rax)))
+                   (if (and (symbol? loc) (not (eq? loc '%ret)))
                        (list '%sal loc 2)
                        #f)))
                vmap))
          (valid-rebox (filter (lambda (x) x) rebox-insts)))
     (append (list (list '%label lbl-sym))
             (append valid-rebox
-                    (list (list '%mov '%rax 255) ; OSR deopt bailout sentinel
+                    (list (list '%mov '%ret 255) ; OSR deopt bailout sentinel
                           (list '%return))))))
 
 ;;; Extract and register any embedded deopt snapshots in trace guards (Issue #900)

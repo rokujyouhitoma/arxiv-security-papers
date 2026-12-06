@@ -242,7 +242,7 @@
                       '(stack 0 16)
                       (list-ref p-plans 5))
         (assert-equal "All-or-nothing GPR spill: trailing long gets (regs ((gpr %r9 0 8)))"
-                      '(regs ((gpr %r9 0 8)))
+                      '(regs ((gpr %arg5 0 8)))
                       (list-ref p-plans 6)))
 
       ;; All-or-nothing mixed GPR/SSE spill check:
@@ -257,7 +257,7 @@
                       '(stack 0 16)
                       (list-ref p-plans 6))
         (assert-equal "Mixed GPR/SSE spill: trailing double gets (regs ((sse %xmm0 0 8)))"
-                      '(regs ((sse %xmm0 0 8)))
+                      '(regs ((sse %f0 0 8)))
                       (list-ref p-plans 7)))
 
       ;; Hidden sret pointer check for > 16B return:
@@ -267,7 +267,7 @@
                      (list 'i64))))
         (assert-equal "Big24 return plan is (sret 24 8)" '(sret 24 8) (car plan3))
         (assert-equal "Big24 return shifts 1st param to %rsi"
-                      '((regs ((gpr %rsi 0 8))))
+                      '((regs ((gpr %arg1 0 8))))
                       (cadr plan3))))
 
     ;; ===================================================================

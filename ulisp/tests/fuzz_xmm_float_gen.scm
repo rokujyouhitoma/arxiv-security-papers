@@ -307,9 +307,9 @@
       (vm-set-fuel! vm 50000000)
       (register-c-foreign-handler! vm 'putchar
         (lambda (v)
-          (let ((ch (integer->char (bitwise-and (lir-vm-u64 (vm-get-reg v '%rdi)) #xff))))
+          (let ((ch (integer->char (bitwise-and (lir-vm-u64 (vm-get-reg v '%arg0)) #xff))))
             (set-car! chars-box (cons ch (car chars-box)))
-            (vm-set-reg! v '%rax (char->integer ch)))))
+            (vm-set-reg! v '%ret (char->integer ch)))))
       (lir-vm-load! vm lir)
       (let ((st (lir-vm-run! vm)))
         (if (eq? st 'trapped)

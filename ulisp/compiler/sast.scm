@@ -100,11 +100,15 @@
 ;;; -----------------------------------------------------------------------
 
 (define *sast-gpr-syms*
-  '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+  '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+    %tmp0 %tmp1 %tmp2 %tmp3 %hp %hlim %env %fp %sp %ret8
+    %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
     %r8 %r9 %r10 %r11 %r12 %r13 %r14 %r15 %al))
 
 (define *sast-xmm-syms*
-  '(%xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
+  '(%f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
+    %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
     %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
 
 (define (%sast-gpr-operand? x)
@@ -168,7 +172,7 @@
          'SAST-CWE-119 'error ir
          "Static NULL pointer dereference in %load"
          "Guard pointer before dereferencing address 0."))
-       ((eq? base '%rsp)
+       ((or (eq? base '%sp) (eq? base '%rsp))
         (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
        (else #t)))
     ((%store ,base ,off ,val)
@@ -178,7 +182,7 @@
          'SAST-CWE-119 'error ir
          "Static NULL pointer write in %store"
          "Guard pointer before writing to address 0."))
-       ((eq? base '%rsp)
+       ((or (eq? base '%sp) (eq? base '%rsp))
         (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
        (else #t)))
     ((%load-byte-zx ,dst ,base ,off)
@@ -202,7 +206,7 @@
          'SAST-CWE-119 'error ir
          "Static NULL pointer dereference in %load-typed"
          "Guard pointer before dereferencing address 0."))
-       ((eq? base '%rsp)
+       ((or (eq? base '%sp) (eq? base '%rsp))
         (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
        (else #t)))
     ((%store-typed ,mty ,base ,off ,val)
@@ -212,7 +216,7 @@
          'SAST-CWE-119 'error ir
          "Static NULL pointer write in %store-typed"
          "Guard pointer before writing to address 0."))
-       ((eq? base '%rsp)
+       ((or (eq? base '%sp) (eq? base '%rsp))
         (%sast-check-stack-offset-oob off (car *sast-current-frame-size*) ir))
        (else #t)))))
 

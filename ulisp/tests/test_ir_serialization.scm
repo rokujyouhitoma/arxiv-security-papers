@@ -169,7 +169,7 @@
     (sbi-assert-equal "2.1j Deserialized binding preserves storage-class" 'auto (binding-storage-class de-bnd))))
 
 ;; 2.2 DAG node deduplication (hash-consing)
-(let* ((shared-subtree '(%add %rax (%imm 1) (%call $helper (%reg %rdi))))
+(let* ((shared-subtree '(%add %ret (%imm 1) (%call $helper (%reg %arg0))))
        (replicated (list shared-subtree shared-subtree shared-subtree
                          shared-subtree shared-subtree shared-subtree
                          shared-subtree shared-subtree))
@@ -483,21 +483,21 @@
                     (params (x))
                     (frame-size 16)
                     (body
-                      (%mov %rax %rdi)
-                      (%imul %rax %rdi)
-                      (%sar %rax 2)
+                      (%mov %ret %arg0)
+                      (%imul %ret %arg0)
+                      (%sar %ret 2)
                       (%return)))
                   (%lir-function mod_add_ten
                     (params (x))
                     (frame-size 16)
                     (body
-                      (%mov %rax %rdi)
-                      (%add %rax 40) ; 10 << 2 = 40 (tagged fixnum)
+                      (%mov %ret %arg0)
+                      (%add %ret 40) ; 10 << 2 = 40 (tagged fixnum)
                       (%return))))
                '(%lir-main
                   (frame-size 16)
                   (body
-                    (%mov %rax 0)
+                    (%mov %ret 0)
                     (%return)))))
        (mod-b-lir
          (list '%lir-program
@@ -507,9 +507,9 @@
                '(%lir-main
                   (frame-size 32)
                   (body
-                    (%mov %rdi 24) ; tagged fixnum 6
+                    (%mov %arg0 24) ; tagged fixnum 6
                     (%direct-call mod_square 0)
-                    (%mov %rdi %rax)
+                    (%mov %arg0 %ret)
                     (%direct-call mod_add_ten 0)
                     (%return)))))
        (path-a "build/tmp_sbi_lto_a.sbi")

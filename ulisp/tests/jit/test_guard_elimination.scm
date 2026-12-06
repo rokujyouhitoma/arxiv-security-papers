@@ -103,7 +103,7 @@
   (assert-true "LIR contains deopt-target-99 label"
                (pair? (member '(%label deopt-target-99) body)))
   (assert-true "LIR contains OSR deopt sentinel mov %rax 255"
-               (pair? (member '(%mov %rax 255) body)))
+               (pair? (member '(%mov %ret 255) body)))
   (assert-true "LIR contains return for OSR bailout"
                (pair? (member '(%return) body))))
 

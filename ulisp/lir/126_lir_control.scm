@@ -163,17 +163,17 @@
             (can-tco? (and tail? (if cur-num-params (<= cur-num-params 6) #f)))
             (frame-shift (align-frame-shift (- 0 si))))
        (lir-compile-expr val si env #f)
-       (emit-lir! '(%mov %rdi %rax))
+       (emit-lir! '(%mov %arg0 %ret))
        (if can-tco?
            (begin
              (if (not (unboxed-fn? label))
-                 (emit-lir! '(%mov %rax 4)))
+                 (emit-lir! '(%mov %ret 4)))
              (emit-lir! (list '%direct-jump label)))
            (if (not (unboxed-fn? label))
                (let* ((bitmap (compute-stackmap-bitmap frame-shift (- 0 frame-shift) '() env))
                       (safepoint-lbl (new-safepoint-label!)))
                  (record-safepoint! safepoint-lbl frame-shift bitmap)
-                 (emit-lir! '(%mov %rax 4))
+                 (emit-lir! '(%mov %ret 4))
                  (emit-lir! (list '%direct-call label frame-shift safepoint-lbl)))
                (emit-lir! (list '%direct-call label frame-shift))))))
 
@@ -207,13 +207,13 @@
                       (number? (env-stack-slot? (cadr body) new-env)))
                  (let ((s1 (env-stack-slot? (cadr body) new-env)))
                    (lir-compile-expr val curr-si new-env #f)
-                   (emit-lir! (list '%raw-add '%rax (list '%stack s1))))
+                   (emit-lir! (list '%raw-add '%ret (list '%stack s1))))
                  (begin
                    (track-lir-si! curr-si)
                    (if (> extra-bytes 0)
                        (track-lir-si! next-si))
                    (lir-compile-expr val curr-si new-env #f)
-                   (emit-lir! (list '%store '%rsp curr-si '%rax))
+                   (emit-lir! (list '%store '%sp curr-si '%ret))
                    (loop (cdr bs)
                          next-si
                          (cons (cons var curr-si)
@@ -230,7 +230,7 @@
       ;; 2. Branch Fusion: null?
       ((and (pair? test) (eq? (car test) 'null?) (= (length test) 2))
        (lir-compile-expr (cadr test) si env #f)
-       (emit-lir! (list '%cmp '%rax 63))
+       (emit-lir! (list '%cmp '%ret 63))
        (emit-lir! (list '%jump-cond "jne" else-label)))
 
       ;; 3. Branch Fusion: zero?
@@ -240,38 +240,38 @@
              (emit-lir! (list '%cmp r 0))
              (begin
                (lir-compile-expr (cadr test) si env #f)
-               (emit-lir! (list '%cmp '%rax 0))))
+               (emit-lir! (list '%cmp '%ret 0))))
          (emit-lir! (list '%jump-cond "jne" else-label))))
 
       ;; 4. Branch Fusion: pair?
       ((and (pair? test) (eq? (car test) 'pair?) (= (length test) 2))
        (lir-compile-expr (cadr test) si env #f)
-       (emit-lir! '(%bit-and %rax 7))
-       (emit-lir! (list '%cmp '%rax 1))
+       (emit-lir! '(%bit-and %ret 7))
+       (emit-lir! (list '%cmp '%ret 1))
        (emit-lir! (list '%jump-cond "jne" else-label)))
 
       ;; 5. Branch Fusion: not
       ((and (pair? test) (eq? (car test) 'not) (= (length test) 2))
        (lir-compile-expr (cadr test) si env #f)
-       (emit-lir! (list '%cmp '%rax 47))
+       (emit-lir! (list '%cmp '%ret 47))
        (emit-lir! (list '%jump-cond "jne" else-label)))
 
       ;; 6. Standard boolean expression fallback
       (else
        (lir-compile-expr test si env #f)
-       (emit-lir! (list '%jump-if-false '%rax else-label))))
+       (emit-lir! (list '%jump-if-false '%ret else-label))))
 
     (lir-compile-expr then si env tail?)
-    (emit-lir! (list '%jump end-label (list '%rax)))
+    (emit-lir! (list '%jump end-label (list '%ret)))
     (emit-lir! (list '%block else-label '()))
     (if (null? else-opt)
-        (emit-lir! '(%mov %rax 47))
+        (emit-lir! '(%mov %ret 47))
         (lir-compile-expr (car else-opt) si env tail?))
-    (emit-lir! (list '%block end-label (list '%rax)))))
+    (emit-lir! (list '%block end-label (list '%ret)))))
 
 (define (lir-compile-begin exprs si env tail?)
   (if (null? exprs)
-      (emit-lir! '(%mov %rax 63))
+      (emit-lir! '(%mov %ret 63))
       (let loop ((es exprs))
         (if (null? (cdr es))
             (lir-compile-expr (car es) si env tail?)

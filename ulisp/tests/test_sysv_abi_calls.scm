@@ -125,9 +125,9 @@
   (assert-equal "sysv-abi 3-arg: num-gpr = 3" 3 (abi-layout-num-gpr layout))
   (assert-equal "sysv-abi 3-arg: num-xmm = 0" 0 (abi-layout-num-xmm layout))
   (assert-equal "sysv-abi 3-arg: stack-bytes = 0" 0 (abi-layout-stack-bytes layout))
-  (assert-equal "sysv-abi 3-arg loc 0: %rdi" '%rdi (abi-arg-loc-target (list-ref locs 0)))
-  (assert-equal "sysv-abi 3-arg loc 1: %rsi" '%rsi (abi-arg-loc-target (list-ref locs 1)))
-  (assert-equal "sysv-abi 3-arg loc 2: %rdx" '%rdx (abi-arg-loc-target (list-ref locs 2))))
+  (assert-equal "sysv-abi 3-arg loc 0: %rdi" '%arg0 (abi-arg-loc-target (list-ref locs 0)))
+  (assert-equal "sysv-abi 3-arg loc 1: %rsi" '%arg1 (abi-arg-loc-target (list-ref locs 1)))
+  (assert-equal "sysv-abi 3-arg loc 2: %rdx" '%arg2 (abi-arg-loc-target (list-ref locs 2))))
 
 ;; Test 3.3: Mixed GPR and XMM arguments with Varargs
 (let* ((layout (compute-call-abi-layout 'sysv-abi '(ptr f64 i64 f64) #t))
@@ -135,10 +135,10 @@
   (assert-equal "sysv-abi mixed varargs: num-gpr = 2" 2 (abi-layout-num-gpr layout))
   (assert-equal "sysv-abi mixed varargs: num-xmm = 2" 2 (abi-layout-num-xmm layout))
   (assert-equal "sysv-abi mixed varargs: al-val = 2" 2 (abi-layout-al-val layout))
-  (assert-equal "sysv-abi mixed loc 0: %rdi (gpr)" '%rdi (abi-arg-loc-target (list-ref locs 0)))
-  (assert-equal "sysv-abi mixed loc 1: %xmm0 (xmm)" '%xmm0 (abi-arg-loc-target (list-ref locs 1)))
-  (assert-equal "sysv-abi mixed loc 2: %rsi (gpr)" '%rsi (abi-arg-loc-target (list-ref locs 2)))
-  (assert-equal "sysv-abi mixed loc 3: %xmm1 (xmm)" '%xmm1 (abi-arg-loc-target (list-ref locs 3))))
+  (assert-equal "sysv-abi mixed loc 0: %rdi (gpr)" '%arg0 (abi-arg-loc-target (list-ref locs 0)))
+  (assert-equal "sysv-abi mixed loc 1: %xmm0 (xmm)" '%f0 (abi-arg-loc-target (list-ref locs 1)))
+  (assert-equal "sysv-abi mixed loc 2: %rsi (gpr)" '%arg1 (abi-arg-loc-target (list-ref locs 2)))
+  (assert-equal "sysv-abi mixed loc 3: %xmm1 (xmm)" '%f1 (abi-arg-loc-target (list-ref locs 3))))
 
 ;; Test 3.4: 8 Integer arguments (Spill to stack)
 (let* ((layout (compute-call-abi-layout 'sysv-abi '(i64 i64 i64 i64 i64 i64 i64 i64) #f))
@@ -146,7 +146,7 @@
   (assert-equal "sysv-abi 8-arg: num-gpr = 6" 6 (abi-layout-num-gpr layout))
   (assert-equal "sysv-abi 8-arg: stack-bytes = 16" 16 (abi-layout-stack-bytes layout))
   (assert-equal "sysv-abi 8-arg: padding-bytes = 0" 0 (abi-layout-padding-bytes layout))
-  (assert-equal "sysv-abi 8-arg loc 5: %r9" '%r9 (abi-arg-loc-target (list-ref locs 5)))
+  (assert-equal "sysv-abi 8-arg loc 5: %r9" '%arg5 (abi-arg-loc-target (list-ref locs 5)))
   (assert-equal "sysv-abi 8-arg loc 6: stack offset 0" 'stack (abi-arg-loc-kind (list-ref locs 6)))
   (assert-equal "sysv-abi 8-arg loc 6 offset" 0 (abi-arg-loc-offset (list-ref locs 6)))
   (assert-equal "sysv-abi 8-arg loc 7: stack offset 8" 'stack (abi-arg-loc-kind (list-ref locs 7)))
@@ -162,7 +162,7 @@
 (let* ((layout (compute-call-abi-layout 'sysv-abi '(f64 f64 f64 f64 f64 f64 f64 f64 f64) #f))
        (locs (abi-layout-locations layout)))
   (assert-equal "sysv-abi 9-float: num-xmm = 8" 8 (abi-layout-num-xmm layout))
-  (assert-equal "sysv-abi 9-float loc 7: %xmm7" '%xmm7 (abi-arg-loc-target (list-ref locs 7)))
+  (assert-equal "sysv-abi 9-float loc 7: %xmm7" '%f7 (abi-arg-loc-target (list-ref locs 7)))
   (assert-equal "sysv-abi 9-float loc 8: stack spill" 'stack (abi-arg-loc-kind (list-ref locs 8)))
   (assert-equal "sysv-abi 9-float loc 8 offset: 0" 0 (abi-arg-loc-offset (list-ref locs 8))))
 
@@ -202,9 +202,9 @@
 (lir-compile-expr '(%c-call "puts" ("Hello, SysV!")) -8 '() #f)
 (let ((insts (reverse (car *lir-instructions*))))
   (assert-true "emitted %sub %rax 3 for string cstr"
-               (member '(%sub %rax 3) insts))
+               (member '(%sub %ret 3) insts))
   (assert-true "emitted %load %rdi for arg 0"
-               (member '(%load %rdi %rsp -8) insts))
+               (member '(%load %arg0 %sp -8) insts))
   (assert-true "emitted %c-call puts instruction"
                (let loop ((is insts))
                  (cond
@@ -250,7 +250,7 @@
 (lir-compile-expr '(%call-foreign sysv-abi void "test_exit" ()) -8 '() #f)
 (let ((insts (reverse (car *lir-instructions*))))
   (assert-true "void foreign call emits %mov %rax 63"
-               (member '(%mov %rax 63) insts)))
+               (member '(%mov %ret 63) insts)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 6: LIR Verifier Validation for Call ABI

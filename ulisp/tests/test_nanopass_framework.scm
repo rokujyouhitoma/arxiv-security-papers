@@ -460,7 +460,7 @@
 (define-pass test-lir-nop-to-inc : L_lir_raw (ir) -> L_lir_canonical ()
   (Inst : Inst (ir) -> Inst ()
     ((%nop)
-     '(%inc %rax))))
+     '(%inc %ret))))
 
 (let* ((lir-in '(%lir-program
                   (strings ((L_str0 "hello")))
@@ -470,8 +470,8 @@
                       (body
                         (%block L_entry (x y)
                           (%nop)
-                          (%mov %rax 10)
-                          (%return %rax)))))
+                          (%mov %ret 10)
+                          (%return %ret)))))
                   (%lir-main (frame-size 8)
                     (body
                       (%nop)
@@ -485,12 +485,12 @@
                     (%lir-function L_fn1 (params (x y)) (frame-size 16)
                       (body
                         (%block L_entry (x y)
-                          (%inc %rax)
-                          (%mov %rax 10)
-                          (%return %rax)))))
+                          (%inc %ret)
+                          (%mov %ret 10)
+                          (%return %ret)))))
                   (%lir-main (frame-size 8)
                     (body
-                      (%inc %rax)
+                      (%inc %ret)
                       (%return 0))))
                 lir-out)
   (assert-true "schema catamorphism output on LIR satisfies L_lir_canonical?"
@@ -548,12 +548,12 @@
                        (%lir-function L_fn1 (params (x y)) (frame-size 16)
                          (body
                            (%block L_entry (x y)
-                             (%mov %rax 1)
-                             (%mov %rbx 2)
-                             (%return %rax)))))
+                             (%mov %ret 1)
+                             (%mov %tmp2 2)
+                             (%return %ret)))))
                      (%lir-main (frame-size 8)
                        (body
-                         (%mov %rcx 3)
+                         (%mov %arg3 3)
                          (%return 0))))))
   (assert-equal "schema-driven pure analyzer counts %mov instructions across LIR blocks and functions"
                 3
@@ -623,21 +623,21 @@
 (let* ((untouched-fn '(%lir-function L_unchanged (params (a)) (frame-size 8)
                         (body
                           (%block L_entry (a)
-                            (%mov %rax a)
-                            (%return %rax)))))
+                            (%mov %ret a)
+                            (%return %ret)))))
        (modified-fn '(%lir-function L_target (params (b)) (frame-size 8)
                        (body
                          (%block L_b0 (b)
                            (%nop)
-                           (%return %rax)))))
+                           (%return %ret)))))
        (lir-noop-in (list '%lir-program
                           '(strings ((L_str0 "hello")))
                           '(stackmaps ((L_sp0 8 1)))
                           (list '%lir-functions untouched-fn)
                           '(%lir-main (frame-size 0)
                              (body
-                               (%mov %rbx 5)
-                               (%return %rbx)))))
+                               (%mov %tmp2 5)
+                               (%return %tmp2)))))
        (lir-noop-out (test-lir-nop-to-inc lir-noop-in))
        (lir-part-in (list '%lir-program
                           '(strings ((L_str0 "hello")))
@@ -645,8 +645,8 @@
                           (list '%lir-functions untouched-fn modified-fn)
                           '(%lir-main (frame-size 0)
                              (body
-                               (%mov %rbx 5)
-                               (%return %rbx)))))
+                               (%mov %tmp2 5)
+                               (%return %tmp2)))))
        (lir-part-out (test-lir-nop-to-inc lir-part-in)))
   (assert-true "L_lir_canonical pass with no matching rules returns eq? root AST"
                (eq? lir-noop-in lir-noop-out))
@@ -1265,10 +1265,10 @@
 
 (define-picopass test-rule-lir-store-load-forward
   (InstWindow
-    (((%store %rsp ,off ,src) (%load ,dst %rsp ,off) . ,rest)
+    (((%store %sp ,off ,src) (%load ,dst %sp ,off) . ,rest)
      (if (equal? dst src)
-         (cons `(%store %rsp ,off ,src) rest)
-         (cons `(%store %rsp ,off ,src) (cons `(%mov ,dst ,src) rest))))))
+         (cons `(%store %sp ,off ,src) rest)
+         (cons `(%store %sp ,off ,src) (cons `(%mov ,dst ,src) rest))))))
 
 (define-picopass test-rule-lir-zero-add-elim
   (InstWindow
@@ -1277,8 +1277,8 @@
 
 (define-picopass test-rule-lir-load-add-store
   (InstWindow
-    (((%load ,r %rsp ,off) (%add ,r 1) (%store %rsp ,off ,r) . ,rest)
-     (cons `(%inc-mem %rsp ,off) rest))))
+    (((%load ,r %sp ,off) (%add ,r 1) (%store %sp ,off ,r) . ,rest)
+     (cons `(%inc-mem %sp ,off) rest))))
 
 ;; 20.2 Top-level (fuse-window-rules ...) in define-pass
 (define-pass test-pass-lir-peephole : L_lir_raw (lir) -> L_lir_canonical ()
@@ -1291,40 +1291,40 @@
 
 ;; Test 1: Single instruction elimination (%mov %rax %rax)
 (assert-equal "fuse-window-rules eliminates redundant self-move (%mov %rax %rax)"
-              '((%mov %rbx %rcx))
-              (test-pass-lir-peephole '((%mov %rax %rax) (%mov %rbx %rcx))))
+              '((%mov %tmp2 %arg3))
+              (test-pass-lir-peephole '((%mov %ret %ret) (%mov %tmp2 %arg3))))
 
 ;; Test 2: Store-Load forwarding (same register)
 (assert-equal "fuse-window-rules eliminates reload into same register"
-              '((%store %rsp 8 %rax))
-              (test-pass-lir-peephole '((%store %rsp 8 %rax) (%load %rax %rsp 8))))
+              '((%store %sp 8 %ret))
+              (test-pass-lir-peephole '((%store %sp 8 %ret) (%load %ret %sp 8))))
 
 ;; Test 3: Store-Load forwarding (different register -> %mov)
 (assert-equal "fuse-window-rules forwards store to mov into different register"
-              '((%store %rsp 16 %rax) (%mov %rbx %rax))
-              (test-pass-lir-peephole '((%store %rsp 16 %rax) (%load %rbx %rsp 16))))
+              '((%store %sp 16 %ret) (%mov %tmp2 %ret))
+              (test-pass-lir-peephole '((%store %sp 16 %ret) (%load %tmp2 %sp 16))))
 
 ;; Test 4: Multi-pattern rule (%add and %raw-add by 0)
 (assert-equal "fuse-window-rules eliminates %add and %raw-add by 0"
-              '((%sub %rcx 1))
-              (test-pass-lir-peephole '((%add %rax 0) (%raw-add %rbx 0) (%sub %rcx 1))))
+              '((%sub %arg3 1))
+              (test-pass-lir-peephole '((%add %ret 0) (%raw-add %tmp2 0) (%sub %arg3 1))))
 
 ;; Test 5: 3-instruction peephole fusion
 (assert-equal "fuse-window-rules fuses 3-instruction load-add-store into %inc-mem"
-              '((%inc-mem %rsp 24))
-              (test-pass-lir-peephole '((%load %rax %rsp 24) (%add %rax 1) (%store %rsp 24 %rax))))
+              '((%inc-mem %sp 24))
+              (test-pass-lir-peephole '((%load %ret %sp 24) (%add %ret 1) (%store %sp 24 %ret))))
 
 ;; Test 6: Sliding window advancement without match
 (assert-equal "fuse-window-rules preserves unmatched instructions in order"
-              '((%jump L1) (%sub %rax 5) (%direct-call foo 0))
-              (test-pass-lir-peephole '((%jump L1) (%sub %rax 5) (%direct-call foo 0))))
+              '((%jump L1) (%sub %ret 5) (%direct-call foo 0))
+              (test-pass-lir-peephole '((%jump L1) (%sub %ret 5) (%direct-call foo 0))))
 
 ;; Test 7: Multistage Fixpoint Cascading (Pass 1 enables Pass 2)
 (assert-equal "fuse-window-rules cascades multiple iterations to fixed-point"
-              '((%store %rsp 8 %rax) (%mov %rbx %rax))
-              (test-pass-lir-peephole '((%store %rsp 8 %rax)
-                                        (%mov %rdi %rdi)
-                                        (%load %rbx %rsp 8))))
+              '((%store %sp 8 %ret) (%mov %tmp2 %ret))
+              (test-pass-lir-peephole '((%store %sp 8 %ret)
+                                        (%mov %arg0 %arg0)
+                                        (%load %tmp2 %sp 8))))
 
 ;; 20.3 Inline NT clause with (fuse-window-rules ...)
 (define-pass test-pass-inline-window : L_lir_raw (lir) -> L_lir_canonical ()
@@ -1335,7 +1335,7 @@
 
 (assert-equal "inline NT clause with fuse-window-rules performs peephole pass"
               '((%return))
-              (test-pass-inline-window '((%mov %r12 %r12) (%add %r13 0) (%return))))
+              (test-pass-inline-window '((%mov %hp %hp) (%add %env 0) (%return))))
 
 ;; 20.4 Dual-Mode %lir-program Traversal & Reconstruction
 (let* ((orig-prog
@@ -1343,12 +1343,12 @@
               '(strings ((s1 "hello")))
               '(stackmaps ())
               (list '%lir-functions
-                    '(%lir-function f1 (params (%rdi)) (frame-size 16)
-                                    (body (%mov %rax %rax) (%add %rax 0) (%return %rax)))
+                    '(%lir-function f1 (params (%arg0)) (frame-size 16)
+                                    (body (%mov %ret %ret) (%add %ret 0) (%return %ret)))
                     '(%lir-function f2 (params ()) (frame-size 32)
-                                    (body (%store %rsp 8 %rdx) (%load %rdx %rsp 8) (%return))))
+                                    (body (%store %sp 8 %arg2) (%load %arg2 %sp 8) (%return))))
               '(%lir-main (frame-size 8)
-                          (body (%raw-add %rsi 0) (%mov %rcx %rcx) (%return)))))
+                          (body (%raw-add %arg1 0) (%mov %arg3 %arg3) (%return)))))
        (opt-prog (test-pass-lir-peephole orig-prog)))
   (assert-equal "fuse-window-rules preserves %lir-program header"
                 '%lir-program
@@ -1357,10 +1357,10 @@
                 '((strings ((s1 "hello"))) (stackmaps ()))
                 (list (cadr opt-prog) (caddr opt-prog)))
   (assert-equal "fuse-window-rules optimizes f1 body"
-                '(body (%return %rax))
+                '(body (%return %ret))
                 (car (cddddr (car (cdr (cadddr opt-prog))))))
   (assert-equal "fuse-window-rules optimizes f2 body"
-                '(body (%store %rsp 8 %rdx) (%return))
+                '(body (%store %sp 8 %arg2) (%return))
                 (car (cddddr (cadr (cdr (cadddr opt-prog))))))
   (assert-equal "fuse-window-rules optimizes main body"
                 '(body (%return))
@@ -1369,12 +1369,12 @@
 ;; 20.5 Single %lir-function input
 (assert-equal "fuse-window-rules handles single %lir-function node"
               '(%lir-function fn_test (params ()) (frame-size 0) (body))
-              (test-pass-lir-peephole '(%lir-function fn_test (params ()) (frame-size 0) (body (%mov %rax %rax)))))
+              (test-pass-lir-peephole '(%lir-function fn_test (params ()) (frame-size 0) (body (%mov %ret %ret)))))
 
 ;; 20.6 Single %lir-main input
 (assert-equal "fuse-window-rules handles single %lir-main node"
               '(%lir-main (frame-size 0) (body))
-              (test-pass-lir-peephole '(%lir-main (frame-size 0) (body (%mov %rbx %rbx)))))
+              (test-pass-lir-peephole '(%lir-main (frame-size 0) (body (%mov %tmp2 %tmp2)))))
 
 ;; 20.7 Bounded Fixpoint Loop terminates safely on circular rewrite rules (CWE-400 mitigation)
 (define-picopass rule-win-ping
@@ -1787,10 +1787,10 @@
 (display "--- [Section 24: LIR Data Dependency DAG & Store-Reload Forwarding] ---") (newline)
 
 ;; 24.1 Basic Block Data Dependency DAG Extraction
-(let* ((insts '((%store %rsp 8 %rax)
-                (%mov %rbx 42)
-                (%store %rsp 16 %rcx)
-                (%load %rdx %rsp 8)))
+(let* ((insts '((%store %sp 8 %ret)
+                (%mov %tmp2 42)
+                (%store %sp 16 %arg3)
+                (%load %arg2 %sp 8)))
        (dag (lir-build-block-data-dag insts))
        (raw-edges (lir-data-dag-raw-edges dag)))
   (assert-equal "lir-build-block-data-dag extracts RAW edge from store to load across distance 3"
@@ -1799,32 +1799,32 @@
 
 ;; 24.2 Branch Fusion First-Class Picopasses
 (assert-equal "rule-lir-fuse-cmp-branch-invert fuses cmp and jump-if-false into jump-cond"
-              '((%cmp %rax 10) (%jump-cond "jne" L_else))
+              '((%cmp %ret 10) (%jump-cond "jne" L_else))
               (rule-lir-fuse-cmp-branch-invert
-                '((%cmp %rax 10)
-                  (%set-boolean %rbx "je")
-                  (%jump-if-false %rbx L_else))))
+                '((%cmp %ret 10)
+                  (%set-boolean %tmp2 "je")
+                  (%jump-if-false %tmp2 L_else))))
 
 (assert-equal "rule-lir-fuse-set-boolean-branch fuses set-boolean and jump-if-false"
               '((%jump-cond "jne" L_target))
               (rule-lir-fuse-set-boolean-branch
-                '((%set-boolean %r12 "je")
-                  (%jump-if-false %r12 L_target))))
+                '((%set-boolean %hp "je")
+                  (%jump-if-false %hp L_target))))
 
 (assert-equal "rule-lir-fuse-cmp-jne-branch fuses raw-cmp and jump-if-false"
-              '((%raw-cmp %rax 0) (%jump-cond "jne" L_next))
+              '((%raw-cmp %ret 0) (%jump-cond "jne" L_next))
               (rule-lir-fuse-cmp-jne-branch
-                '((%raw-cmp %rax 0)
-                  (%jump-if-false %rbx L_next))))
+                '((%raw-cmp %ret 0)
+                  (%jump-if-false %tmp2 L_next))))
 
 ;; 24.3 Peephole First-Class Picopasses
 (assert-equal "rule-lir-self-mov-elim eliminates (%mov %rax %rax)"
               '((%return))
-              (rule-lir-self-mov-elim '((%mov %rax %rax) (%return))))
+              (rule-lir-self-mov-elim '((%mov %ret %ret) (%return))))
 
 (assert-equal "rule-lir-roundtrip-mov-elim keeps first mov and eliminates reverse"
-              '((%mov %rax %rbx) (%return))
-              (rule-lir-roundtrip-mov-elim '((%mov %rax %rbx) (%mov %rbx %rax) (%return))))
+              '((%mov %ret %tmp2) (%return))
+              (rule-lir-roundtrip-mov-elim '((%mov %ret %tmp2) (%mov %tmp2 %ret) (%return))))
 
 (assert-equal "rule-lir-jump-next-label-elim removes jump directly preceding target label"
               '((%label L_loop) (%return))
@@ -1832,30 +1832,30 @@
 
 (assert-equal "rule-lir-identity-arith-elim eliminates identity add and sub zero"
               '((%return))
-              (rule-lir-identity-arith-elim '((%add %rax 0) (%return))))
+              (rule-lir-identity-arith-elim '((%add %ret 0) (%return))))
 
 (assert-equal "rule-lir-identity-mul-elim eliminates multiplication by one"
               '((%return))
-              (rule-lir-identity-mul-elim '((%imul %rdx 1) (%return))))
+              (rule-lir-identity-mul-elim '((%imul %arg2 1) (%return))))
 
 (assert-equal "rule-lir-unreachable-dce purges dead instructions up to label"
               '((%jump L2) (%label L1) (%return))
-              (rule-lir-unreachable-dce '((%jump L2) (%mov %rax 42) (%add %rax 10) (%label L1) (%return))))
+              (rule-lir-unreachable-dce '((%jump L2) (%mov %ret 42) (%add %ret 10) (%label L1) (%return))))
 
 ;; 24.4 Distance-Independent Store-Reload Forwarding via Picopass
-(let* ((in-insts '((%store %rsp 8 %rax)
-                   (%mov %r8 1)
-                   (%mov %r9 2)
-                   (%store %rsp 16 %rcx)
-                   (%load %rdx %rsp 8)
+(let* ((in-insts '((%store %sp 8 %ret)
+                   (%mov %arg4 1)
+                   (%mov %arg5 2)
+                   (%store %sp 16 %arg3)
+                   (%load %arg2 %sp 8)
                    (%return)))
        (fwd (rule-lir-store-load-forward in-insts)))
   (assert-equal "rule-lir-store-load-forward forwards across 4 instructions"
-                '((%store %rsp 8 %rax)
-                  (%mov %r8 1)
-                  (%mov %r9 2)
-                  (%store %rsp 16 %rcx)
-                  (%mov %rdx %rax)
+                '((%store %sp 8 %ret)
+                  (%mov %arg4 1)
+                  (%mov %arg5 2)
+                  (%store %sp 16 %arg3)
+                  (%mov %arg2 %ret)
                   (%return))
                 fwd))
 
@@ -1961,12 +1961,12 @@
   (fuse-window-rules test-direct-guard-rule))
 
 (assert-equal "direct pattern matches guarded positive add and linearized duplicate mov"
-              '((%pos-add 5) (%add %rbx -3))
-              (test-pass-direct-window '((%add %rax 5) (%mov %rcx %rcx) (%add %rbx -3))))
+              '((%pos-add 5) (%add %tmp2 -3))
+              (test-pass-direct-window '((%add %ret 5) (%mov %arg3 %arg3) (%add %tmp2 -3))))
 
 (assert-equal "direct pattern rejects non-equal duplicate register"
-              '((%mov %rax %rbx))
-              (test-pass-direct-window '((%mov %rax %rbx))))
+              '((%mov %ret %tmp2))
+              (test-pass-direct-window '((%mov %ret %tmp2))))
 
 ;; 26.3 Direct pattern preserves explicit #f return value in define-picopass
 (define-picopass test-direct-false-body
@@ -1982,7 +1982,7 @@
               (test-direct-false-body '(check nope)))
 
 ;; 26.4 nanopass-sliding-window-pass preserves eq? identity when unchanged and preserves prefix on match
-(let ((insts '((%mov %rax %rbx) (%add %rcx 1) (%ret))))
+(let ((insts '((%mov %ret %tmp2) (%add %arg3 1) (%ret))))
   (let ((res-unchanged (nanopass-sliding-window-pass (lambda (xs) #f) insts)))
     (assert-false "unchanged window pass reports #f changed flag" (cdr res-unchanged))
     (assert-true "unchanged window pass preserves eq? spine without copying"
@@ -1996,7 +1996,7 @@
            insts)))
     (assert-true "mid-list window match reports #t changed flag" (cdr res-changed))
     (assert-equal "mid-list window match preserves prefix and suffix"
-                  '((%mov %rax %rbx) (%ret))
+                  '((%mov %ret %tmp2) (%ret))
                   (car res-changed))))
 
 ;; 26.5 expr-size-le? bounded cutoff

@@ -3436,6 +3436,15 @@
   unparse-L_lir_mach
   L_mir_ssa?
   L_lir_mach?
+  *abstract-lir-registers*
+  *abstract-lir-float-registers*
+  *x86-mach-registers*
+  *x86-mach-float-registers*
+  lir-abstract-register?
+  lir-x86-physical-register?
+  lir-abstract-reg->x86
+  lir-lower-abstract-regs-to-x86
+  lir-verify-no-x86-physical-regs
   lir-physical-register-sym?
   lir-virtual-register?
   lir-tree-has-virtual-reg?

@@ -420,6 +420,44 @@
                '((%rcx . %rax) (%rax . %rbx) (%rbx . %rcx))
                '(%r10)))
 
+;;; -----------------------------------------------------------------------
+;;; Group 9: Target-Neutral L_lir_core Register Isolation (Issue #1017)
+;;; -----------------------------------------------------------------------
+(assert-true "validate-core-lir accepts target-neutral abstract role registers"
+             (validate-core-lir
+              (make-test-lir-program '()
+                                     '((%mov %tmp0 10)
+                                       (%mov %ret 32)
+                                       (%add %ret %tmp0)
+                                       (%shl %ret %arg3)
+                                       (%return %ret)))))
+
+(assert-false "validate-core-lir rejects %rax in L_lir_core"
+              (validate-core-lir
+               (make-test-lir-program '()
+                                      '((%mov %rax 42)
+                                        (%return %rax)))))
+
+(assert-false "validate-core-lir rejects %r12/%r13/%al in L_lir_core"
+              (validate-core-lir
+               (make-test-lir-program '()
+                                      '((%mov %r12 %r13)
+                                        (%mov %al 1)
+                                        (%return %r12)))))
+
+(assert-false "validate-core-lir rejects %xmm0 in L_lir_core"
+              (validate-core-lir
+               (make-test-lir-program '()
+                                      '((%fmov %xmm0 %f0)
+                                        (%return 0)))))
+
+(assert-true "validate-mach-lir accepts x86-64 physical registers in L_lir_mach"
+             (validate-mach-lir
+              (make-test-lir-program '()
+                                     '((%mov %rax 42)
+                                       (%mov %r12 %r13)
+                                       (%return %rax)))))
+
 ;; Reset to standard verifier mode for subsequent suites
 (enable-verifier!)
 (set-verifier-strict! #f)

@@ -44,14 +44,14 @@
 (lir-compile-variable 'my-extern-global '())
 (let ((insts (reverse (car *lir-instructions*))))
   (assert-equal "lir-compile-variable emits %global-ref"
-                '((%global-ref %rax my-extern-global))
+                '((%global-ref %ret my-extern-global))
                 insts))
 
 ;; 6. Pass 140: select-instructions-function exports ulisp_fn_ as globl
 (let* ((fn-ast '(%lir-function ulisp_fn_test_add
                                (params (a b))
                                (frame-size 16)
-                               (body (%load %rax %rsp -8)
+                               (body (%load %ret %sp -8)
                                      (%return))))
        (asm-fn (select-instructions-function fn-ast))
        (body (cdr (assq 'body (cddr asm-fn)))))

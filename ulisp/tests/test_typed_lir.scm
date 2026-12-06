@@ -92,17 +92,17 @@
 (assert-false "reject invalid machine type" (lir-machine-type? 'unknown-type))
 
 ;; 1.2 Float register recognition
-(assert-true "float register: %xmm0" (lir-float-register? '%xmm0))
-(assert-true "float register: %xmm7" (lir-float-register? '%xmm7))
-(assert-true "float register: %xmm15" (lir-float-register? '%xmm15))
+(assert-true "float register: %xmm0" (lir-float-register? '%f0))
+(assert-true "float register: %xmm7" (lir-float-register? '%f7))
+(assert-true "float register: %xmm15" (lir-float-register? '%f15))
 (assert-true "float register: (%freg r)" (lir-float-register? '(%freg r)))
 (assert-true "float register: (%reg f64 r)" (lir-float-register? '(%reg f64 r)))
-(assert-false "gpr is not float register: %rax" (lir-float-register? '%rax))
-(assert-false "gpr is not float register: %rsp" (lir-float-register? '%rsp))
+(assert-false "gpr is not float register: %rax" (lir-float-register? '%ret))
+(assert-false "gpr is not float register: %rsp" (lir-float-register? '%sp))
 
 ;; 1.3 General register validation includes float registers
-(assert-true "valid register: %rax" (lir-valid-register? '%rax))
-(assert-true "valid register: %xmm0" (lir-valid-register? '%xmm0))
+(assert-true "valid register: %rax" (lir-valid-register? '%ret))
+(assert-true "valid register: %xmm0" (lir-valid-register? '%f0))
 (assert-true "valid register: (%reg i32 x)" (lir-valid-register? '(%reg i32 x)))
 (assert-true "valid register: (%reg f64 x)" (lir-valid-register? '(%reg f64 x)))
 (assert-false "reject unknown register symbol" (lir-valid-register? '%invalid-reg))
@@ -116,56 +116,56 @@
 (assert-true "valid %load-typed i8"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%load-typed i8 %rax %rsp 0)
+                                     '((%load-typed i8 %ret %sp 0)
                                        (%return)))))
 
 (assert-true "valid %load-typed u16"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%load-typed u16 %rax %rsp 8)
+                                     '((%load-typed u16 %ret %sp 8)
                                        (%return)))))
 
 (assert-true "valid %load-typed i32"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%load-typed i32 %rax %rsp 16)
+                                     '((%load-typed i32 %ret %sp 16)
                                        (%return)))))
 
 (assert-true "valid %load-typed i64"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%load-typed i64 %rax %rsp 24)
+                                     '((%load-typed i64 %ret %sp 24)
                                        (%return)))))
 
 (assert-true "valid %load-typed f64 to %xmm0"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%load-typed f64 %xmm0 %rsp 0)
+                                     '((%load-typed f64 %f0 %sp 0)
                                        (%return)))))
 
 (assert-true "valid %load-typed ptr"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%load-typed ptr %rax %rsp 8)
+                                     '((%load-typed ptr %ret %sp 8)
                                        (%return)))))
 
 ;; 2.2 Valid typed stores
 (assert-true "valid %store-typed i8"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%store-typed i8 %rsp 0 %rax)
+                                     '((%store-typed i8 %sp 0 %ret)
                                        (%return)))))
 
 (assert-true "valid %store-typed i32 immediate"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%store-typed i32 %rsp 0 42)
+                                     '((%store-typed i32 %sp 0 42)
                                        (%return)))))
 
 (assert-true "valid %store-typed f64 from %xmm0"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%store-typed f64 %rsp 8 %xmm0)
+                                     '((%store-typed f64 %sp 8 %f0)
                                        (%return)))))
 
 ;;; -----------------------------------------------------------------------
@@ -176,37 +176,37 @@
 (assert-true "valid %fmov"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fmov %xmm0 %xmm1)
+                                     '((%fmov %f0 %f1)
                                        (%return)))))
 
 (assert-true "valid %fadd"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fadd %xmm0 %xmm1)
+                                     '((%fadd %f0 %f1)
                                        (%return)))))
 
 (assert-true "valid %fsub"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fsub %xmm0 %xmm2)
+                                     '((%fsub %f0 %f2)
                                        (%return)))))
 
 (assert-true "valid %fmul"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fmul %xmm0 %xmm3)
+                                     '((%fmul %f0 %f3)
                                        (%return)))))
 
 (assert-true "valid %fdiv"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fdiv %xmm0 %xmm4)
+                                     '((%fdiv %f0 %f4)
                                        (%return)))))
 
 (assert-true "valid %fcmp"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fcmp %xmm0 %xmm1)
+                                     '((%fcmp %f0 %f1)
                                        (%return)))))
 
 ;;; -----------------------------------------------------------------------
@@ -218,28 +218,28 @@
 (assert-false "reject integer register passed to %fadd"
               (validate-lir
                (make-test-lir-program '()
-                                      '((%fadd %rax %rbx)
+                                      '((%fadd %ret %tmp2)
                                         (%return)))))
 
 ;; 4.2 Reject %load-typed f64 into general-purpose integer register
 (assert-false "reject %load-typed f64 into %rax"
               (validate-lir
                (make-test-lir-program '()
-                                      '((%load-typed f64 %rax %rsp 0)
+                                      '((%load-typed f64 %ret %sp 0)
                                         (%return)))))
 
 ;; 4.3 Reject %store-typed f64 from integer register
 (assert-false "reject %store-typed f64 from %rax"
               (validate-lir
                (make-test-lir-program '()
-                                      '((%store-typed f64 %rsp 0 %rax)
+                                      '((%store-typed f64 %sp 0 %ret)
                                         (%return)))))
 
 ;; 4.4 Reject invalid machine type in %load-typed
 (assert-false "reject invalid machine type in %load-typed"
               (validate-lir
                (make-test-lir-program '()
-                                      '((%load-typed bad-type %rax %rsp 0)
+                                      '((%load-typed bad-type %ret %sp 0)
                                         (%return)))))
 
 ;;; -----------------------------------------------------------------------
@@ -250,43 +250,43 @@
 (assert-true "valid %sitofp (int to float)"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%sitofp %xmm0 %rax)
+                                     '((%sitofp %f0 %ret)
                                        (%return)))))
 
 (assert-true "valid %fptosi (float to int)"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%fptosi %rax %xmm0)
+                                     '((%fptosi %ret %f0)
                                        (%return)))))
 
 (assert-true "valid %box-flonum"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%box-flonum %rax %xmm0)
+                                     '((%box-flonum %ret %f0)
                                        (%return)))))
 
 (assert-true "valid %unbox-flonum"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%unbox-flonum %xmm0 %rax)
+                                     '((%unbox-flonum %f0 %ret)
                                        (%return)))))
 
 (assert-true "valid %trunc"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%trunc i32 %rax %rbx)
+                                     '((%trunc i32 %ret %tmp2)
                                        (%return)))))
 
 (assert-true "valid %zext"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%zext u32 %rax %rbx)
+                                     '((%zext u32 %ret %tmp2)
                                        (%return)))))
 
 (assert-true "valid %sext"
              (validate-lir
               (make-test-lir-program '()
-                                     '((%sext i32 %rax %rbx)
+                                     '((%sext i32 %ret %tmp2)
                                        (%return)))))
 
 ;;; -----------------------------------------------------------------------
@@ -307,35 +307,35 @@
     (extract-main-body opt)))
 
 ;; 6.1 Fixnum box then unbox to different register
-(let* ((in-insts '((%box-fixnum %rax %rbx)
-                   (%unbox-fixnum %rcx %rax)
+(let* ((in-insts '((%box-fixnum %ret %tmp2)
+                   (%unbox-fixnum %arg3 %ret)
                    (%return)))
        (out (run-peephole-on-insts in-insts)))
   (assert-equal "redundant box-unbox fixnum forwarded to mov"
-                '((%mov %rcx %rbx) (%return))
+                '((%mov %arg3 %tmp2) (%return))
                 out))
 
 ;; 6.2 Fixnum unbox then box to different register
-(let* ((in-insts '((%unbox-fixnum %rax %rbx)
-                   (%box-fixnum %rcx %rax)
+(let* ((in-insts '((%unbox-fixnum %ret %tmp2)
+                   (%box-fixnum %arg3 %ret)
                    (%return)))
        (out (run-peephole-on-insts in-insts)))
   (assert-equal "redundant unbox-box fixnum forwarded to mov"
-                '((%mov %rcx %rbx) (%return))
+                '((%mov %arg3 %tmp2) (%return))
                 out))
 
 ;; 6.3 Flonum box then unbox cancels directly to fmov
-(let* ((in-insts '((%box-flonum %rax %xmm0)
-                   (%unbox-flonum %xmm1 %rax)
+(let* ((in-insts '((%box-flonum %ret %f0)
+                   (%unbox-flonum %f1 %ret)
                    (%return)))
        (out (run-peephole-on-insts in-insts)))
   (assert-equal "redundant box-unbox flonum forwarded to fmov"
-                '((%fmov %xmm1 %xmm0) (%return))
+                '((%fmov %f1 %f0) (%return))
                 out))
 
 ;; 6.4 Roundtrip self-cancelling box-unbox eliminated
-(let* ((in-insts '((%box-fixnum %rax %rax)
-                   (%unbox-fixnum %rax %rax)
+(let* ((in-insts '((%box-fixnum %ret %ret)
+                   (%unbox-fixnum %ret %ret)
                    (%return)))
        (out (run-peephole-on-insts in-insts)))
   (assert-equal "self-cancelling fixnum box-unbox removed completely"
@@ -348,37 +348,37 @@
 (display "\n--- Group 7: Backend Lowering Code Generation ---\n")
 
 ;; 7.1 x86_64 lowering of %load-typed i8
-(let ((lowered (lower-lir-instruction '(%load-typed i8 %rax %rsp 0))))
+(let ((lowered (lower-lir-instruction '(%load-typed i8 %ret %sp 0))))
   (assert-equal "%load-typed i8 lowers to movsx"
                 '((%raw-asm "    movsx rax, byte ptr [rsp - 0]"))
                 lowered))
 
 ;; 7.2 x86_64 lowering of %load-typed u16
-(let ((lowered (lower-lir-instruction '(%load-typed u16 %rax %rsp 8))))
+(let ((lowered (lower-lir-instruction '(%load-typed u16 %ret %sp 8))))
   (assert-equal "%load-typed u16 lowers to movzx"
                 '((%raw-asm "    movzx rax, word ptr [rsp + 8]"))
                 lowered))
 
 ;; 7.3 x86_64 lowering of %load-typed f64
-(let ((lowered (lower-lir-instruction '(%load-typed f64 %xmm0 %rsp 16))))
+(let ((lowered (lower-lir-instruction '(%load-typed f64 %f0 %sp 16))))
   (assert-equal "%load-typed f64 lowers to movsd"
                 '((%raw-asm "    movsd xmm0, qword ptr [rsp + 16]"))
                 lowered))
 
 ;; 7.4 x86_64 lowering of %fadd
-(let ((lowered (lower-lir-instruction '(%fadd %xmm0 %xmm1))))
+(let ((lowered (lower-lir-instruction '(%fadd %f0 %f1))))
   (assert-equal "%fadd lowers to addsd"
                 '((%raw-asm "    addsd xmm0, xmm1"))
                 lowered))
 
 ;; 7.5 x86_64 lowering of %sitofp
-(let ((lowered (lower-lir-instruction '(%sitofp %xmm0 %rax))))
+(let ((lowered (lower-lir-instruction '(%sitofp %f0 %ret))))
   (assert-equal "%sitofp lowers to cvtsi2sd"
                 '((%raw-asm "    cvtsi2sd xmm0, rax"))
                 lowered))
 
 ;; 7.6 x86_64 lowering of %fptosi
-(let ((lowered (lower-lir-instruction '(%fptosi %rax %xmm0))))
+(let ((lowered (lower-lir-instruction '(%fptosi %ret %f0))))
   (assert-equal "%fptosi lowers to cvttsd2si"
                 '((%raw-asm "    cvttsd2si rax, xmm0"))
                 lowered))

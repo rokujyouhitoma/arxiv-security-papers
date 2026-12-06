@@ -20,7 +20,118 @@
 ;;; =======================================================================
 
 ;;; -----------------------------------------------------------------------
-;;; 1. L_lir_core: Pure Core Machine LIR (Issue #835)
+;;; 0. Target-Neutral Abstract Role Registers & x86-64 Machine Mapping (Issue #1017)
+;;; -----------------------------------------------------------------------
+(define *abstract-lir-registers*
+  '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+    %tmp0 %tmp1 %tmp2 %tmp3
+    %hp %hlim %env %fp %sp %ret8))
+
+(define *abstract-lir-float-registers*
+  '(%f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15))
+
+(define *x86-mach-registers*
+  '(%rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+    %r8  %r9  %r10 %r11 %r12 %r13 %r14 %r15 %al))
+
+(define *x86-mach-float-registers*
+  '(%xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
+    %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
+
+(define (lir-abstract-register? reg)
+  (and (symbol? reg)
+       (if (or (memq reg *abstract-lir-registers*)
+               (memq reg *abstract-lir-float-registers*))
+           #t
+           #f)))
+
+(define (lir-x86-physical-register? reg)
+  (and (symbol? reg)
+       (if (or (memq reg *x86-mach-registers*)
+               (memq reg *x86-mach-float-registers*))
+           #t
+           #f)))
+
+(define (lir-abstract-reg->x86 reg)
+  (case reg
+    ((%ret)  '%rax)
+    ((%arg0) '%rdi)
+    ((%arg1) '%rsi)
+    ((%arg2) '%rdx)
+    ((%arg3) '%rcx)
+    ((%arg4) '%r8)
+    ((%arg5) '%r9)
+    ((%tmp0) '%r10)
+    ((%tmp1) '%r11)
+    ((%tmp2) '%rbx)
+    ((%hp)   '%r12)
+    ((%env)  '%r13)
+    ((%hlim) '%r14)
+    ((%tmp3) '%r15)
+    ((%fp)   '%rbp)
+    ((%sp)   '%rsp)
+    ((%ret8) '%al)
+    ((%f0)   '%xmm0)
+    ((%f1)   '%xmm1)
+    ((%f2)   '%xmm2)
+    ((%f3)   '%xmm3)
+    ((%f4)   '%xmm4)
+    ((%f5)   '%xmm5)
+    ((%f6)   '%xmm6)
+    ((%f7)   '%xmm7)
+    ((%f8)   '%xmm8)
+    ((%f9)   '%xmm9)
+    ((%f10)  '%xmm10)
+    ((%f11)  '%xmm11)
+    ((%f12)  '%xmm12)
+    ((%f13)  '%xmm13)
+    ((%f14)  '%xmm14)
+    ((%f15)  '%xmm15)
+    (else reg)))
+
+(define (%lir-rewrite-abstract-tree tree)
+  (cond
+    ((symbol? tree) (lir-abstract-reg->x86 tree))
+    ((pair? tree)
+     (let ((a (%lir-rewrite-abstract-tree (car tree)))
+           (d (%lir-rewrite-abstract-tree (cdr tree))))
+       (if (and (eq? a (car tree)) (eq? d (cdr tree)))
+           tree
+           (cons a d))))
+    (else tree)))
+
+(define (%lir-lower-fn-abstract-to-x86 fn)
+  (if (not (pair? fn))
+      fn
+      (let ((new-clauses
+             (map (lambda (c)
+                    (if (and (pair? c) (eq? (car c) 'body))
+                        (cons 'body (%lir-rewrite-abstract-tree (cdr c)))
+                        c))
+                  (cdr fn))))
+        (cons (car fn) new-clauses))))
+
+(define (lir-lower-abstract-regs-to-x86 ir)
+  (cond
+    ((and (pair? ir) (eq? (car ir) '%lir-program))
+     (cons '%lir-program
+           (map (lambda (clause)
+                  (if (not (pair? clause))
+                      clause
+                      (case (car clause)
+                        ((%lir-functions)
+                         (cons '%lir-functions (map %lir-lower-fn-abstract-to-x86 (cdr clause))))
+                        ((%lir-main)
+                         (%lir-lower-fn-abstract-to-x86 clause))
+                        (else clause))))
+                (cdr ir))))
+    ((and (pair? ir) (memq (car ir) '(%lir-function %lir-main)))
+     (%lir-lower-fn-abstract-to-x86 ir))
+    (else (%lir-rewrite-abstract-tree ir))))
+
+;;; -----------------------------------------------------------------------
+;;; 1. L_lir_core: Pure Core Machine LIR (Issue #835, #1017)
 ;;; -----------------------------------------------------------------------
 (define-language L_lir_core
   (entry Program)
@@ -30,10 +141,11 @@
     (string (str fn_name))
     (boolean (bool_val)))
   (Register (reg)
-    %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
-    %r8  %r9  %r10 %r11 %r12 %r13 %r14 %r15 %al
-    %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
-    %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15
+    %ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+    %tmp0 %tmp1 %tmp2 %tmp3
+    %hp %hlim %env %fp %sp %ret8
+    %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
     (%reg x)
     (%reg mty x)
     (%freg x))
@@ -138,13 +250,13 @@
     (%cqo)
     (%idiv opnd)
     (%shl opnd shift)
-    (%shl opnd %rcx)
+    (%shl opnd %arg3)
     (%shr opnd shift)
-    (%shr opnd %rcx)
+    (%shr opnd %arg3)
     (%shr reg opnd shift)
-    (%shr reg opnd %rcx)
+    (%shr reg opnd %arg3)
     (%sar opnd shift)
-    (%sar opnd %rcx)
+    (%sar opnd %arg3)
     (%bit-and opnd1 opnd2)
     (%bit-or opnd1 opnd2)
     (%bit-xor opnd1 opnd2)
@@ -276,7 +388,16 @@
   (Register (reg)
     (- (%reg x)
        (%reg mty x)
-       (%freg x))))
+       (%freg x))
+    (+ %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
+       %r8  %r9  %r10 %r11 %r12 %r13 %r14 %r15 %al
+       %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
+       %xmm8 %xmm9 %xmm10 %xmm11 %xmm12 %xmm13 %xmm14 %xmm15))
+  (Inst (inst)
+    (+ (%shl opnd %rcx)
+       (%shr opnd %rcx)
+       (%shr reg opnd %rcx)
+       (%sar opnd %rcx))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 3. L_lir_raw: [Legacy / Deprecated] Unseparated Low-Level IR Schema
@@ -290,6 +411,11 @@
     (string (str fn_name))
     (boolean (bool_val)))
   (Register (reg)
+    %ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+    %tmp0 %tmp1 %tmp2 %tmp3
+    %hp %hlim %env %fp %sp %ret8
+    %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+    %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
     %rax %rbx %rcx %rdx %rsi %rdi %rbp %rsp
     %r8  %r9  %r10 %r11 %r12 %r13 %r14 %r15 %al
     %xmm0 %xmm1 %xmm2 %xmm3 %xmm4 %xmm5 %xmm6 %xmm7
@@ -401,13 +527,13 @@
     (%cqo)
     (%idiv opnd)
     (%shl opnd shift)
-    (%shl opnd %rcx)
+    (%shl opnd %arg3)
     (%shr opnd shift)
-    (%shr opnd %rcx)
+    (%shr opnd %arg3)
     (%shr reg opnd shift)
-    (%shr reg opnd %rcx)
+    (%shr reg opnd %arg3)
     (%sar opnd shift)
-    (%sar opnd %rcx)
+    (%sar opnd %arg3)
     (%bit-and opnd1 opnd2)
     (%bit-or opnd1 opnd2)
     (%bit-xor opnd1 opnd2)

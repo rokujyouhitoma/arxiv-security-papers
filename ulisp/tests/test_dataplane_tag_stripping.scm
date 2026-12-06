@@ -57,16 +57,16 @@
 ;;; -----------------------------------------------------------------------
 (display "\n--- Group 4: LIR Redundant Tag Check Elimination Optimizer ---\n")
 
-(let* ((input-insts '((%mov %rax %rdi)
-                      (%bit-and %rbx %rdi 7)
-                      (%cmp %rbx 2)
-                      (%set-boolean %rbx "sete")
+(let* ((input-insts '((%mov %ret %arg0)
+                      (%bit-and %tmp2 %arg0 7)
+                      (%cmp %tmp2 2)
+                      (%set-boolean %tmp2 "sete")
                       (%return)))
        ;; When %rdi is statically known to be of the expected Data Plane type
-       (optimized (optimize-dataplane-tag-stripping input-insts '(%rdi))))
+       (optimized (optimize-dataplane-tag-stripping input-insts '(%arg0))))
   (assert-equal "4.1 Optimization folds 3-instruction tag check into single constant mov"
-                '((%mov %rax %rdi)
-                  (%mov %rbx 1)
+                '((%mov %ret %arg0)
+                  (%mov %tmp2 1)
                   (%return))
                 optimized))
 

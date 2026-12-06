@@ -524,7 +524,7 @@
         #f)))
 
 (define (%c99-lower-asm-mem-reg-pool clobs all-cstrs)
-  (let ((bad '(%rax %r10 %r11 %rsp)))
+  (let ((bad '(%ret %tmp0 %tmp1 %sp)))
     (let* ((bad1
             (let cl ((xs clobs) (acc bad))
               (if (null? xs) acc
@@ -536,14 +536,14 @@
               (if (null? xs) acc
                   (let ((c (car xs)))
                     (cond
-                      ((%c99-asm-str-contains? c "a") (cs (cdr xs) (cons '%rax acc)))
-                      ((%c99-asm-str-contains? c "b") (cs (cdr xs) (cons '%rbx acc)))
-                      ((%c99-asm-str-contains? c "c") (cs (cdr xs) (cons '%rcx acc)))
-                      ((%c99-asm-str-contains? c "d") (cs (cdr xs) (cons '%rdx acc)))
-                      ((%c99-asm-str-contains? c "S") (cs (cdr xs) (cons '%rsi acc)))
-                      ((%c99-asm-str-contains? c "D") (cs (cdr xs) (cons '%rdi acc)))
+                      ((%c99-asm-str-contains? c "a") (cs (cdr xs) (cons '%ret acc)))
+                      ((%c99-asm-str-contains? c "b") (cs (cdr xs) (cons '%tmp2 acc)))
+                      ((%c99-asm-str-contains? c "c") (cs (cdr xs) (cons '%arg3 acc)))
+                      ((%c99-asm-str-contains? c "d") (cs (cdr xs) (cons '%arg2 acc)))
+                      ((%c99-asm-str-contains? c "S") (cs (cdr xs) (cons '%arg1 acc)))
+                      ((%c99-asm-str-contains? c "D") (cs (cdr xs) (cons '%arg0 acc)))
                       (else (cs (cdr xs) acc))))))))
-      (let loop ((cand '(%r9 %r8 %rsi %rdi %rdx %rcx %rbx %r13 %r14 %r15 %r12)) (free '()))
+      (let loop ((cand '(%arg5 %arg4 %arg1 %arg0 %arg2 %arg3 %tmp2 %env %hlim %tmp3 %hp)) (free '()))
         (if (null? cand)
             (reverse free)
             (if (memq (car cand) bad2)
@@ -568,7 +568,7 @@
          (alloc-mem-reg!
           (lambda ()
             (let ((p (car pool-box)))
-              (if (null? p) '%rbx (begin (set-car! pool-box (cdr p)) (car p))))))
+              (if (null? p) '%tmp2 (begin (set-car! pool-box (cdr p)) (car p))))))
          (prep-mem-operand!
           (lambda (texpr)
             (let ((si (%c99-lower-asm-simple-local-var-si ctx texpr)))
@@ -577,7 +577,7 @@
                   (let* ((ptr-si (%c99-lower-alloc-slot! ctx))
                          (mreg (alloc-mem-reg!)))
                     (%c99-lower-lvalue-addr! ctx texpr)
-                    (%c99-lower-emit! ctx (list '%store '%rsp ptr-si '%rax))
+                    (%c99-lower-emit! ctx (list '%store '%sp ptr-si '%ret))
                     (set-car! mem-loads-box (cons (cons ptr-si mreg) (car mem-loads-box)))
                     (list '%mem mreg 0))))))
          (lir-outs
@@ -599,8 +599,8 @@
                                   (begin
                                     (%c99-lower-expr! ctx oexpr)
                                     (if (c-float-type? oty)
-                                        (%c99-lower-emit! ctx (list '%store-typed oty '%rsp tmp-si '%xmm0))
-                                        (%c99-lower-emit! ctx (list '%store '%rsp tmp-si '%rax)))))
+                                        (%c99-lower-emit! ctx (list '%store-typed oty '%sp tmp-si '%f0))
+                                        (%c99-lower-emit! ctx (list '%store '%sp tmp-si '%ret)))))
                               (set-car! writebacks-box (cons (list oexpr tmp-si oty) (car writebacks-box)))
                               (list '%stack tmp-si))))))
                    (if oname
@@ -628,8 +628,8 @@
                             (let ((tmp-si (%c99-lower-alloc-slot! ctx)))
                               (%c99-lower-expr! ctx iexpr)
                               (if (c-float-type? ity)
-                                  (%c99-lower-emit! ctx (list '%store-typed ity '%rsp tmp-si '%xmm0))
-                                  (%c99-lower-emit! ctx (list '%store '%rsp tmp-si '%rax)))
+                                  (%c99-lower-emit! ctx (list '%store-typed ity '%sp tmp-si '%f0))
+                                  (%c99-lower-emit! ctx (list '%store '%sp tmp-si '%ret)))
                               (list '%stack tmp-si))))))
                    (if iname
                        (list iname icstr opnd)
@@ -638,7 +638,7 @@
     ;; Load computed pointer addresses into non-conflicting base registers right before %inline-asm
     (for-each
      (lambda (ml)
-       (%c99-lower-emit! ctx (list '%load (cdr ml) '%rsp (car ml))))
+       (%c99-lower-emit! ctx (list '%load (cdr ml) '%sp (car ml))))
      (reverse (car mem-loads-box)))
     (%c99-lower-emit! ctx
                       (list '%inline-asm
@@ -655,16 +655,16 @@
              (ty (caddr wb)))
          (let ((addr-si (%c99-lower-alloc-slot! ctx)))
            (%c99-lower-lvalue-addr! ctx dst-expr)
-           (%c99-lower-emit! ctx (list '%store '%rsp addr-si '%rax))
+           (%c99-lower-emit! ctx (list '%store '%sp addr-si '%ret))
            (if (c-float-type? ty)
                (begin
-                 (%c99-lower-emit! ctx (list '%load-typed ty '%xmm0 '%rsp tmp-si))
-                 (%c99-lower-emit! ctx (list '%load '%rdx '%rsp addr-si))
-                 (%c99-lower-emit! ctx (list '%store-typed ty '%rdx 0 '%xmm0)))
+                 (%c99-lower-emit! ctx (list '%load-typed ty '%f0 '%sp tmp-si))
+                 (%c99-lower-emit! ctx (list '%load '%arg2 '%sp addr-si))
+                 (%c99-lower-emit! ctx (list '%store-typed ty '%arg2 0 '%f0)))
                (begin
-                 (%c99-lower-emit! ctx (list '%load '%rax '%rsp tmp-si))
-                 (%c99-lower-emit! ctx (list '%load '%rdx '%rsp addr-si))
-                 (%c99-lower-store-to-mem! ctx '%rdx 0 '%rax ty))))))
+                 (%c99-lower-emit! ctx (list '%load '%ret '%sp tmp-si))
+                 (%c99-lower-emit! ctx (list '%load '%arg2 '%sp addr-si))
+                 (%c99-lower-store-to-mem! ctx '%arg2 0 '%ret ty))))))
      (reverse (car writebacks-box)))
     (lower-ctx-next-si-set! ctx saved-si)))
 

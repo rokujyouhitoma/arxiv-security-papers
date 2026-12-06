@@ -11,7 +11,8 @@
 (define (compile-x86-64-ir prog gc-mode)
   (set-car! *backend-gc-mode* gc-mode)
   (set-car! *alloc-counter* 0)
-  (let* ((asm-ast (select-instructions-x86 prog))
+  (let* ((mach-prog (lir-lower-abstract-regs-to-x86 prog))
+         (asm-ast (select-instructions-x86 mach-prog))
          (asm-opt (if (memq 'x86-peephole (pipeline-disabled-passes))
                       asm-ast
                       (optimize-x86-peephole asm-ast))))
@@ -34,8 +35,9 @@
 (define (emit-x86-64-profiled prog gc-mode)
   (set-car! *backend-gc-mode* gc-mode)
   (set-car! *alloc-counter* 0)
-  (let* ((t0 (current-time-monotonic-us))
-         (asm-ast (select-instructions-x86 prog))
+  (let* ((mach-prog (lir-lower-abstract-regs-to-x86 prog))
+         (t0 (current-time-monotonic-us))
+         (asm-ast (select-instructions-x86 mach-prog))
          (t1 (current-time-monotonic-us))
          (asm-opt (if (memq 'x86-peephole (pipeline-disabled-passes))
                       asm-ast

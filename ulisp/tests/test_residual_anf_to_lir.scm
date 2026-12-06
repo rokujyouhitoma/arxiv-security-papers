@@ -26,28 +26,28 @@
   (assert-true "1.1 atom-value integer produces %mov into %rax"
                (and (pair? insts)
                     (eq? (caar insts) '%mov)
-                    (eq? (cadar insts) '%rax))))
+                    (eq? (cadar insts) '%ret))))
 
 ;; 1.2 Boolean literal
 (let ((insts (lower-residual-anf-to-lir-insts '(atom-value #t))))
   (assert-true "1.2 atom-value boolean produces immediate %mov"
                (and (pair? insts)
                     (eq? (caar insts) '%mov)
-                    (eq? (cadar insts) '%rax))))
+                    (eq? (cadar insts) '%ret))))
 
 ;; 1.3 Character literal
 (let ((insts (lower-residual-anf-to-lir-insts '(atom-value #\Z))))
   (assert-true "1.3 atom-value char produces %mov"
                (and (pair? insts)
                     (eq? (caar insts) '%mov)
-                    (eq? (cadar insts) '%rax))))
+                    (eq? (cadar insts) '%ret))))
 
 ;; 1.4 Quoted symbol datum
 (let ((insts (lower-residual-anf-to-lir-insts '(atom-value (quote test-sym)))))
   (assert-true "1.4 atom-value quoted symbol resolves to interned symbol ID"
                (and (pair? insts)
                     (eq? (caar insts) '%mov)
-                    (eq? (cadar insts) '%rax)
+                    (eq? (cadar insts) '%ret)
                     (number? (caddar insts)))))
 
 ;;; -----------------------------------------------------------------------

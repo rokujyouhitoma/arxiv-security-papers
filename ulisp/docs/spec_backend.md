@@ -56,24 +56,29 @@ ULisp は、単一の正典中間表現（Canonical LIR: `spec_lir.md`）から�
 
 x86-64 バックエンドは、Linux Standard Base / System V AMD64 ABI をベースとしつつ、関数型言語特有の高速アロケーションと TCO に最適化された規約を採用する。
 
-### 2.1 レジスタ割り当て表 (Register Allocation Map)
+### 2.1 レジスタ割り当て表 (Abstract Role -> x86-64 Register Map, Issue #1017)
 
-| レジスタ | 役割 / 規約 | 保存責任 | 備考 |
-| :---: | :--- | :---: | :--- |
-| `%rax` | **戻り値 (Return Value)** / 汎用一時レジスタ | Caller | 評価結果の Tagged Pointer を格納 |
-| `%rdi` | **第 1 引数 (Argument 1)** | Caller | 手続き呼び出し |
-| `%rsi` | **第 2 引数 (Argument 2)** | Caller | 手続き呼び出し |
-| `%rdx` | **第 3 引数 (Argument 3)** | Caller | 手続き呼び出し |
-| `%rcx` | **第 4 引数 (Argument 4)** | Caller | 手続き呼び出し |
-| `%r8`  | **第 5 引数 (Argument 5)** | Caller | 手続き呼び出し |
-| `%r9`  | **第 6 引数 (Argument 6)** | Caller | 手続き呼び出し |
-| `%r10` | 汎用スクラッチ (Scratch) / クロージャポインタ | Caller | 静的スコープ・環境アドレス |
-| `%r11` | 汎用スクラッチ (Scratch) | Caller | 一時演算レジスタ |
-| `%r12` | **ヒープバンプポインタ (Heap Allocation Ptr)** | **Reserved** | 常時 From-Space の先端アドレスを保持 |
-| `%r13` | 多値カウンタ (Values Count) / Callee-saved | Callee | R7RS values 返却値数の保持 |
-| `%rbx` | Callee-saved レジスタ | Callee | 継続退避・コンパイラ内部用途 |
-| `%rsp` | スタックポインタ (Stack Pointer) | - | 16 バイトアライメント維持 |
-| `%rbp` | ベースフレームポインタ (Frame Pointer) | Callee | スタックフレームチェーン |
+`L_lir_core` / `L_mir_ssa` ではターゲット中立の抽象ロールレジスタを使用し、Pass 140（`140_backend_x86_64.scm` 入口の `lir-lower-abstract-regs-to-x86`）にて `L_lir_mach` の x86-64 物理レジスタへ写像する。
+
+| 抽象ロールレジスタ | x86-64 物理レジスタ | 役割 / 規約 | 保存責任 | 備考 |
+| :---: | :---: | :--- | :---: | :--- |
+| `%ret` (`%ret8`) | `%rax` (`%al`) | **戻り値 (Return Value)** / 汎用一時レジスタ | Caller | 評価結果の Tagged Pointer / 多値カウント / varargs XMM 数 |
+| `%arg0` | `%rdi` | **第 1 引数 (Argument 1)** | Caller | 手続き呼び出し |
+| `%arg1` | `%rsi` | **第 2 引数 (Argument 2)** | Caller | 手続き呼び出し |
+| `%arg2` | `%rdx` | **第 3 引数 (Argument 3)** | Caller | 手続き呼び出し |
+| `%arg3` | `%rcx` | **第 4 引数 (Argument 4)** | Caller | 手続き呼び出し / 可変長シフトカウント |
+| `%arg4` | `%r8`  | **第 5 引数 (Argument 5)** | Caller | 手続き呼び出し |
+| `%arg5` | `%r9`  | **第 6 引数 (Argument 6)** | Caller | 手続き呼び出し |
+| `%tmp0` | `%r10` | 汎用スクラッチ (Scratch) / クロージャポインタ | Caller | 静的スコープ・環境アドレス |
+| `%tmp1` | `%r11` | 汎用スクラッチ (Scratch) | Caller | 一時演算レジスタ |
+| `%tmp2` | `%rbx` | Callee-saved レジスタ | Callee | 継続退避・コンパイラ内部用途 |
+| `%tmp3` | `%r15` | Callee-saved 汎用レジスタ | Callee | 長寿命ローカル・レジスタ割り付け |
+| `%hp`   | `%r12` | **ヒープバンプポインタ (Heap Allocation Ptr)** | **Reserved** | 常時 From-Space の先端アドレスを保持 |
+| `%env`  | `%r13` | 多値カウンタ / 環境 (Callee-saved) | Callee | R7RS values 返却値数の保持 |
+| `%hlim` | `%r14` | ヒープ上限ポインタ / Callee-saved | Callee | NURSERY/From-Space 上限 |
+| `%sp`   | `%rsp` | スタックポインタ (Stack Pointer) | - | 16 バイトアライメント維持 |
+| `%fp`   | `%rbp` | ベースフレームポインタ (Frame Pointer) | Callee | スタックフレームチェーン |
+| `%f0`..`%f15` | `%xmm0`..`%xmm15` | IEEE-754 浮動小数点・SIMD レジスタ | SysV ABI | `%f0`〜`%f7` 引数/戻り値、`%f8`〜`%f15` 一時 |
 
 ### 2.2 末尾呼出最適化 (Tail-Call Optimization: TCO)
 末尾位置にある手続き呼び出しは、スタックフレームを消費する `call` ではなく、引数レジスタを再配置した後の `jmp` 命令へ直接コンパイルされる。
@@ -98,19 +103,24 @@ jmp   .Lloop_entry      ; 直接ジャンプ (スタック消費なし)
 
 `backend/150_backend_aarch64.scm` は、ARM 64-bit Architecture Procedure Call Standard (AAPCS64) をベースに LIR をネイティブアセンブリへマッピングする。
 
-### 3.1 レジスタ割り当て表 (AArch64 Register Allocation Map)
+### 3.1 レジスタ割り当て表 (Abstract Role -> AArch64 Register Map, Issue #1017)
 
-| AArch64 レジスタ | LIR 抽象レジスタ | 役割 / 規約 | 保存責任 | 備考 |
+`150_backend_aarch64.scm` は x86-64 物理レジスタへの変換を介さず、`L_lir_core` の抽象ロールレジスタを直接 AArch64 レジスタへ写像する。
+
+| AArch64 レジスタ | LIR 抽象ロールレジスタ | 役割 / 規約 | 保存責任 | 備考 |
 | :---: | :---: | :--- | :---: | :--- |
-| `x0` | `%rax` / `%rdi` | **戻り値 (Return Value)** / 第 1 引数 | Caller | 評価結果 / 引数 1 |
-| `x1` | `%rdx` / `%rsi` | 第 2 引数 (Argument 2) / 剰余 | Caller | 引数 2 |
-| `x2` | `%rcx` | 第 3 引数 (Argument 3) | Caller | 引数 3 |
-| `x3` | `%rbx` | 第 4 引数 (Argument 4) | Caller | 引数 4 |
-| `x10` | `%r10` | 汎用スクラッチ / クロージャポインタ | Caller | 静的環境アドレス |
-| `x19` | `%r12` | **ヒープバンプポインタ (Heap Alloc Ptr)** | **Callee-saved** | 常時 From-Space 先端を保持 |
-| `x29` | `%rbp` | **フレームポインタ (Frame Pointer: FP)** | Callee-saved | スタックフレームチェーン |
+| `x0` (`w0`) | `%ret` / `%arg0` (`%ret8`) | **戻り値 (Return Value)** / 第 1 引数 | Caller | 評価結果 / 引数 1 |
+| `x1` (`w1`) | `%arg1` | 第 2 引数 (Argument 2) | Caller | 引数 2 |
+| `x2` (`w2`) | `%arg2` | 第 3 引数 (Argument 3) / 剰余 | Caller | 引数 3 |
+| `x3` (`w3`) | `%arg3` | 第 4 引数 (Argument 4) / シフト量 | Caller | 引数 4 |
+| `x4`, `x5` | `%arg4`, `%arg5` | 第 5・第 6 引数 | Caller | 引数 5, 6 |
+| `x10`, `x11` | `%tmp0`, `%tmp1` | 汎用スクラッチ / クロージャポインタ | Caller | 静的環境アドレス |
+| `x19` | `%hp` / `%tmp2` | **ヒープバンプポインタ** / Callee-saved | **Callee-saved** | 常時 From-Space 先端を保持 |
+| `x20`, `x21`, `x22` | `%env`, `%hlim`, `%tmp3` | 環境 / ヒープ上限 / Callee-saved 一時 | Callee-saved | フレーム跨ぎ保持 |
+| `x29` | `%fp` | **フレームポインタ (Frame Pointer: FP)** | Callee-saved | スタックフレームチェーン |
 | `x30` | - | **リンクレジスタ (Link Register: LR)** | Caller | 呼出元リターンアドレス |
-| `sp`  | `%rsp` | スタックポインタ (Stack Pointer) | - | 16 バイトアライメント維持 |
+| `sp`  | `%sp` | スタックポインタ (Stack Pointer) | - | 16 バイトアライメント維持 |
+| `d0`..`d15` | `%f0`..`%f15` | NEON/VFP 倍精度浮動小数点レジスタ | AAPCS64 | FPU 演算 |
 
 ### 3.2 AArch64 における末尾呼び出し最適化 (TCO)
 AArch64 における末尾呼び出しは、`bl`（Branch with Link）ではなく `br`（Branch to Register）または直接分岐 `b` を用いて、スタックフレームを解放した後にジャンプする。
@@ -132,7 +142,7 @@ AArch64 における末尾呼び出しは、`bl`（Branch with Link）ではな�
 
 ## 5. Portable C99 バックエンド (Pass 160)
 
-`backend/160_backend_c.scm` は、Canonical LIR を完全な ANSI C99 規格準拠のコードへ変換する：
+`backend/160_backend_c.scm` は、Canonical LIR の抽象ロールレジスタを直接ターゲット非依存 C99 レジスタ変数（`reg_ret`, `reg_arg0`..`reg_arg5`, `reg_tmp0`..`reg_tmp3`, `reg_hp`, `reg_env`, `reg_hlim`, `reg_fp`, `reg_sp`, `reg_f0`..`reg_f15`）へ写像し、完全な ANSI C99 規格準拠のコードへ変換する：
 
 1. **Tagged Pointer の C 表現**:
    - `intptr_t` 型（64-bit 整数）を基本型 `ulisp_val` として定義。

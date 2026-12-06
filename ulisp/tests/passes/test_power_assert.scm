@@ -54,8 +54,8 @@
 (display "--- Group 3: LIR Environment Formatting & Diagnostics ---") (newline)
 
 (assert-equal "format stack offset" "stack -8" (format-binding-info -8))
-(assert-equal "format reg pair" "reg %rax" (format-binding-info '(reg . %rax)))
-(assert-equal "format reg symbol" "reg %rbx" (format-binding-info '%rbx))
+(assert-equal "format reg pair" "reg %ret" (format-binding-info '(reg . %ret)))
+(assert-equal "format reg symbol" "reg %tmp2" (format-binding-info '%tmp2))
 (assert-equal "format param" "param -16" (format-binding-info '(param . -16)))
 (assert-equal "format self" "self -24" (format-binding-info '(self . -24)))
 

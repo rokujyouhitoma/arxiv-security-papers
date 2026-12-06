@@ -119,13 +119,13 @@
 (let ((prog-basic
        (ia-make-lir-program
         '()
-        '((%mov (%reg %rax) 10)
+        '((%mov (%reg %ret) 10)
           (%inline-asm "add %0, %1"
-            (:outputs (((%reg %rax) "+r")))
+            (:outputs (((%reg %ret) "+r")))
             (:inputs ((32 "r")))
             (:clobbers ("cc"))
             (:volatile? #t))
-          (%return (%reg %rax)))
+          (%return (%reg %ret)))
         16)))
   (ia-assert-true "L_lir_core? accepts %inline-asm with +r / r / cc / :volatile?"
                   (L_lir_core? prog-basic))
@@ -139,12 +139,12 @@
         '()
         '((%mov (%stack -8) 7)
           (%inline-asm "mov %[dst], %[lhs]\nadd %[dst], %k[rhs]\nmov %b[flag], 1"
-            (:outputs ((dst "=r" (%reg %rbx))
-                       (flag "=a" (%reg %rax))))
+            (:outputs ((dst "=r" (%reg %tmp2))
+                       (flag "=a" (%reg %ret))))
             (:inputs ((lhs "r" (%stack -8))
                       (rhs "i" 5)))
             (:clobbers ("cc" "memory")))
-          (%return (%reg %rbx)))
+          (%return (%reg %tmp2)))
         16)))
   (ia-assert-true "L_lir_core? accepts 3-tuple named specs + subreg modifiers"
                   (L_lir_core? prog-named))
@@ -156,8 +156,8 @@
         '()
         '((%inline-asm "mfence\nlfence\nsfence\npause"
             (:clobbers ("memory")))
-          (%mov (%reg %rax) 42)
-          (%return (%reg %rax)))
+          (%mov (%reg %ret) 42)
+          (%return (%reg %ret)))
         16)))
   (ia-assert-true "L_lir_core? accepts memory barrier %inline-asm without :outputs/:inputs"
                   (L_lir_core? prog-minimal))
@@ -181,7 +181,7 @@
                  (validate-lir
                   (ia-make-lir-program
                    '()
-                   '((%inline-asm "mov %0, 1" (:outputs (((%reg %rax) "={rsp}"))))
+                   '((%inline-asm "mov %0, 1" (:outputs (((%reg %ret) "={rsp}"))))
                      (%return 0))
                    16)))
 
@@ -190,8 +190,8 @@
                   (ia-make-lir-program
                    '()
                    '((%inline-asm "mov %0, 1\nmov %1, 2"
-                       (:outputs (((%reg %rax) "=a")
-                                  ((%reg %rbx) "={rax}"))))
+                       (:outputs (((%reg %ret) "=a")
+                                  ((%reg %tmp2) "={rax}"))))
                      (%return 0))
                    16)))
 
@@ -200,7 +200,7 @@
                   (ia-make-lir-program
                    '()
                    '((%inline-asm "mov %0, %2"
-                       (:outputs (((%reg %rax) "=r")))
+                       (:outputs (((%reg %ret) "=r")))
                        (:inputs ((10 "i"))))
                      (%return 0))
                    16)))
@@ -210,7 +210,7 @@
                   (ia-make-lir-program
                    '()
                    '((%inline-asm "mov %k5, 1"
-                       (:outputs (((%reg %rax) "=r"))))
+                       (:outputs (((%reg %ret) "=r"))))
                      (%return 0))
                    16)))
 
@@ -219,7 +219,7 @@
                   (ia-make-lir-program
                    '()
                    '((%inline-asm "mov %[out], %[missing]"
-                       (:outputs ((out "=r" (%reg %rax))))
+                       (:outputs ((out "=r" (%reg %ret))))
                        (:inputs ((val "r" 1))))
                      (%return 0))
                    16)))
@@ -238,7 +238,7 @@
                   (ia-make-lir-program
                    '()
                    '((%inline-asm "mov %0, 1"
-                       (:outputs (((%reg %rax) "r"))))
+                       (:outputs (((%reg %ret) "r"))))
                      (%return 0))
                    16)))
 
@@ -247,7 +247,7 @@
                   (ia-make-lir-program
                    '()
                    '((%inline-asm "add %0, %1"
-                       (:outputs (((%reg %rax) "=r")))
+                       (:outputs (((%reg %ret) "=r")))
                        (:inputs ((5 "2"))))
                      (%return 0))
                    16)))
@@ -261,7 +261,7 @@
         '(%inline-asm "mfence" (:clobbers ("memory")) (:volatile? #t)))
        (reg-clob-inst
         '(%inline-asm "cpuid"
-           (:outputs (((%reg %rax) "=a")))
+           (:outputs (((%reg %ret) "=a")))
            (:inputs ((0 "a")))
            (:clobbers ("%rbx" "%rcx" "%rdx" "cc")))))
   (ia-assert-true "lir-inst-memory-barrier? returns #t for \"memory\" clobber"
@@ -269,11 +269,11 @@
   (ia-assert-true "lir-inst-memory-barrier? returns #t for :volatile? #t %inline-asm"
                   (lir-inst-memory-barrier? reg-clob-inst))
   (ia-assert-true "lir-inst-defines-reg? detects clobbered %rbx"
-                  (lir-inst-defines-reg? reg-clob-inst '%rbx))
+                  (lir-inst-defines-reg? reg-clob-inst '%tmp2))
   (ia-assert-true "lir-inst-defines-reg? detects fixed output %rax"
-                  (lir-inst-defines-reg? reg-clob-inst '%rax))
+                  (lir-inst-defines-reg? reg-clob-inst '%ret))
   (ia-assert-false "lir-inst-defines-reg? returns #f for untouched %r10"
-                   (lir-inst-defines-reg? reg-clob-inst '%r10)))
+                   (lir-inst-defines-reg? reg-clob-inst '%tmp0)))
 
 (let* ((prog-opt
         (ia-make-lir-program
@@ -283,8 +283,8 @@
              (:outputs (((%stack -8) "=m")))
              (:clobbers ("memory"))
              (:volatile? #t))
-           (%mov (%reg %rax) (%stack -8))
-           (%return (%reg %rax)))
+           (%mov (%reg %ret) (%stack -8))
+           (%return (%reg %ret)))
          16))
        (opt-res (lir-peephole-optimize prog-opt))
        (opt-body (cdr (assq 'body (cdr (assq '%lir-main (cdr opt-res)))))))
@@ -324,18 +324,18 @@
 (let* ((prog-swap-and-isa
         (ia-make-lir-program
          '()
-         '((%mov (%reg %rax) 11)
-           (%mov (%reg %rdx) 22)
+         '((%mov (%reg %ret) 11)
+           (%mov (%reg %arg2) 22)
            (%mov (%stack -8) 100)
            ;; Parallel swap: %rdx -> "a", %rax -> "d"; result in %rbx
            (%inline-asm "sub %[dst], %[b]\nbswap %[tmp]\nbswap %[tmp]\nxchg %[dst], %[tmp]\nlock xadd %[mem], %[tmp]\nmfence\nlfence\nsfence\npause"
-             (:outputs ((dst "=r" (%reg %rbx))
-                        (tmp "=a" (%reg %rcx))
+             (:outputs ((dst "=r" (%reg %tmp2))
+                        (tmp "=a" (%reg %arg3))
                         (mem "=m" (%stack -8))))
-             (:inputs ((b "d" (%reg %rax))
-                       (a-in "a" (%reg %rdx))))
+             (:inputs ((b "d" (%reg %ret))
+                       (a-in "a" (%reg %arg2))))
              (:clobbers ("cc" "memory")))
-           (%return (%reg %rbx)))
+           (%return (%reg %tmp2)))
          32))
        (asm-lines (ia-capture-x86-lines prog-swap-and-isa))
        (elf-bv (assemble-and-build-elf asm-lines)))
@@ -350,10 +350,10 @@
   (ia-assert-false "lower-lir-inline-asm emits no push/pop shifting %rsp (uses [rsp - ...] scratch slots)"
                    (let loop ((lowered (lower-lir-inline-asm
                                         '(%inline-asm "sub %[dst], %[b]"
-                                           (:outputs ((dst "=r" (%reg %rbx))
-                                                      (tmp "=a" (%reg %rcx))))
-                                           (:inputs ((b "d" (%reg %rax))
-                                                     (a-in "a" (%reg %rdx))))
+                                           (:outputs ((dst "=r" (%reg %tmp2))
+                                                      (tmp "=a" (%reg %arg3))))
+                                           (:inputs ((b "d" (%reg %ret))
+                                                     (a-in "a" (%reg %arg2))))
                                            (:clobbers ("cc" "%r11"))))))
                      (if (null? lowered) #f
                          (let ((s (cadr (car lowered))))
@@ -385,16 +385,16 @@
 (let* ((prog-c
         (ia-make-lir-program
          '()
-         '((%mov (%reg %rax) 10)
-           (%mov (%reg %rdx) 35)
+         '((%mov (%reg %ret) 10)
+           (%mov (%reg %arg2) 35)
            (%mov (%stack -8) 100)
            (%inline-asm "mov %0, %1\nadd %0, %2\nbswap %0\nbswap %0\nxadd %3, %0"
-             (:outputs (((%reg %rbx) "=r")
+             (:outputs (((%reg %tmp2) "=r")
                         ((%stack -8) "=m")))
-             (:inputs (((%reg %rdx) "a")
-                       ((%reg %rax) "d")))
+             (:inputs (((%reg %arg2) "a")
+                       ((%reg %ret) "d")))
              (:clobbers ("%rcx" "cc" "memory")))
-           (%return (%reg %rbx)))
+           (%return (%reg %tmp2)))
          32))
        (c-lines (ia-capture-c-lines prog-c)))
   (ia-assert-true "Pass 160 emits __asm__ volatile with .intel_syntax noprefix"
@@ -416,14 +416,14 @@
 (let ((prog-swap
        (ia-make-lir-program
         '()
-        '((%mov (%reg %rax) 12)
-          (%mov (%reg %rdx) 50)
+        '((%mov (%reg %ret) 12)
+          (%mov (%reg %arg2) 50)
           (%inline-asm "sub %0, %2"
-            (:outputs (((%reg %rax) "=a")))
-            (:inputs (((%reg %rdx) "a")
-                      ((%reg %rax) "d")))
+            (:outputs (((%reg %ret) "=a")))
+            (:inputs (((%reg %arg2) "a")
+                      ((%reg %ret) "d")))
             (:clobbers ("cc")))
-          (%return (%reg %rax)))
+          (%return (%reg %ret)))
         16)))
   (ia-assert-equal "THREAT-838-2: Parallel swap inputs compute (50 - 12 = 38)"
                    38
@@ -433,18 +433,18 @@
 (let ((prog-preserve
        (ia-make-lir-program
         '()
-        '((%mov (%reg %rbx) 777)
-          (%mov (%reg %r13) 888)
+        '((%mov (%reg %tmp2) 777)
+          (%mov (%reg %env) 888)
           (%mov (%stack -8) 999)
           (%inline-asm "mov %0, 42\nmov %%rcx, 12345\nmov %%rbx, 54321"
-            (:outputs (((%reg %r14) "=r")))
+            (:outputs (((%reg %hlim) "=r")))
             (:inputs ((5 "r")))
             (:clobbers ("%rcx" "%rbx" "cc")))
-          (%add (%reg %rbx) (%reg %r13))
-          (%add (%reg %rbx) (%reg %r14))
-          (%add (%reg %rbx) (%stack -8))
-          (%mov (%reg %rax) (%reg %rbx))
-          (%return (%reg %rax)))
+          (%add (%reg %tmp2) (%reg %env))
+          (%add (%reg %tmp2) (%reg %hlim))
+          (%add (%reg %tmp2) (%stack -8))
+          (%mov (%reg %ret) (%reg %tmp2))
+          (%return (%reg %ret)))
         16)))
   (ia-assert-equal "THREAT-838-1: Preserves clobbered %rbx, untouched %r13, and stack slot (777+888+42+999 = 2706)"
                    2706
@@ -455,23 +455,23 @@
        (ia-make-lir-program
         '()
         '((%inline-asm "bswap %k0"
-            (:outputs (((%reg %rax) "+r")))
+            (:outputs (((%reg %ret) "+r")))
             (:inputs ()))
-          (%return (%reg %rax)))
+          (%return (%reg %ret)))
         16)))
   (let ((vm (make-lir-vm)))
     (lir-vm-load! vm
       (ia-make-lir-program
        '()
-       '((%mov (%reg %rax) #x11223344)
+       '((%mov (%reg %ret) #x11223344)
          (%inline-asm "bswap %k0"
-           (:outputs (((%reg %rax) "+r"))))
-         (%return (%reg %rax)))
+           (:outputs (((%reg %ret) "+r"))))
+         (%return (%reg %ret)))
        16))
     (lir-vm-run! vm)
     (ia-assert-equal "bswap %k0 swaps 32-bit bytes (#x11223344 -> #x44332211)"
                      #x44332211
-                     (vm-get-reg vm '%rax))))
+                     (vm-get-reg vm '%ret))))
 
 ;; 7.4 XCHG, LOCK XADD, and LOCK CMPXCHG + SETE %b0
 (let ((prog-atomics
@@ -481,26 +481,26 @@
           (%mov (%stack -8) 10)
           ;; xadd [stack[-8]], 5 -> old=10 in %rbx, stack[-8]=15
           (%inline-asm "lock xadd %1, %0"
-            (:outputs (((%reg %rbx) "+r")
+            (:outputs (((%reg %tmp2) "+r")
                        ((%stack -8) "+m")))
             (:inputs ((5 "0")))
             (:clobbers ("cc" "memory")))
           ;; cmpxchg success: expect %rax=15 == [stack[-8]], replace with 99, zf->%cl
-          (%mov (%reg %rax) 15)
-          (%mov (%reg %rcx) 0)
+          (%mov (%reg %ret) 15)
+          (%mov (%reg %arg3) 0)
           (%inline-asm "lock cmpxchg %2, %3\nsete %b0\nmovzx %0, %b0"
-            (:outputs ((ok "=r" (%reg %rcx))
-                       (acc "+a" (%reg %rax))
+            (:outputs ((ok "=r" (%reg %arg3))
+                       (acc "+a" (%reg %ret))
                        (slot "+m" (%stack -8))))
             (:inputs ((desired "r" 99)))
             (:clobbers ("cc" "memory")))
           ;; Combine: (%rbx=10 * 1000) + (%rcx=1 * 100) + ([stack[-8]]=99) = 10199
-          (%imul (%reg %rbx) 1000)
-          (%imul (%reg %rcx) 100)
-          (%add (%reg %rbx) (%reg %rcx))
-          (%add (%reg %rbx) (%stack -8))
-          (%mov (%reg %rax) (%reg %rbx))
-          (%return (%reg %rax)))
+          (%imul (%reg %tmp2) 1000)
+          (%imul (%reg %arg3) 100)
+          (%add (%reg %tmp2) (%reg %arg3))
+          (%add (%reg %tmp2) (%stack -8))
+          (%mov (%reg %ret) (%reg %tmp2))
+          (%return (%reg %ret)))
         16)))
   (ia-assert-equal "lock xadd + lock cmpxchg + sete %b0 execute with x86-64 semantics (10199)"
                    10199
@@ -511,14 +511,14 @@
        (ia-make-lir-program
         '()
         '((%inline-asm "rdtsc"
-            (:outputs (((%reg %rbx) "=a")
-                       ((%reg %rcx) "=d"))))
+            (:outputs (((%reg %tmp2) "=a")
+                       ((%reg %arg3) "=d"))))
           (%inline-asm "rdtsc"
-            (:outputs (((%reg %r8) "=a")
-                       ((%reg %r9) "=d"))))
-          (%sub (%reg %r8) (%reg %rbx))
-          (%mov (%reg %rax) (%reg %r8))
-          (%return (%reg %rax)))
+            (:outputs (((%reg %arg4) "=a")
+                       ((%reg %arg5) "=d"))))
+          (%sub (%reg %arg4) (%reg %tmp2))
+          (%mov (%reg %ret) (%reg %arg4))
+          (%return (%reg %ret)))
         16)))
   (ia-assert-true "rdtsc returns strictly monotonic deterministic counter"
                   (> (eval-lir-program prog-sys) 0)))
@@ -527,13 +527,13 @@
        (ia-make-lir-program
         '()
         '((%inline-asm "cpuid"
-            (:outputs (((%reg %rax) "=a")
-                       ((%reg %rbx) "=b")
-                       ((%reg %rcx) "=c")
-                       ((%reg %rdx) "=d")))
+            (:outputs (((%reg %ret) "=a")
+                       ((%reg %tmp2) "=b")
+                       ((%reg %arg3) "=c")
+                       ((%reg %arg2) "=d")))
             (:inputs ((0 "a"))))
-          (%mov (%reg %rax) (%reg %rbx))
-          (%return (%reg %rax)))
+          (%mov (%reg %ret) (%reg %tmp2))
+          (%return (%reg %ret)))
         16)))
   (ia-assert-equal "cpuid leaf 0 returns 'Genu' (#x756e6547) in ebx"
                    #x756e6547
@@ -545,20 +545,20 @@
        (ia-make-lir-program
         '()
         '((%inline-asm "custom_rdseed %0, %1"
-            (:outputs (((%reg %rax) "=a")))
+            (:outputs (((%reg %ret) "=a")))
             (:inputs ((123 "D"))))
-          (%return (%reg %rax)))
+          (%return (%reg %ret)))
         16)))
   (register-inline-asm-handler!
    vm
    "custom_rdseed %0, %1"
    (lambda (m)
-     (vm-set-reg! m '%rax (+ (* (vm-get-reg m '%rdi) 2) 1))))
+     (vm-set-reg! m '%ret (+ (* (vm-get-reg m '%arg0) 2) 1))))
   (lir-vm-load! vm prog-custom)
   (lir-vm-run! vm)
   (ia-assert-equal "register-inline-asm-handler! invokes custom VM hook with staged inputs (123*2+1=247)"
                    247
-                   (vm-get-reg vm '%rax)))
+                   (vm-get-reg vm '%ret)))
 
 (newline)
 (display "Inline Assembly Test Summary: ")

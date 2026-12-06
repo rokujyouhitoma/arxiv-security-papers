@@ -59,10 +59,10 @@
           n
           (let ((i (car xs)))
             (if (and (pair? i)
-                     (or (and (memq (car i) '(%load %load-byte-zx)) (eq? (caddr i) '%rsp))
-                         (and (eq? (car i) '%load-typed) (eq? (cadddr i) '%rsp))
-                         (and (memq (car i) '(%store %store-byte)) (eq? (cadr i) '%rsp))
-                         (and (eq? (car i) '%store-typed) (eq? (caddr i) '%rsp))))
+                     (or (and (memq (car i) '(%load %load-byte-zx)) (eq? (caddr i) '%sp))
+                         (and (eq? (car i) '%load-typed) (eq? (cadddr i) '%sp))
+                         (and (memq (car i) '(%store %store-byte)) (eq? (cadr i) '%sp))
+                         (and (eq? (car i) '%store-typed) (eq? (caddr i) '%sp))))
                 (loop (cdr xs) (+ n 1))
                 (loop (cdr xs) n)))))))
 

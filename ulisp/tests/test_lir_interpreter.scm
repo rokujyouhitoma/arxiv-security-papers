@@ -23,112 +23,112 @@
 ;; 1.1 %mov immediate and register transfer
 (define p-1-1
   (make-test-lir-prog '()
-    '((%mov %rax 1234)
-      (%mov %rbx %rax)
-      (%mov %rax %rbx)
+    '((%mov %ret 1234)
+      (%mov %tmp2 %ret)
+      (%mov %ret %tmp2)
       (%return))))
 (assert-equal "1.1 %mov immediate and register" 1234 (eval-lir-program p-1-1))
 
 ;; 1.2 %add and %raw-add
 (define p-1-2
   (make-test-lir-prog '()
-    '((%mov %rax 25)
-      (%mov %rbx 17)
-      (%add %rax %rbx)
-      (%raw-add %rax 8)
+    '((%mov %ret 25)
+      (%mov %tmp2 17)
+      (%add %ret %tmp2)
+      (%raw-add %ret 8)
       (%return))))
 (assert-equal "1.2 %add and %raw-add" 50 (eval-lir-program p-1-2))
 
 ;; 1.3 %sub and %raw-sub
 (define p-1-3
   (make-test-lir-prog '()
-    '((%mov %rax 100)
-      (%mov %rbx 35)
-      (%sub %rax %rbx)
-      (%raw-sub %rax 5)
+    '((%mov %ret 100)
+      (%mov %tmp2 35)
+      (%sub %ret %tmp2)
+      (%raw-sub %ret 5)
       (%return))))
 (assert-equal "1.3 %sub and %raw-sub" 60 (eval-lir-program p-1-3))
 
 ;; 1.4 %imul and %raw-mul
 (define p-1-4
   (make-test-lir-prog '()
-    '((%mov %rax -7)
-      (%mov %rbx 6)
-      (%imul %rax %rbx)
+    '((%mov %ret -7)
+      (%mov %tmp2 6)
+      (%imul %ret %tmp2)
       (%return))))
 (assert-equal "1.4 %imul signed multiplication" -42 (eval-lir-program p-1-4))
 
 ;; 1.5 %neg and %inc
 (define p-1-5
   (make-test-lir-prog '()
-    '((%mov %rax 41)
-      (%inc %rax)
-      (%neg %rax)
+    '((%mov %ret 41)
+      (%inc %ret)
+      (%neg %ret)
       (%return))))
 (assert-equal "1.5 %neg and %inc" -42 (eval-lir-program p-1-5))
 
 ;; 1.6 %cqo and %idiv
 (define p-1-6
   (make-test-lir-prog '()
-    '((%mov %rax 105)
+    '((%mov %ret 105)
       (%cqo)
-      (%mov %rbx 10)
-      (%idiv %rbx)
+      (%mov %tmp2 10)
+      (%idiv %tmp2)
       (%return))))
 (assert-equal "1.6 %idiv quotient in rax" 10 (eval-lir-program p-1-6))
 
 ;; 1.7 %idiv remainder in rdx
 (define p-1-7
   (make-test-lir-prog '()
-    '((%mov %rax 105)
+    '((%mov %ret 105)
       (%cqo)
-      (%mov %rbx 10)
-      (%idiv %rbx)
-      (%mov %rax %rdx)
+      (%mov %tmp2 10)
+      (%idiv %tmp2)
+      (%mov %ret %arg2)
       (%return))))
 (assert-equal "1.7 %idiv remainder in rdx" 5 (eval-lir-program p-1-7))
 
 ;; 1.8 %udiv and %urem
 (define p-1-8
   (make-test-lir-prog '()
-    '((%mov %rax 250)
-      (%mov %rbx 30)
-      (%udiv %rbx)
+    '((%mov %ret 250)
+      (%mov %tmp2 30)
+      (%udiv %tmp2)
       (%return))))
 (assert-equal "1.8 %udiv unsigned division" 8 (eval-lir-program p-1-8))
 
 (define p-1-8b
   (make-test-lir-prog '()
-    '((%mov %rax 250)
-      (%mov %rbx 30)
-      (%urem %rbx)
+    '((%mov %ret 250)
+      (%mov %tmp2 30)
+      (%urem %tmp2)
       (%return))))
 (assert-equal "1.8b %urem unsigned modulo" 10 (eval-lir-program p-1-8b))
 
 ;; 1.9 %bit-and, %bit-or, %bit-xor, %not
 (define p-1-9
   (make-test-lir-prog '()
-    '((%mov %rax 12)  ; 1100
-      (%mov %rbx 10)  ; 1010
-      (%bit-and %rax %rbx) ; 1000 = 8
-      (%bit-or %rax 1)     ; 1001 = 9
-      (%bit-xor %rax 3)    ; 1001 ^ 0011 = 1010 = 10
+    '((%mov %ret 12)  ; 1100
+      (%mov %tmp2 10)  ; 1010
+      (%bit-and %ret %tmp2) ; 1000 = 8
+      (%bit-or %ret 1)     ; 1001 = 9
+      (%bit-xor %ret 3)    ; 1001 ^ 0011 = 1010 = 10
       (%return))))
 (assert-equal "1.9 bitwise operations" 10 (eval-lir-program p-1-9))
 
 ;; 1.10 %shl, %shr, %sar
 (define p-1-10
   (make-test-lir-prog '()
-    '((%mov %rax 3)
-      (%shl %rax 4) ; 3 << 4 = 48
-      (%shr %rax 2) ; 48 >> 2 = 12
+    '((%mov %ret 3)
+      (%shl %ret 4) ; 3 << 4 = 48
+      (%shr %ret 2) ; 48 >> 2 = 12
       (%return))))
 (assert-equal "1.10 %shl and %shr" 12 (eval-lir-program p-1-10))
 
 (define p-1-10b
   (make-test-lir-prog '()
-    '((%mov %rax -16)
-      (%sar %rax 2) ; -16 >> 2 = -4
+    '((%mov %ret -16)
+      (%sar %ret 2) ; -16 >> 2 = -4
       (%return))))
 (assert-equal "1.10b %sar arithmetic right shift" -4 (eval-lir-program p-1-10b))
 
@@ -141,22 +141,22 @@
 (define vm-2-1 (make-lir-vm))
 (define p-2-1
   (make-test-lir-prog '()
-    '((%mov %rax 100)
-      (%mov %rbx 200)
-      (%add-overflow %rax %rbx)
+    '((%mov %ret 100)
+      (%mov %tmp2 200)
+      (%add-overflow %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-1 p-2-1)
 (lir-vm-run! vm-2-1)
-(assert-equal "2.1 %add-overflow result" 300 (vm-get-reg vm-2-1 '%rax))
+(assert-equal "2.1 %add-overflow result" 300 (vm-get-reg vm-2-1 '%ret))
 (assert-equal "2.1 %add-overflow OF = 0" 0 (vm-flag-of vm-2-1))
 
 ;; 2.2 %add-overflow with overflow (exceeding max signed 64-bit)
 (define vm-2-2 (make-lir-vm))
 (define p-2-2
   (make-test-lir-prog '()
-    '((%mov %rax #x7fffffffffffffff)
-      (%mov %rbx 1)
-      (%add-overflow %rax %rbx)
+    '((%mov %ret #x7fffffffffffffff)
+      (%mov %tmp2 1)
+      (%add-overflow %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-2 p-2-2)
 (lir-vm-run! vm-2-2)
@@ -166,22 +166,22 @@
 (define vm-2-3 (make-lir-vm))
 (define p-2-3
   (make-test-lir-prog '()
-    '((%mov %rax 50)
-      (%mov %rbx 20)
-      (%sub-overflow %rax %rbx)
+    '((%mov %ret 50)
+      (%mov %tmp2 20)
+      (%sub-overflow %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-3 p-2-3)
 (lir-vm-run! vm-2-3)
-(assert-equal "2.3 %sub-overflow result" 30 (vm-get-reg vm-2-3 '%rax))
+(assert-equal "2.3 %sub-overflow result" 30 (vm-get-reg vm-2-3 '%ret))
 (assert-equal "2.3 %sub-overflow OF = 0" 0 (vm-flag-of vm-2-3))
 
 ;; 2.4 %sub-overflow with overflow (underflow below min signed 64-bit)
 (define vm-2-4 (make-lir-vm))
 (define p-2-4
   (make-test-lir-prog '()
-    '((%mov %rax -9223372036854775808)
-      (%mov %rbx 1)
-      (%sub-overflow %rax %rbx)
+    '((%mov %ret -9223372036854775808)
+      (%mov %tmp2 1)
+      (%sub-overflow %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-4 p-2-4)
 (lir-vm-run! vm-2-4)
@@ -191,22 +191,22 @@
 (define vm-2-5 (make-lir-vm))
 (define p-2-5
   (make-test-lir-prog '()
-    '((%mov %rax 1000)
-      (%mov %rbx 2000)
-      (%mul-overflow %rax %rbx)
+    '((%mov %ret 1000)
+      (%mov %tmp2 2000)
+      (%mul-overflow %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-5 p-2-5)
 (lir-vm-run! vm-2-5)
-(assert-equal "2.5 %mul-overflow result" 2000000 (vm-get-reg vm-2-5 '%rax))
+(assert-equal "2.5 %mul-overflow result" 2000000 (vm-get-reg vm-2-5 '%ret))
 (assert-equal "2.5 %mul-overflow OF = 0" 0 (vm-flag-of vm-2-5))
 
 ;; 2.6 %mul-overflow with overflow
 (define vm-2-6 (make-lir-vm))
 (define p-2-6
   (make-test-lir-prog '()
-    '((%mov %rax #x4000000000000000)
-      (%mov %rbx 4)
-      (%mul-overflow %rax %rbx)
+    '((%mov %ret #x4000000000000000)
+      (%mov %tmp2 4)
+      (%mul-overflow %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-6 p-2-6)
 (lir-vm-run! vm-2-6)
@@ -216,35 +216,35 @@
 (define vm-2-7 (make-lir-vm))
 (define p-2-7
   (make-test-lir-prog '()
-    '((%mov %rax 10)
-      (%mov %rbx 20)
-      (%uadd %rax %rbx)
+    '((%mov %ret 10)
+      (%mov %tmp2 20)
+      (%uadd %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-7 p-2-7)
 (lir-vm-run! vm-2-7)
-(assert-equal "2.7 %uadd result" 30 (vm-get-reg vm-2-7 '%rax))
+(assert-equal "2.7 %uadd result" 30 (vm-get-reg vm-2-7 '%ret))
 (assert-equal "2.7 %uadd CF = 0" 0 (vm-flag-cf vm-2-7))
 
 ;; 2.8 %uadd with carry
 (define vm-2-8 (make-lir-vm))
 (define p-2-8
   (make-test-lir-prog '()
-    '((%mov %rax #xffffffffffffffff)
-      (%mov %rbx 5)
-      (%uadd %rax %rbx)
+    '((%mov %ret #xffffffffffffffff)
+      (%mov %tmp2 5)
+      (%uadd %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-8 p-2-8)
 (lir-vm-run! vm-2-8)
 (assert-equal "2.8 %uadd CF = 1" 1 (vm-flag-cf vm-2-8))
-(assert-equal "2.8 %uadd wrapped result" 4 (vm-get-reg vm-2-8 '%rax))
+(assert-equal "2.8 %uadd wrapped result" 4 (vm-get-reg vm-2-8 '%ret))
 
 ;; 2.9 %usub with borrow
 (define vm-2-9 (make-lir-vm))
 (define p-2-9
   (make-test-lir-prog '()
-    '((%mov %rax 5)
-      (%mov %rbx 10)
-      (%usub %rax %rbx)
+    '((%mov %ret 5)
+      (%mov %tmp2 10)
+      (%usub %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-9 p-2-9)
 (lir-vm-run! vm-2-9)
@@ -254,9 +254,9 @@
 (define vm-2-10 (make-lir-vm))
 (define p-2-10
   (make-test-lir-prog '()
-    '((%mov %rax #xffffffffffffffff)
-      (%mov %rbx 2)
-      (%umul %rax %rbx)
+    '((%mov %ret #xffffffffffffffff)
+      (%mov %tmp2 2)
+      (%umul %ret %tmp2)
       (%return))))
 (lir-vm-load! vm-2-10 p-2-10)
 (lir-vm-run! vm-2-10)
@@ -270,77 +270,77 @@
 ;; 3.1 64-bit store and load
 (define p-3-1
   (make-test-lir-prog '()
-    '((%mov %rax 9876543210)
-      (%store %rsp -8 %rax)
-      (%load %rbx %rsp -8)
-      (%mov %rax %rbx)
+    '((%mov %ret 9876543210)
+      (%store %sp -8 %ret)
+      (%load %tmp2 %sp -8)
+      (%mov %ret %tmp2)
       (%return))))
 (assert-equal "3.1 64-bit store and load" 9876543210 (eval-lir-program p-3-1))
 
 ;; 3.2 8-bit byte store and zero-extended load
 (define p-3-2
   (make-test-lir-prog '()
-    '((%mov %rax 250)
-      (%store-byte %rsp -8 %rax)
-      (%load-byte-zx %rbx %rsp -8)
-      (%mov %rax %rbx)
+    '((%mov %ret 250)
+      (%store-byte %sp -8 %ret)
+      (%load-byte-zx %tmp2 %sp -8)
+      (%mov %ret %tmp2)
       (%return))))
 (assert-equal "3.2 byte store and load-byte-zx" 250 (eval-lir-program p-3-2))
 
 ;; 3.3 Typed load/store signed vs unsigned 8-bit
 (define p-3-3
   (make-test-lir-prog '()
-    '((%mov %rax -20)
-      (%store-typed i8 %rsp -8 %rax)
-      (%load-typed i8 %rax %rsp -8)
+    '((%mov %ret -20)
+      (%store-typed i8 %sp -8 %ret)
+      (%load-typed i8 %ret %sp -8)
       (%return))))
 (assert-equal "3.3 %load-typed i8 sign preserves" -20 (eval-lir-program p-3-3))
 
 (define p-3-3b
   (make-test-lir-prog '()
-    '((%mov %rax -20)
-      (%store-typed u8 %rsp -8 %rax)
-      (%load-typed u8 %rax %rsp -8)
+    '((%mov %ret -20)
+      (%store-typed u8 %sp -8 %ret)
+      (%load-typed u8 %ret %sp -8)
       (%return))))
 (assert-equal "3.3b %load-typed u8 zero-extends" 236 (eval-lir-program p-3-3b))
 
 ;; 3.4 Typed 16-bit and 32-bit access
 (define p-3-4
   (make-test-lir-prog '()
-    '((%mov %rax -1000)
-      (%store-typed i16 %rsp -16 %rax)
-      (%load-typed i16 %rax %rsp -16)
+    '((%mov %ret -1000)
+      (%store-typed i16 %sp -16 %ret)
+      (%load-typed i16 %ret %sp -16)
       (%return))))
 (assert-equal "3.4 %load-typed i16" -1000 (eval-lir-program p-3-4))
 
 (define p-3-4b
   (make-test-lir-prog '()
-    '((%mov %rax -500000)
-      (%store-typed i32 %rsp -24 %rax)
-      (%load-typed i32 %rax %rsp -24)
+    '((%mov %ret -500000)
+      (%store-typed i32 %sp -24 %ret)
+      (%load-typed i32 %ret %sp -24)
       (%return))))
 (assert-equal "3.4b %load-typed i32" -500000 (eval-lir-program p-3-4b))
 
 ;; 3.5 SIB offset addressing (%sib idx scale disp)
 (define p-3-5
   (make-test-lir-prog '()
-    '((%mov %rax 100)
-      (%mov %rcx 2) ; index = 2
+    '((%mov %ret 100)
+      (%mov %arg3 2) ; index = 2
       ;; store 100 at rsp - 32 + (rcx * 8 + 0) = rsp - 16
-      (%store %rsp (%sib %rcx 8 -32) %rax)
+      (%store %sp (%sib %arg3 8 -32) %ret)
       ;; load from rsp - 16 directly
-      (%load %rbx %rsp -16)
-      (%mov %rax %rbx)
+      (%load %tmp2 %sp -16)
+      (%mov %ret %tmp2)
       (%return))))
 (assert-equal "3.5 SIB addressing store and load" 100 (eval-lir-program p-3-5))
 
 ;; 3.6 %push and %pop
 (define p-3-6
   (make-test-lir-prog '()
-    '((%mov %rax 777)
-      (%push %rax)
-      (%mov %rax 0)
-      (%pop %rax)
+    '((%mov %ret 777)
+      (%push %ret)
+      (%mov %ret 0)
+      (%pop %ret)
       (%return))))
 (assert-equal "3.6 %push and %pop" 777 (eval-lir-program p-3-6))
 
@@ -353,9 +353,9 @@
         (list '%lir-main
               '(frame-size 16)
               '(body
-                (%str-ref %rax msg)
-                (%load %rbx %rax -11) ; String length header is at ptr - 3 - 8 = ptr - 11
-                (%mov %rax %rbx)
+                (%str-ref %ret msg)
+                (%load %tmp2 %ret -11) ; String length header is at ptr - 3 - 8 = ptr - 11
+                (%mov %ret %tmp2)
                 (%return)))))
 (assert-equal "3.7 %str-ref length header" 11 (eval-lir-program p-3-7))
 
@@ -369,7 +369,7 @@
   (make-test-lir-prog '()
     '((%jump target (99))
       (%block target (x)
-        (%mov %rax x)
+        (%mov %ret x)
         (%return)))))
 (assert-equal "4.1 SSA single parameter jump" 99 (eval-lir-program p-4-1))
 
@@ -383,7 +383,7 @@
         ;; Swap x and y in parallel
         (%jump swap_blk (y x)))
       (%label done)
-      (%mov %rax x)
+      (%mov %ret x)
       (%return))))
 (assert-equal "4.2 SSA parallel swap argument passing" 20 (eval-lir-program p-4-2))
 
@@ -398,7 +398,7 @@
         (%add i 1)
         (%jump loop_header (sum i)))
       (%label loop_exit)
-      (%mov %rax sum)
+      (%mov %ret sum)
       (%return))))
 (assert-equal "4.3 SSA loop sum 1..10" 55 (eval-lir-program p-4-3))
 
@@ -410,56 +410,56 @@
 ;; 5.1 %jump-if branch (then/else)
 (define p-5-1
   (make-test-lir-prog '()
-    '((%mov %rax 111) ; #t (0x6F)
-      (%jump-if %rax t_path (10) e_path (20))
+    '((%mov %ret 111) ; #t (0x6F)
+      (%jump-if %ret t_path (10) e_path (20))
       (%block t_path (v)
-        (%mov %rax v)
+        (%mov %ret v)
         (%return))
       (%block e_path (v)
-        (%mov %rax v)
+        (%mov %ret v)
         (%return)))))
 (assert-equal "5.1 %jump-if true branch" 10 (eval-lir-program p-5-1))
 
 (define p-5-1b
   (make-test-lir-prog '()
-    '((%mov %rax 47) ; #f (0x2F)
-      (%jump-if %rax t_path (10) e_path (20))
+    '((%mov %ret 47) ; #f (0x2F)
+      (%jump-if %ret t_path (10) e_path (20))
       (%block t_path (v)
-        (%mov %rax v)
+        (%mov %ret v)
         (%return))
       (%block e_path (v)
-        (%mov %rax v)
+        (%mov %ret v)
         (%return)))))
 (assert-equal "5.1b %jump-if false branch" 20 (eval-lir-program p-5-1b))
 
 ;; 5.2 %jump-if-false branch
 (define p-5-2
   (make-test-lir-prog '()
-    '((%mov %rax 47) ; #f
-      (%jump-if-false %rax false_path (77))
-      (%mov %rax 0)
+    '((%mov %ret 47) ; #f
+      (%jump-if-false %ret false_path (77))
+      (%mov %ret 0)
       (%return)
       (%block false_path (res)
-        (%mov %rax res)
+        (%mov %ret res)
         (%return)))))
 (assert-equal "5.2 %jump-if-false branch" 77 (eval-lir-program p-5-2))
 
 ;; 5.3 %set-boolean condition evaluation
 (define p-5-3
   (make-test-lir-prog '()
-    '((%mov %rax 42)
-      (%cmp %rax 42)
-      (%set-boolean %rbx e)
-      (%mov %rax %rbx)
+    '((%mov %ret 42)
+      (%cmp %ret 42)
+      (%set-boolean %tmp2 e)
+      (%mov %ret %tmp2)
       (%return))))
 (assert-equal "5.3 %set-boolean equal -> #t (111)" 111 (eval-lir-program p-5-3))
 
 (define p-5-3b
   (make-test-lir-prog '()
-    '((%mov %rax 42)
-      (%cmp %rax 100)
-      (%set-boolean %rbx e)
-      (%mov %rax %rbx)
+    '((%mov %ret 42)
+      (%cmp %ret 100)
+      (%set-boolean %tmp2 e)
+      (%mov %ret %tmp2)
       (%return))))
 (assert-equal "5.3b %set-boolean not-equal -> #f (47)" 47 (eval-lir-program p-5-3b))
 
@@ -475,10 +475,10 @@
         (params (x))
         (frame-size 16)
         (body
-          (%mov %rax %rdi)
-          (%add %rax %rdi)
+          (%mov %ret %arg0)
+          (%add %ret %arg0)
           (%return))))
-    '((%mov %rdi 21)
+    '((%mov %arg0 21)
       (%direct-call add_double 0)
       (%return))))
 (assert-equal "6.1 %direct-call leaf function" 42 (eval-lir-program p-6-1))
@@ -490,18 +490,18 @@
         (params (n))
         (frame-size 16)
         (body
-          (%cmp %rdi 1)
+          (%cmp %arg0 1)
           (%jump-cond le base_case)
-          (%push %rdi)
-          (%sub %rdi 1)
+          (%push %arg0)
+          (%sub %arg0 1)
           (%direct-call fact 0)
-          (%pop %rdi)
-          (%imul %rax %rdi)
+          (%pop %arg0)
+          (%imul %ret %arg0)
           (%return)
           (%label base_case)
-          (%mov %rax 1)
+          (%mov %ret 1)
           (%return))))
-    '((%mov %rdi 6)
+    '((%mov %arg0 6)
       (%direct-call fact 0)
       (%return))))
 (assert-equal "6.2 %direct-call recursive fact(6)" 720 (eval-lir-program p-6-2))
@@ -513,24 +513,24 @@
         (params (n))
         (frame-size 32)
         (body
-          (%cmp %rdi 1)
+          (%cmp %arg0 1)
           (%jump-cond le base_fib)
-          (%push %rdi)
-          (%sub %rdi 1)
+          (%push %arg0)
+          (%sub %arg0 1)
           (%direct-call fib 0)
-          (%pop %rdi)
-          (%push %rax) ; save fib(n-1)
-          (%push %rdi)
-          (%sub %rdi 2)
+          (%pop %arg0)
+          (%push %ret) ; save fib(n-1)
+          (%push %arg0)
+          (%sub %arg0 2)
           (%direct-call fib 0)
-          (%pop %rdi)
-          (%pop %rbx) ; restore fib(n-1)
-          (%add %rax %rbx)
+          (%pop %arg0)
+          (%pop %tmp2) ; restore fib(n-1)
+          (%add %ret %tmp2)
           (%return)
           (%label base_fib)
-          (%mov %rax %rdi)
+          (%mov %ret %arg0)
           (%return))))
-    '((%mov %rdi 7)
+    '((%mov %arg0 7)
       (%direct-call fib 0)
       (%return))))
 (assert-equal "6.3 %direct-call recursive fib(7)" 13 (eval-lir-program p-6-3))
@@ -543,38 +543,38 @@
 ;; 7.1 %sitofp, %fadd, %fptosi
 (define p-7-1
   (make-test-lir-prog '()
-    '((%mov %rax 50)
-      (%sitofp %xmm0 %rax)
-      (%mov %rax 25)
-      (%sitofp %xmm1 %rax)
-      (%fadd %xmm0 %xmm1)
-      (%fptosi %rax %xmm0)
+    '((%mov %ret 50)
+      (%sitofp %f0 %ret)
+      (%mov %ret 25)
+      (%sitofp %f1 %ret)
+      (%fadd %f0 %f1)
+      (%fptosi %ret %f0)
       (%return))))
 (assert-equal "7.1 %sitofp, %fadd, %fptosi" 75 (eval-lir-program p-7-1))
 
 ;; 7.2 %fsub, %fmul, %fdiv
 (define p-7-2
   (make-test-lir-prog '()
-    '((%mov %rax 100)
-      (%sitofp %xmm0 %rax)
-      (%mov %rax 20)
-      (%sitofp %xmm1 %rax)
-      (%fsub %xmm0 %xmm1) ; 80.0
-      (%mov %rax 2)
-      (%sitofp %xmm2 %rax)
-      (%fdiv %xmm0 %xmm2) ; 40.0
-      (%fptosi %rax %xmm0)
+    '((%mov %ret 100)
+      (%sitofp %f0 %ret)
+      (%mov %ret 20)
+      (%sitofp %f1 %ret)
+      (%fsub %f0 %f1) ; 80.0
+      (%mov %ret 2)
+      (%sitofp %f2 %ret)
+      (%fdiv %f0 %f2) ; 40.0
+      (%fptosi %ret %f0)
       (%return))))
 (assert-equal "7.2 %fsub and %fdiv" 40 (eval-lir-program p-7-2))
 
 ;; 7.3 Float memory round-trip
 (define p-7-3
   (make-test-lir-prog '()
-    '((%mov %rax 123)
-      (%sitofp %xmm0 %rax)
-      (%store-typed f64 %rsp -8 %xmm0)
-      (%load-typed f64 %xmm5 %rsp -8)
-      (%fptosi %rax %xmm5)
+    '((%mov %ret 123)
+      (%sitofp %f0 %ret)
+      (%store-typed f64 %sp -8 %f0)
+      (%load-typed f64 %f5 %sp -8)
+      (%fptosi %ret %f5)
       (%return))))
 (assert-equal "7.3 float store and load typed f64" 123 (eval-lir-program p-7-3))
 
@@ -587,8 +587,8 @@
 (define vm-8-1 (make-lir-vm))
 (define p-8-1
   (make-test-lir-prog '()
-    '((%mov %rax 0)
-      (%load %rbx %rax 0)
+    '((%mov %ret 0)
+      (%load %tmp2 %ret 0)
       (%return))))
 (lir-vm-load! vm-8-1 p-8-1)
 (assert-equal "8.1 null-deref returns trapped status" 'trapped (lir-vm-run! vm-8-1))
@@ -598,8 +598,8 @@
 (define vm-8-2 (make-lir-vm))
 (define p-8-2
   (make-test-lir-prog '()
-    '((%mov %rax #x7fffffffffffffff)
-      (%store %rax 0 42)
+    '((%mov %ret #x7fffffffffffffff)
+      (%store %ret 0 42)
       (%return))))
 (lir-vm-load! vm-8-2 p-8-2)
 (assert-equal "8.2 memory write beyond size is trapped" 'trapped (lir-vm-run! vm-8-2))
@@ -609,10 +609,10 @@
 (define vm-8-3 (make-lir-vm))
 (define p-8-3
   (make-test-lir-prog '()
-    '((%mov %rax 100)
+    '((%mov %ret 100)
       (%cqo)
-      (%mov %rbx 0)
-      (%idiv %rbx)
+      (%mov %tmp2 0)
+      (%idiv %tmp2)
       (%return))))
 (lir-vm-load! vm-8-3 p-8-3)
 (assert-equal "8.3 %idiv zero is trapped" 'trapped (lir-vm-run! vm-8-3))
@@ -622,9 +622,9 @@
 (define vm-8-4 (make-lir-vm))
 (define p-8-4
   (make-test-lir-prog '()
-    '((%mov %rax 100)
-      (%mov %rbx 0)
-      (%udiv %rbx)
+    '((%mov %ret 100)
+      (%mov %tmp2 0)
+      (%udiv %tmp2)
       (%return))))
 (lir-vm-load! vm-8-4 p-8-4)
 (assert-equal "8.4 %udiv zero is trapped" 'trapped (lir-vm-run! vm-8-4))

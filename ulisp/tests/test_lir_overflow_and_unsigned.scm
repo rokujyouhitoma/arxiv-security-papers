@@ -95,47 +95,47 @@
 (display "\n--- Group 1: Overflow-Checked Arithmetic ---\n")
 
 (assert-true "valid %add-overflow register operands"
-  (valid-inst? '(%add-overflow %rax %rdx %rbx %rcx)))
+  (valid-inst? '(%add-overflow %ret %arg2 %tmp2 %arg3)))
 
 (assert-true "valid %add-overflow with immediate operand"
-  (valid-inst? '(%add-overflow %rax %rdx %rbx 42)))
+  (valid-inst? '(%add-overflow %ret %arg2 %tmp2 42)))
 
 (assert-true "valid %add-overflow with boundary integer"
-  (valid-inst? '(%add-overflow %rax %rdx %rbx 9223372036854775807)))
+  (valid-inst? '(%add-overflow %ret %arg2 %tmp2 9223372036854775807)))
 
 (assert-true "valid %sub-overflow register operands"
-  (valid-inst? '(%sub-overflow %rax %rdx %rbx %rcx)))
+  (valid-inst? '(%sub-overflow %ret %arg2 %tmp2 %arg3)))
 
 (assert-true "valid %sub-overflow with immediate operand"
-  (valid-inst? '(%sub-overflow %rax %rdx %rbx 1)))
+  (valid-inst? '(%sub-overflow %ret %arg2 %tmp2 1)))
 
 (assert-true "valid %mul-overflow register operands"
-  (valid-inst? '(%mul-overflow %rax %rdx %rbx %rcx)))
+  (valid-inst? '(%mul-overflow %ret %arg2 %tmp2 %arg3)))
 
 (assert-true "valid %mul-overflow with immediate operand"
-  (valid-inst? '(%mul-overflow %rax %rdx %rbx 4)))
+  (valid-inst? '(%mul-overflow %ret %arg2 %tmp2 4)))
 
 ;; Distinct register invariant & CWE-843 defense
 (assert-false "reject %add-overflow with identical dst-val and dst-flag"
-  (valid-inst? '(%add-overflow %rax %rax %rbx %rcx)))
+  (valid-inst? '(%add-overflow %ret %ret %tmp2 %arg3)))
 
 (assert-false "reject %sub-overflow with identical dst-val and dst-flag"
-  (valid-inst? '(%sub-overflow %rax %rax %rbx %rcx)))
+  (valid-inst? '(%sub-overflow %ret %ret %tmp2 %arg3)))
 
 (assert-false "reject %mul-overflow with identical dst-val and dst-flag"
-  (valid-inst? '(%mul-overflow %rax %rax %rbx %rcx)))
+  (valid-inst? '(%mul-overflow %ret %ret %tmp2 %arg3)))
 
 (assert-false "reject %add-overflow with float destination register (CWE-843 defense)"
-  (valid-inst? '(%add-overflow %xmm0 %rdx %rbx %rcx)))
+  (valid-inst? '(%add-overflow %f0 %arg2 %tmp2 %arg3)))
 
 (assert-false "reject %add-overflow with float flag register (CWE-843 defense)"
-  (valid-inst? '(%add-overflow %rax %xmm0 %rbx %rcx)))
+  (valid-inst? '(%add-overflow %ret %f0 %tmp2 %arg3)))
 
 (assert-false "reject %add-overflow with float source operand (CWE-843 defense)"
-  (valid-inst? '(%add-overflow %rax %rdx %xmm0 %rcx)))
+  (valid-inst? '(%add-overflow %ret %arg2 %f0 %arg3)))
 
 (assert-false "reject %mul-overflow with float source operand (CWE-843 defense)"
-  (valid-inst? '(%mul-overflow %rax %rdx %rbx %xmm1)))
+  (valid-inst? '(%mul-overflow %ret %arg2 %tmp2 %f1)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 2: Unsigned Division, Remainder and Logical Shift Right
@@ -143,44 +143,44 @@
 (display "\n--- Group 2: Unsigned Operations (%udiv, %urem, %shr) ---\n")
 
 (assert-true "valid %udiv 1-operand form"
-  (valid-inst? '(%udiv %rcx)))
+  (valid-inst? '(%udiv %arg3)))
 
 (assert-true "valid %udiv 1-operand immediate form"
   (valid-inst? '(%udiv 10)))
 
 (assert-true "valid %udiv 3-operand form"
-  (valid-inst? '(%udiv %rax %rbx %rcx)))
+  (valid-inst? '(%udiv %ret %tmp2 %arg3)))
 
 (assert-true "valid %udiv 3-operand with immediate divisor"
-  (valid-inst? '(%udiv %rax %rbx 2)))
+  (valid-inst? '(%udiv %ret %tmp2 2)))
 
 (assert-true "valid %urem 1-operand form"
-  (valid-inst? '(%urem %rcx)))
+  (valid-inst? '(%urem %arg3)))
 
 (assert-true "valid %urem 3-operand form"
-  (valid-inst? '(%urem %rdx %rbx %rcx)))
+  (valid-inst? '(%urem %arg2 %tmp2 %arg3)))
 
 (assert-true "valid %urem 3-operand with immediate divisor"
-  (valid-inst? '(%urem %rdx %rbx 10)))
+  (valid-inst? '(%urem %arg2 %tmp2 10)))
 
 (assert-true "valid %shr 2-operand form"
-  (valid-inst? '(%shr %rax 4)))
+  (valid-inst? '(%shr %ret 4)))
 
 (assert-true "valid %shr 3-operand form"
-  (valid-inst? '(%shr %rax %rbx 4)))
+  (valid-inst? '(%shr %ret %tmp2 4)))
 
 ;; CWE-843 defense for unsigned operations
 (assert-false "reject %udiv with float operand (CWE-843 defense)"
-  (valid-inst? '(%udiv %xmm0)))
+  (valid-inst? '(%udiv %f0)))
 
 (assert-false "reject %urem with float destination register (CWE-843 defense)"
-  (valid-inst? '(%urem %xmm0 %rax %rbx)))
+  (valid-inst? '(%urem %f0 %ret %tmp2)))
 
 (assert-false "reject %shr with non-integer shift count"
-  (valid-inst? '(%shr %rax %rbx)))
+  (valid-inst? '(%shr %ret %tmp2)))
 
 (assert-false "reject %shr with float register destination"
-  (valid-inst? '(%shr %xmm0 %rax 2)))
+  (valid-inst? '(%shr %f0 %ret 2)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 3: Unsigned Condition Codes (%setb, %setbe, %seta, %setae)
@@ -188,35 +188,35 @@
 (display "\n--- Group 3: Unsigned Condition Codes ---\n")
 
 (assert-true "valid %setb 1-operand form (Below)"
-  (valid-inst? '(%setb %rax)))
+  (valid-inst? '(%setb %ret)))
 
 (assert-true "valid %setbe 1-operand form (Below or Equal)"
-  (valid-inst? '(%setbe %rax)))
+  (valid-inst? '(%setbe %ret)))
 
 (assert-true "valid %seta 1-operand form (Above)"
-  (valid-inst? '(%seta %rax)))
+  (valid-inst? '(%seta %ret)))
 
 (assert-true "valid %setae 1-operand form (Above or Equal)"
-  (valid-inst? '(%setae %rax)))
+  (valid-inst? '(%setae %ret)))
 
 (assert-true "valid %setb 3-operand form"
-  (valid-inst? '(%setb %rax %rbx %rcx)))
+  (valid-inst? '(%setb %ret %tmp2 %arg3)))
 
 (assert-true "valid %setbe 3-operand form with immediate"
-  (valid-inst? '(%setbe %rax %rbx 100)))
+  (valid-inst? '(%setbe %ret %tmp2 100)))
 
 (assert-true "valid %seta 3-operand form with boundary integers"
-  (valid-inst? '(%seta %rax %rbx -1)))
+  (valid-inst? '(%seta %ret %tmp2 -1)))
 
 (assert-true "valid %setae 3-operand form"
-  (valid-inst? '(%setae %rax %rbx %rcx)))
+  (valid-inst? '(%setae %ret %tmp2 %arg3)))
 
 ;; CWE-843 defense for unsigned setcc
 (assert-false "reject %setb with float destination register (CWE-843 defense)"
-  (valid-inst? '(%setb %xmm0)))
+  (valid-inst? '(%setb %f0)))
 
 (assert-false "reject %seta 3-operand with float operand (CWE-843 defense)"
-  (valid-inst? '(%seta %rax %xmm0 %rbx)))
+  (valid-inst? '(%seta %ret %f0 %tmp2)))
 
 ;;; -----------------------------------------------------------------------
 ;;; Group 4: x86_64 Backend Lowering Verification
@@ -232,7 +232,7 @@
            (else (symbol->string (car x)))))
        insts))
 
-(let* ((asm-add-ov (lower-lir-instruction '(%add-overflow %rax %rdx %rbx %rcx)))
+(let* ((asm-add-ov (lower-lir-instruction '(%add-overflow %ret %arg2 %tmp2 %arg3)))
        (asm-strs (asm-insts->strs asm-add-ov)))
   (assert-true "x86_64 %add-overflow emits structured (set o dl)" (and (member '(set o dl) asm-add-ov) #t))
   (assert-true "x86_64 %add-overflow emits structured (movzx rdx dl)" (and (member '(movzx rdx dl) asm-add-ov) #t))
@@ -241,36 +241,36 @@
   (assert-true "x86_64 %add-overflow contains seto dl" (test-any (lambda (s) (and (string? s) (test-string-contains? s "seto dl"))) asm-strs))
   (assert-true "x86_64 %add-overflow contains movzx rdx, dl" (test-any (lambda (s) (and (string? s) (test-string-contains? s "movzx rdx, dl"))) asm-strs)))
 
-(let* ((asm-sub-ov (lower-lir-instruction '(%sub-overflow %rax %rdx %rbx %rcx)))
+(let* ((asm-sub-ov (lower-lir-instruction '(%sub-overflow %ret %arg2 %tmp2 %arg3)))
        (asm-strs (asm-insts->strs asm-sub-ov)))
   (assert-true "x86_64 %sub-overflow contains sub" (member "sub" asm-strs))
   (assert-true "x86_64 %sub-overflow contains seto dl" (test-any (lambda (s) (and (string? s) (test-string-contains? s "seto dl"))) asm-strs)))
 
-(let* ((asm-mul-ov (lower-lir-instruction '(%mul-overflow %rax %rdx %rbx %rcx)))
+(let* ((asm-mul-ov (lower-lir-instruction '(%mul-overflow %ret %arg2 %tmp2 %arg3)))
        (asm-strs (asm-insts->strs asm-mul-ov)))
   (assert-true "x86_64 %mul-overflow contains imul" (member "imul" asm-strs))
   (assert-true "x86_64 %mul-overflow contains seto dl" (test-any (lambda (s) (and (string? s) (test-string-contains? s "seto dl"))) asm-strs)))
 
-(let* ((asm-udiv (lower-lir-instruction '(%udiv %rcx)))
+(let* ((asm-udiv (lower-lir-instruction '(%udiv %arg3)))
        (asm-strs (asm-insts->strs asm-udiv)))
   (assert-true "x86_64 %udiv clears rdx with xor edx, edx" (test-any (lambda (s) (and (string? s) (test-string-contains? s "xor edx, edx"))) asm-strs))
   (assert-true "x86_64 %udiv contains div" (member "div" asm-strs)))
 
-(let* ((asm-udiv3 (lower-lir-instruction '(%udiv %rsi %rax 10)))
+(let* ((asm-udiv3 (lower-lir-instruction '(%udiv %arg1 %ret 10)))
        (asm-strs (asm-insts->strs asm-udiv3)))
   (assert-true "x86_64 3-operand %udiv loads immediate into r11" (member "mov" asm-strs))
   (assert-true "x86_64 3-operand %udiv contains div" (member "div" asm-strs)))
 
-(let* ((asm-urem (lower-lir-instruction '(%urem %rsi %rax %rcx)))
+(let* ((asm-urem (lower-lir-instruction '(%urem %arg1 %ret %arg3)))
        (asm-strs (asm-insts->strs asm-urem)))
   (assert-true "x86_64 3-operand %urem moves remainder from rdx to rsi" (member "mov" asm-strs)))
 
-(let* ((asm-setb (lower-lir-instruction '(%setb %rax)))
+(let* ((asm-setb (lower-lir-instruction '(%setb %ret)))
        (asm-strs (asm-insts->strs asm-setb)))
   (assert-true "x86_64 %setb contains setb al" (test-any (lambda (s) (and (string? s) (test-string-contains? s "setb al"))) asm-strs))
   (assert-true "x86_64 %setb contains movzx rax, al" (test-any (lambda (s) (and (string? s) (test-string-contains? s "movzx rax, al"))) asm-strs)))
 
-(let* ((asm-seta3 (lower-lir-instruction '(%seta %rax %rbx 10)))
+(let* ((asm-seta3 (lower-lir-instruction '(%seta %ret %tmp2 10)))
        (asm-strs (asm-insts->strs asm-seta3)))
   (assert-true "x86_64 3-operand %seta contains cmp" (member "cmp" asm-strs))
   (assert-true "x86_64 3-operand %seta contains seta al" (test-any (lambda (s) (and (string? s) (test-string-contains? s "seta al"))) asm-strs)))
@@ -282,14 +282,14 @@
 
 (let ((emitted '()))
   (set-emit-line-sink! (lambda (line) (set! emitted (cons line emitted))))
-  (emit-c-instruction '(%add-overflow %rax %rdx %rbx %rcx))
-  (emit-c-instruction '(%sub-overflow %rax %rdx %rbx %rcx))
-  (emit-c-instruction '(%mul-overflow %rax %rdx %rbx %rcx))
-  (emit-c-instruction '(%udiv %rax %rbx %rcx))
-  (emit-c-instruction '(%urem %rdx %rbx %rcx))
-  (emit-c-instruction '(%shr %rax %rbx 3))
-  (emit-c-instruction '(%setb %rax %rbx %rcx))
-  (emit-c-instruction '(%seta %rax %rbx %rcx))
+  (emit-c-instruction '(%add-overflow %ret %arg2 %tmp2 %arg3))
+  (emit-c-instruction '(%sub-overflow %ret %arg2 %tmp2 %arg3))
+  (emit-c-instruction '(%mul-overflow %ret %arg2 %tmp2 %arg3))
+  (emit-c-instruction '(%udiv %ret %tmp2 %arg3))
+  (emit-c-instruction '(%urem %arg2 %tmp2 %arg3))
+  (emit-c-instruction '(%shr %ret %tmp2 3))
+  (emit-c-instruction '(%setb %ret %tmp2 %arg3))
+  (emit-c-instruction '(%seta %ret %tmp2 %arg3))
   (set-emit-line-sink! #f)
   (let ((c-code (apply string-append (reverse (map (lambda (l) (string-append l "\n")) emitted)))))
     (assert-true "C backend emits ulisp_add_overflow_i64" (test-string-contains? c-code "ulisp_add_overflow_i64"))
@@ -308,14 +308,14 @@
 
 (let ((emitted '()))
   (set-emit-line-sink! (lambda (line) (set! emitted (cons line emitted))))
-  (emit-arm-lir-instruction '(%add-overflow %rax %rdx %rbx %rcx))
-  (emit-arm-lir-instruction '(%sub-overflow %rax %rdx %rbx %rcx))
-  (emit-arm-lir-instruction '(%mul-overflow %rax %rdx %rbx %rcx))
-  (emit-arm-lir-instruction '(%udiv %rax %rbx %rcx))
-  (emit-arm-lir-instruction '(%urem %rdx %rbx %rcx))
-  (emit-arm-lir-instruction '(%shr %rax %rbx 3))
-  (emit-arm-lir-instruction '(%setb %rax %rbx %rcx))
-  (emit-arm-lir-instruction '(%seta %rax %rbx %rcx))
+  (emit-arm-lir-instruction '(%add-overflow %ret %arg2 %tmp2 %arg3))
+  (emit-arm-lir-instruction '(%sub-overflow %ret %arg2 %tmp2 %arg3))
+  (emit-arm-lir-instruction '(%mul-overflow %ret %arg2 %tmp2 %arg3))
+  (emit-arm-lir-instruction '(%udiv %ret %tmp2 %arg3))
+  (emit-arm-lir-instruction '(%urem %arg2 %tmp2 %arg3))
+  (emit-arm-lir-instruction '(%shr %ret %tmp2 3))
+  (emit-arm-lir-instruction '(%setb %ret %tmp2 %arg3))
+  (emit-arm-lir-instruction '(%seta %ret %tmp2 %arg3))
   (set-emit-line-sink! #f)
   (let ((arm-code (apply string-append (reverse (map (lambda (l) (string-append l "\n")) emitted)))))
     (assert-true "AArch64 emits adds for %add-overflow" (test-string-contains? arm-code "adds"))
@@ -335,29 +335,29 @@
 
 (let* ((prog (make-test-lir-program
               '()
-              '((%add-overflow %rax %rdx %rbx 10)
-                (%udiv %rax %rax %rcx)
-                (%urem %rdx %rax 5)
-                (%setb %rax %rbx %rcx)
+              '((%add-overflow %ret %arg2 %tmp2 10)
+                (%udiv %ret %ret %arg3)
+                (%urem %arg2 %ret 5)
+                (%setb %ret %tmp2 %arg3)
                 (%return))))
        (recognized? (L_lir_canonical? prog)))
   (assert-true "L_lir_canonical? accepts program with new overflow/unsigned opcodes" recognized?))
 
-(let ((defs-add (lir-inst-extract-defs '(%add-overflow %rax %rdx %rbx %rcx))))
+(let ((defs-add (lir-inst-extract-defs '(%add-overflow %ret %arg2 %tmp2 %arg3))))
   (assert-equal "%add-overflow extracts both dst-val and dst-flag as definitions"
-                '(%rax %rdx) defs-add))
+                '(%ret %arg2) defs-add))
 
-(let ((defs-udiv (lir-inst-extract-defs '(%udiv %rax %rbx %rcx))))
+(let ((defs-udiv (lir-inst-extract-defs '(%udiv %ret %tmp2 %arg3))))
   (assert-equal "3-operand %udiv extracts destination register as definition"
-                '(%rax) defs-udiv))
+                '(%ret) defs-udiv))
 
-(let ((defs-udiv1 (lir-inst-extract-defs '(%udiv %rcx))))
+(let ((defs-udiv1 (lir-inst-extract-defs '(%udiv %arg3))))
   (assert-equal "1-operand %udiv extracts (%rax %rdx) as definitions"
-                '(%rax %rdx) defs-udiv1))
+                '(%ret %arg2) defs-udiv1))
 
-(let ((defs-setb (lir-inst-extract-defs '(%setb %rax))))
+(let ((defs-setb (lir-inst-extract-defs '(%setb %ret))))
   (assert-equal "%setb extracts destination register as definition"
-                '(%rax) defs-setb))
+                '(%ret) defs-setb))
 
 ;;; -----------------------------------------------------------------------
 ;;; Summary Report

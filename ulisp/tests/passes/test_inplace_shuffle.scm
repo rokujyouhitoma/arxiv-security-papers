@@ -21,22 +21,22 @@
        (main-body (cdr (assq 'body (cdr (assq '%lir-main (cdr lir)))))))
 
   ;; 1. Verify in-place %add r13 rbx exists
-  (let ((add-acc (filter (lambda (i) (and (pair? i) (eq? (car i) '%add) (eq? (cadr i) '%r13) (eq? (caddr i) '%rbx))) main-body)))
+  (let ((add-acc (filter (lambda (i) (and (pair? i) (eq? (car i) '%add) (eq? (cadr i) '%env) (eq? (caddr i) '%tmp2))) main-body)))
     (assert-true "in-place add for accumulator (add r13, rbx) generated"
                  (pair? add-acc)))
 
   ;; 2. Verify in-place %add rbx 1 exists
-  (let ((add-i (filter (lambda (i) (and (pair? i) (eq? (car i) '%add) (eq? (cadr i) '%rbx) (equal? (caddr i) 1))) main-body)))
+  (let ((add-i (filter (lambda (i) (and (pair? i) (eq? (car i) '%add) (eq? (cadr i) '%tmp2) (equal? (caddr i) 1))) main-body)))
     (assert-true "in-place increment for counter (add rbx, 1) generated"
                  (pair? add-i)))
 
   ;; 3. Verify zero temporary stack stores/loads in hot loop body
-  (let* ((loop-part (member (list '%block '.L_cont_entry__0 (list '%rbx '%r13)) main-body))
+  (let* ((loop-part (member (list '%block '.L_cont_entry__0 (list '%tmp2 '%env)) main-body))
          (temp-stores (if loop-part
-                          (filter (lambda (i) (and (pair? i) (eq? (car i) '%store) (eq? (cadr i) '%rsp) (< (caddr i) -16))) loop-part)
+                          (filter (lambda (i) (and (pair? i) (eq? (car i) '%store) (eq? (cadr i) '%sp) (< (caddr i) -16))) loop-part)
                           '()))
          (temp-loads (if loop-part
-                         (filter (lambda (i) (and (pair? i) (eq? (car i) '%load) (eq? (caddr i) '%rsp) (< (cadddr i) -16))) loop-part)
+                         (filter (lambda (i) (and (pair? i) (eq? (car i) '%load) (eq? (caddr i) '%sp) (< (cadddr i) -16))) loop-part)
                          '())))
     (assert-true "zero temporary stack stores (spills) in hot loop body"
                  (= (length temp-stores) 0))
@@ -70,8 +70,8 @@
   ;; Check that %r10 scratch register is used for cycle break in swap
   (let ((scratch-uses (filter (lambda (i) (and (pair? i)
                                                (eq? (car i) '%mov)
-                                               (or (eq? (cadr i) '%r10)
-                                                   (eq? (caddr i) '%r10))))
+                                               (or (eq? (cadr i) '%tmp0)
+                                                   (eq? (caddr i) '%tmp0))))
                               main-body)))
     (assert-true "swap loop uses scratch register %r10 for cycle break"
                  (>= (length scratch-uses) 1)))
