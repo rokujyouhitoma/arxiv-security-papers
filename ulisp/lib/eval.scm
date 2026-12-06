@@ -286,6 +286,39 @@
     ((msg) (error msg))
     ((msg . irritants) (raise-continuable (cons 'error-object (cons msg irritants))))))
 
+(define (%eval-check-range name len start end)
+  (if (or (< start 0) (< end start) (> end len))
+      (error "range index out of bounds" name start end len)))
+
+(define (%eval-check-copy! name dst-len at src-len start end)
+  (%eval-check-range name src-len start end)
+  (if (or (< at 0) (> (+ at (- end start)) dst-len))
+      (error "copy destination index out of bounds" name at start end dst-len)))
+
+(define (%eval-equal? a b)
+  (cond
+    ((eq? a b) #t)
+    ((or (boolean? a) (boolean? b) (null? a) (null? b)) #f)
+    ((and (%number? a) (%number? b)) (%eqv? a b))
+    ((and (string? a) (string? b)) (string=? a b))
+    ((and (char? a) (char? b)) (char=? a b))
+    ((and (vector? a) (vector? b))
+     (let ((len-a (vector-length a))
+           (len-b (vector-length b)))
+       (if (= len-a len-b)
+           (let loop ((i 0))
+             (if (= i len-a)
+                 #t
+                 (if (%eval-equal? (vector-ref a i) (vector-ref b i))
+                     (loop (+ i 1))
+                     #f)))
+           #f)))
+    ((and (pair? a) (pair? b))
+     (and (%eval-equal? (car a) (car b))
+          (%eval-equal? (cdr a) (cdr b))))
+    ((and (bytevector? a) (bytevector? b)) (bytevector=? a b))
+    (else #f)))
+
 (define %eval-memv
   (lambda (x ls)
     (cond ((null? ls) #f)
@@ -293,10 +326,17 @@
           (else (%eval-memv x (cdr ls))))))
 
 (define %eval-member
-  (lambda (x ls)
-    (cond ((null? ls) #f)
-          ((equal? x (car ls)) ls)
-          (else (%eval-member x (cdr ls))))))
+  (case-lambda
+    ((x ls)
+     (let loop ((cur ls))
+       (cond ((null? cur) #f)
+             ((%eval-equal? x (car cur)) cur)
+             (else (loop (cdr cur))))))
+    ((x ls cmp)
+     (let loop ((cur ls))
+       (cond ((null? cur) #f)
+             ((cmp x (car cur)) cur)
+             (else (loop (cdr cur))))))))
 
 (define %eval-assv
   (lambda (x ls)
@@ -305,10 +345,406 @@
           (else (%eval-assv x (cdr ls))))))
 
 (define %eval-assoc
-  (lambda (x ls)
-    (cond ((null? ls) #f)
-          ((equal? x (caar ls)) (car ls))
-          (else (%eval-assoc x (cdr ls))))))
+  (case-lambda
+    ((x ls)
+     (let loop ((cur ls))
+       (cond ((null? cur) #f)
+             ((%eval-equal? x (caar cur)) (car cur))
+             (else (loop (cdr cur))))))
+    ((x ls cmp)
+     (let loop ((cur ls))
+       (cond ((null? cur) #f)
+             ((cmp x (caar cur)) (car cur))
+             (else (loop (cdr cur))))))))
+
+(define %eval-make-list
+  (case-lambda
+    ((k)
+     (if (< k 0) (error "make-list: negative length" k))
+     (make-list k))
+    ((k fill)
+     (if (< k 0) (error "make-list: negative length" k))
+     (make-list-fill k fill))))
+
+(define %eval-make-string
+  (case-lambda
+    ((n)
+     (if (< n 0) (error "make-string: negative length" n))
+     (make-string n))
+    ((n ch)
+     (if (< n 0) (error "make-string: negative length" n))
+     (let ((s (make-string n)))
+       (string-fill-range! s ch 0 n)
+       s))))
+
+(define %eval-string->list
+  (case-lambda
+    ((s) (string->list-range s 0 (string-length s)))
+    ((s start)
+     (let ((len (string-length s)))
+       (%eval-check-range 'string->list len start len)
+       (string->list-range s start len)))
+    ((s start end)
+     (%eval-check-range 'string->list (string-length s) start end)
+     (string->list-range s start end))))
+
+(define %eval-string-copy
+  (case-lambda
+    ((s) (string-copy-range s 0 (string-length s)))
+    ((s start)
+     (let ((len (string-length s)))
+       (%eval-check-range 'string-copy len start len)
+       (string-copy-range s start len)))
+    ((s start end)
+     (%eval-check-range 'string-copy (string-length s) start end)
+     (string-copy-range s start end))))
+
+(define %eval-string-copy!
+  (case-lambda
+    ((to at from)
+     (let ((slen (string-length from)))
+       (%eval-check-copy! 'string-copy! (string-length to) at slen 0 slen)
+       (string-copy-range! to at from 0 slen)))
+    ((to at from start)
+     (let ((slen (string-length from)))
+       (%eval-check-copy! 'string-copy! (string-length to) at slen start slen)
+       (string-copy-range! to at from start slen)))
+    ((to at from start end)
+     (%eval-check-copy! 'string-copy! (string-length to) at (string-length from) start end)
+     (string-copy-range! to at from start end))))
+
+(define %eval-string-fill!
+  (case-lambda
+    ((s fill) (string-fill-range! s fill 0 (string-length s)))
+    ((s fill start)
+     (let ((len (string-length s)))
+       (%eval-check-range 'string-fill! len start len)
+       (string-fill-range! s fill start len)))
+    ((s fill start end)
+     (%eval-check-range 'string-fill! (string-length s) start end)
+     (string-fill-range! s fill start end))))
+
+(define %eval-vector->list
+  (case-lambda
+    ((v) (vector->list-range v 0 (vector-length v)))
+    ((v start)
+     (let ((len (vector-length v)))
+       (%eval-check-range 'vector->list len start len)
+       (vector->list-range v start len)))
+    ((v start end)
+     (%eval-check-range 'vector->list (vector-length v) start end)
+     (vector->list-range v start end))))
+
+(define %eval-string->vector
+  (case-lambda
+    ((s) (string->vector-range s 0 (string-length s)))
+    ((s start)
+     (let ((len (string-length s)))
+       (%eval-check-range 'string->vector len start len)
+       (string->vector-range s start len)))
+    ((s start end)
+     (%eval-check-range 'string->vector (string-length s) start end)
+     (string->vector-range s start end))))
+
+(define %eval-vector->string
+  (case-lambda
+    ((v) (vector->string-range v 0 (vector-length v)))
+    ((v start)
+     (let ((len (vector-length v)))
+       (%eval-check-range 'vector->string len start len)
+       (vector->string-range v start len)))
+    ((v start end)
+     (%eval-check-range 'vector->string (vector-length v) start end)
+     (vector->string-range v start end))))
+
+(define %eval-vector-copy
+  (case-lambda
+    ((v) (vector-copy-range v 0 (vector-length v)))
+    ((v start)
+     (let ((len (vector-length v)))
+       (%eval-check-range 'vector-copy len start len)
+       (vector-copy-range v start len)))
+    ((v start end)
+     (%eval-check-range 'vector-copy (vector-length v) start end)
+     (vector-copy-range v start end))))
+
+(define %eval-vector-copy!
+  (case-lambda
+    ((to at from)
+     (let ((slen (vector-length from)))
+       (%eval-check-copy! 'vector-copy! (vector-length to) at slen 0 slen)
+       (vector-copy-range! to at from 0 slen)))
+    ((to at from start)
+     (let ((slen (vector-length from)))
+       (%eval-check-copy! 'vector-copy! (vector-length to) at slen start slen)
+       (vector-copy-range! to at from start slen)))
+    ((to at from start end)
+     (%eval-check-copy! 'vector-copy! (vector-length to) at (vector-length from) start end)
+     (vector-copy-range! to at from start end))))
+
+(define %eval-vector-append
+  (case-lambda
+    (() (%make-vector 0))
+    ((v) (vector-copy-range v 0 (vector-length v)))
+    ((v1 v2) (vector-append2 v1 v2))
+    ((v1 v2 . rest)
+     (let loop ((acc (vector-append2 v1 v2)) (rs rest))
+       (if (null? rs)
+           acc
+           (loop (vector-append2 acc (car rs)) (cdr rs)))))))
+
+(define %eval-vector-fill!
+  (case-lambda
+    ((v fill) (vector-fill-range! v fill 0 (vector-length v)))
+    ((v fill start)
+     (let ((len (vector-length v)))
+       (%eval-check-range 'vector-fill! len start len)
+       (vector-fill-range! v fill start len)))
+    ((v fill start end)
+     (%eval-check-range 'vector-fill! (vector-length v) start end)
+     (vector-fill-range! v fill start end))))
+
+(define %eval-bytevector-copy
+  (case-lambda
+    ((bv) (bytevector-copy-range bv 0 (bytevector-length bv)))
+    ((bv start)
+     (let ((len (bytevector-length bv)))
+       (%eval-check-range 'bytevector-copy len start len)
+       (bytevector-copy-range bv start len)))
+    ((bv start end)
+     (%eval-check-range 'bytevector-copy (bytevector-length bv) start end)
+     (bytevector-copy-range bv start end))))
+
+(define %eval-bytevector-copy!
+  (case-lambda
+    ((to at from)
+     (let ((slen (bytevector-length from)))
+       (%eval-check-copy! 'bytevector-copy! (bytevector-length to) at slen 0 slen)
+       (bytevector-copy-range! to at from 0 slen)))
+    ((to at from start)
+     (let ((slen (bytevector-length from)))
+       (%eval-check-copy! 'bytevector-copy! (bytevector-length to) at slen start slen)
+       (bytevector-copy-range! to at from start slen)))
+    ((to at from start end)
+     (%eval-check-copy! 'bytevector-copy! (bytevector-length to) at (bytevector-length from) start end)
+     (bytevector-copy-range! to at from start end))))
+
+(define %eval-bytevector-append
+  (case-lambda
+    (() (%make-bytevector 0))
+    ((bv) (bytevector-copy-range bv 0 (bytevector-length bv)))
+    ((bv1 bv2) (bytevector-append2 bv1 bv2))
+    ((bv1 bv2 . rest)
+     (let loop ((acc (bytevector-append2 bv1 bv2)) (rs rest))
+       (if (null? rs)
+           acc
+           (loop (bytevector-append2 acc (car rs)) (cdr rs)))))))
+
+(define %eval-utf8->string
+  (case-lambda
+    ((bv) (utf8->string-range bv 0 (bytevector-length bv)))
+    ((bv start)
+     (let ((len (bytevector-length bv)))
+       (%eval-check-range 'utf8->string len start len)
+       (utf8->string-range bv start len)))
+    ((bv start end)
+     (%eval-check-range 'utf8->string (bytevector-length bv) start end)
+     (utf8->string-range bv start end))))
+
+(define %eval-string->utf8
+  (case-lambda
+    ((s) (string->utf8-range s 0 (string-length s)))
+    ((s start)
+     (let ((len (string-length s)))
+       (%eval-check-range 'string->utf8 len start len)
+       (string->utf8-range s start len)))
+    ((s start end)
+     (%eval-check-range 'string->utf8 (string-length s) start end)
+     (string->utf8-range s start end))))
+
+(define (%eval-lists-any-null? lists)
+  (cond ((null? lists) #f)
+        ((null? (car lists)) #t)
+        (else (%eval-lists-any-null? (cdr lists)))))
+
+(define (%eval-lists-cars lists)
+  (if (null? lists)
+      '()
+      (cons (car (car lists)) (%eval-lists-cars (cdr lists)))))
+
+(define (%eval-lists-cdrs lists)
+  (if (null? lists)
+      '()
+      (cons (cdr (car lists)) (%eval-lists-cdrs (cdr lists)))))
+
+(define %eval-map
+  (case-lambda
+    ((proc ls)
+     (let loop ((l ls))
+       (if (null? l) '() (cons (proc (car l)) (loop (cdr l))))))
+    ((proc l1 l2)
+     (let loop ((a l1) (b l2))
+       (if (or (null? a) (null? b))
+           '()
+           (cons (proc (car a) (car b)) (loop (cdr a) (cdr b))))))
+    ((proc l1 l2 . rest)
+     (let loop ((ls (cons l1 (cons l2 rest))))
+       (if (%eval-lists-any-null? ls)
+           '()
+           (cons (apply proc (%eval-lists-cars ls))
+                 (loop (%eval-lists-cdrs ls))))))))
+
+(define %eval-for-each
+  (case-lambda
+    ((proc ls)
+     (let loop ((l ls))
+       (if (null? l) 63 (begin (proc (car l)) (loop (cdr l))))))
+    ((proc l1 l2)
+     (let loop ((a l1) (b l2))
+       (if (or (null? a) (null? b))
+           63
+           (begin (proc (car a) (car b)) (loop (cdr a) (cdr b))))))
+    ((proc l1 l2 . rest)
+     (let loop ((ls (cons l1 (cons l2 rest))))
+       (if (%eval-lists-any-null? ls)
+           63
+           (begin
+             (apply proc (%eval-lists-cars ls))
+             (loop (%eval-lists-cdrs ls))))))))
+
+(define (%eval-strings-min-len strs)
+  (let loop ((cur (cdr strs)) (m (string-length (car strs))))
+    (if (null? cur)
+        m
+        (let ((l (string-length (car cur))))
+          (loop (cdr cur) (if (< l m) l m))))))
+
+(define (%eval-strings-ref-args strs i)
+  (if (null? strs)
+      '()
+      (cons (string-ref (car strs) i) (%eval-strings-ref-args (cdr strs) i))))
+
+(define %eval-string-map
+  (case-lambda
+    ((proc s)
+     (let* ((len (string-length s))
+            (res (make-string len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (string-set! res i (proc (string-ref s i))) (loop (+ i 1)))
+             res))))
+    ((proc s1 s2)
+     (let* ((l1 (string-length s1))
+            (l2 (string-length s2))
+            (len (if (< l1 l2) l1 l2))
+            (res (make-string len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (string-set! res i (proc (string-ref s1 i) (string-ref s2 i))) (loop (+ i 1)))
+             res))))
+    ((proc s1 s2 . rest)
+     (let* ((strs (cons s1 (cons s2 rest)))
+            (len (%eval-strings-min-len strs))
+            (res (make-string len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (string-set! res i (apply proc (%eval-strings-ref-args strs i)))
+               (loop (+ i 1)))
+             res))))))
+
+(define %eval-string-for-each
+  (case-lambda
+    ((proc s)
+     (let ((len (string-length s)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (proc (string-ref s i)) (loop (+ i 1)))
+             63))))
+    ((proc s1 s2)
+     (let* ((l1 (string-length s1))
+            (l2 (string-length s2))
+            (len (if (< l1 l2) l1 l2)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (proc (string-ref s1 i) (string-ref s2 i)) (loop (+ i 1)))
+             63))))
+    ((proc s1 s2 . rest)
+     (let* ((strs (cons s1 (cons s2 rest)))
+            (len (%eval-strings-min-len strs)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (apply proc (%eval-strings-ref-args strs i))
+               (loop (+ i 1)))
+             63))))))
+
+(define (%eval-vectors-min-len vecs)
+  (let loop ((cur (cdr vecs)) (m (vector-length (car vecs))))
+    (if (null? cur)
+        m
+        (let ((l (vector-length (car cur))))
+          (loop (cdr cur) (if (< l m) l m))))))
+
+(define (%eval-vectors-ref-args vecs i)
+  (if (null? vecs)
+      '()
+      (cons (vector-ref (car vecs) i) (%eval-vectors-ref-args (cdr vecs) i))))
+
+(define %eval-vector-map
+  (case-lambda
+    ((proc v)
+     (let* ((len (vector-length v))
+            (res (%make-vector len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (vector-set! res i (proc (vector-ref v i))) (loop (+ i 1)))
+             res))))
+    ((proc v1 v2)
+     (let* ((l1 (vector-length v1))
+            (l2 (vector-length v2))
+            (len (if (< l1 l2) l1 l2))
+            (res (%make-vector len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (vector-set! res i (proc (vector-ref v1 i) (vector-ref v2 i))) (loop (+ i 1)))
+             res))))
+    ((proc v1 v2 . rest)
+     (let* ((vecs (cons v1 (cons v2 rest)))
+            (len (%eval-vectors-min-len vecs))
+            (res (%make-vector len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (vector-set! res i (apply proc (%eval-vectors-ref-args vecs i)))
+               (loop (+ i 1)))
+             res))))))
+
+(define %eval-vector-for-each
+  (case-lambda
+    ((proc v)
+     (let ((len (vector-length v)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (proc (vector-ref v i)) (loop (+ i 1)))
+             63))))
+    ((proc v1 v2)
+     (let* ((l1 (vector-length v1))
+            (l2 (vector-length v2))
+            (len (if (< l1 l2) l1 l2)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin (proc (vector-ref v1 i) (vector-ref v2 i)) (loop (+ i 1)))
+             63))))
+    ((proc v1 v2 . rest)
+     (let* ((vecs (cons v1 (cons v2 rest)))
+            (len (%eval-vectors-min-len vecs)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (apply proc (%eval-vectors-ref-args vecs i))
+               (loop (+ i 1)))
+             63))))))
 
 (define %eval-read-char
   (case-lambda
@@ -350,10 +786,61 @@
     ((c) (write-char c))
     ((c p) (write-char c p))))
 
+(define %eval-read-string
+  (case-lambda
+    ((k)
+     (if (< k 0) (error "read-string: negative length" k))
+     (port-read-string k (current-input-port)))
+    ((k p)
+     (if (< k 0) (error "read-string: negative length" k))
+     (port-read-string k p))))
+
 (define %eval-write-string
   (case-lambda
-    ((s) (write-string s))
-    ((s p) (write-string s p))))
+    ((s) (port-write-string-range s (current-output-port) 0 (string-length s)))
+    ((s p) (port-write-string-range s p 0 (string-length s)))
+    ((s p start)
+     (let ((len (string-length s)))
+       (%eval-check-range 'write-string len start len)
+       (port-write-string-range s p start len)))
+    ((s p start end)
+     (%eval-check-range 'write-string (string-length s) start end)
+     (port-write-string-range s p start end))))
+
+(define %eval-read-bytevector
+  (case-lambda
+    ((k)
+     (if (< k 0) (error "read-bytevector: negative length" k))
+     (port-read-bytevector k (current-input-port)))
+    ((k p)
+     (if (< k 0) (error "read-bytevector: negative length" k))
+     (port-read-bytevector k p))))
+
+(define %eval-read-bytevector!
+  (case-lambda
+    ((bv)
+     (port-read-bytevector! bv (current-input-port) 0 (bytevector-length bv)))
+    ((bv p)
+     (port-read-bytevector! bv p 0 (bytevector-length bv)))
+    ((bv p start)
+     (let ((len (bytevector-length bv)))
+       (%eval-check-range 'read-bytevector! len start len)
+       (port-read-bytevector! bv p start len)))
+    ((bv p start end)
+     (%eval-check-range 'read-bytevector! (bytevector-length bv) start end)
+     (port-read-bytevector! bv p start end))))
+
+(define %eval-write-bytevector
+  (case-lambda
+    ((bv) (port-write-bytevector-range bv (current-output-port) 0 (bytevector-length bv)))
+    ((bv p) (port-write-bytevector-range bv p 0 (bytevector-length bv)))
+    ((bv p start)
+     (let ((len (bytevector-length bv)))
+       (%eval-check-range 'write-bytevector len start len)
+       (port-write-bytevector-range bv p start len)))
+    ((bv p start end)
+     (%eval-check-range 'write-bytevector (bytevector-length bv) start end)
+     (port-write-bytevector-range bv p start end))))
 
 (define %eval-write-u8
   (case-lambda
@@ -485,7 +972,7 @@
     (cons 'boolean=? %eval-boolean=?)
     (cons 'eq? (lambda (a b) (eq? a b)))
     (cons 'eqv? (lambda (a b) (eqv? a b)))
-    (cons 'equal? equal?)
+    (cons 'equal? %eval-equal?)
     ;; Pairs & Lists
     (cons 'pair? (lambda (x) (pair? x)))
     (cons 'cons (lambda (a b) (cons a b)))
@@ -499,7 +986,7 @@
     (cons 'cddr cddr)
     (cons 'null? (lambda (x) (null? x)))
     (cons 'list? list?)
-    (cons 'make-list make-list)
+    (cons 'make-list %eval-make-list)
     (cons 'list %eval-list)
   ))
 
@@ -542,7 +1029,7 @@
 (define (%build-scheme-base-string)
   (list
     (cons 'string? (lambda (x) (string? x)))
-    (cons 'make-string (lambda (n) (make-string n)))
+    (cons 'make-string %eval-make-string)
     (cons 'string %eval-string)
     (cons 'string-length (lambda (s) (string-length s)))
     (cons 'string-ref (lambda (s i) (string-ref s i)))
@@ -552,10 +1039,13 @@
     (cons 'string>? %eval-string>?)
     (cons 'string<=? %eval-string<=?)
     (cons 'string>=? %eval-string>=?)
+    (cons 'string->list %eval-string->list)
+    (cons 'list->string list->string)
     (cons 'substring substring)
     (cons 'string-append %eval-string-append)
-    (cons 'string-copy string-copy)
-    (cons 'string-fill! string-fill!)
+    (cons 'string-copy %eval-string-copy)
+    (cons 'string-copy! %eval-string-copy!)
+    (cons 'string-fill! %eval-string-fill!)
     ;; Vectors
   ))
 
@@ -564,22 +1054,43 @@
     (cons 'vector? (lambda (x) (vector? x)))
     (cons 'make-vector
           (case-lambda
-            ((k) (make-vector k #f))
-            ((k fill) (make-vector k fill))))
+            ((k)
+             (if (< k 0) (error "make-vector: negative length" k))
+             (make-vector k #f))
+            ((k fill)
+             (if (< k 0) (error "make-vector: negative length" k))
+             (make-vector k fill))))
     (cons 'vector %eval-vector)
     (cons 'vector-length (lambda (v) (vector-length v)))
     (cons 'vector-ref (lambda (v i) (vector-ref v i)))
     (cons 'vector-set! (lambda (v i x) (vector-set! v i x)))
+    (cons 'vector->list %eval-vector->list)
+    (cons 'list->vector list->vector)
+    (cons 'vector->string %eval-vector->string)
+    (cons 'string->vector %eval-string->vector)
+    (cons 'vector-copy %eval-vector-copy)
+    (cons 'vector-copy! %eval-vector-copy!)
+    (cons 'vector-append %eval-vector-append)
+    (cons 'vector-fill! %eval-vector-fill!)
     ;; Bytevectors
     (cons 'bytevector? (lambda (x) (bytevector? x)))
     (cons 'make-bytevector
           (case-lambda
-            ((k) (make-bytevector k 0))
-            ((k byte) (make-bytevector k byte))))
+            ((k)
+             (if (< k 0) (error "make-bytevector: negative length" k))
+             (make-bytevector k 0))
+            ((k byte)
+             (if (< k 0) (error "make-bytevector: negative length" k))
+             (make-bytevector k byte))))
     (cons 'bytevector %eval-bytevector)
     (cons 'bytevector-length (lambda (bv) (bytevector-length bv)))
     (cons 'bytevector-u8-ref (lambda (bv i) (bytevector-u8-ref bv i)))
     (cons 'bytevector-u8-set! (lambda (bv i b) (bytevector-u8-set! bv i b)))
+    (cons 'bytevector-copy %eval-bytevector-copy)
+    (cons 'bytevector-copy! %eval-bytevector-copy!)
+    (cons 'bytevector-append %eval-bytevector-append)
+    (cons 'utf8->string %eval-utf8->string)
+    (cons 'string->utf8 %eval-string->utf8)
     ;; Control features
   ))
 
@@ -587,12 +1098,12 @@
   (list
     (cons 'procedure? (lambda (x) (procedure? x)))
     (cons 'apply apply)
-    (cons 'map map)
-    (cons 'string-map string-map)
-    (cons 'vector-map vector-map)
-    (cons 'for-each for-each)
-    (cons 'string-for-each string-for-each)
-    (cons 'vector-for-each vector-for-each)
+    (cons 'map %eval-map)
+    (cons 'string-map %eval-string-map)
+    (cons 'vector-map %eval-vector-map)
+    (cons 'for-each %eval-for-each)
+    (cons 'string-for-each %eval-string-for-each)
+    (cons 'vector-for-each %eval-vector-for-each)
     (cons 'call-with-current-continuation call-with-current-continuation)
     (cons 'call/cc call/cc)
     (cons 'values %eval-values)
@@ -640,16 +1151,20 @@
     (cons 'read-char %eval-read-char)
     (cons 'peek-char %eval-peek-char)
     (cons 'read-line %eval-read-line)
+    (cons 'read-string %eval-read-string)
     (cons 'eof-object? (lambda (x) (eof-object? x)))
     (cons 'eof-object (lambda () (eof-object)))
     (cons 'char-ready? %eval-char-ready?)
     (cons 'read-u8 %eval-read-u8)
     (cons 'peek-u8 %eval-peek-u8)
     (cons 'u8-ready? %eval-u8-ready?)
+    (cons 'read-bytevector %eval-read-bytevector)
+    (cons 'read-bytevector! %eval-read-bytevector!)
     (cons 'newline newline)
     (cons 'write-char %eval-write-char)
     (cons 'write-string %eval-write-string)
     (cons 'write-u8 %eval-write-u8)
+    (cons 'write-bytevector %eval-write-bytevector)
     (cons 'flush-output-port %eval-flush-output-port)
     (cons 'features features)
   ))

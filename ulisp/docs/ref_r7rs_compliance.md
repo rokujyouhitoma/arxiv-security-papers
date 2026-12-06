@@ -555,6 +555,7 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
    - [Issue #1014](../../docs/issues/closed/1014-implement-aot-compiled-fast-bytecode-vm-scheme-interpreter.md): AOT 化高速バイトコード VM インタプリタ（`bin/ulisp-vm`, 静的バイトコード検証・Fuel 上限・末尾呼び出し最適化・3系統差分検証）実装
    - [Issue #1025](../../docs/issues/closed/1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md) / [Issue #1026](../../docs/issues/closed/1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md) / [Issue #1027](../../docs/issues/closed/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md): 共通 R7RS フロントエンド SSOT（`r7rs-frontend-compile-to-core-anf`）・Core ANF ステージ多相評価器 SSOT（`eval-core-anf`）・`bin/ulisp-jit` からの `mini-eval` 完全廃止と SSOT 統合（`bin/ulisp-jit` **`697/923` = `75.5%`** 達成）
    - [Issue #1028](../../docs/issues/closed/1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md): `bin/ulisp-jit` ⇄ `bin/ulisp-cng` 単一バイナリ統合（`bin/ulisp-cng -> ulisp-jit`）および `--jit` / `--no-jit` / `--mode=cng|trace|eval` 着脱 CLI 実装（R7RS 923 件：`ulisp-jit` **`697/923` (`9.69 s`)** / `ulisp-jit --no-jit` **`697/923` (`9.72 s`, 923/923 完全一致)** / `ulisp-cng` **`610/923` (`21.81 s`)**）
+   - [Issue #1034](../../docs/issues/closed/1034-export-r7rs-stdlib-bindings-and-optional-args-to-eval-core-anf.md): R7RS Phase R1 — `lib/eval.scm` の動的環境バインディング一括補完・境界チェック付きオプショナル引数ラッパー・`%eval-equal?`（バイトベクタ比較統合）により、`bin/ulisp-jit` / `--no-jit` **`804/923` (`87.1%`)**・`bin/ulisp-vm` **`797/923` (`86.3%`)**・`bin/ulisp-cng` **`634/923` (`68.7%`)** へ大幅向上（`6.8 Vectors` **43/43**、`6.9 Bytevectors` **39/39**、`6.10 Control Features` **30/30** 達成）
 3. **アーキテクチャ特性に基づく設計の進化**:
    - `eval`, `load`, `repl` などの動的実行系は、メタサーキュラー評価器および `open-input-file` / `port-read` 動的ロード機構により、Issue #716-#718 にて **R7RS-small 全 16 標準ライブラリの 100% 完全準拠 (◎)** を達成。
    - 数値塔（Number Tower）は、62-bit 即値 Fixnum、ヒープ有理数 (`<ratnum>`)、倍精度浮動小数点数 (`<flonum>`)、および直交・極形式複素数 (`<compnum>`) を完備し、Issue #711-#715 にて完全準拠を達成。
@@ -589,6 +590,15 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
 
    - **`bin/ulisp-cng` 残余非 PASS 内訳**: `ERROR 206`（`[LIR COMPILER ERROR] Unbound Variable` 195 件 — 主にハーネスがスキップする `define-syntax`/`define-record-type` 由来局所束縛・`guard`/`define-values`/`parameterize` 等、その他 `type-error` 3、`Arity Mismatch` 2、`apply-syntax-rules-macro` 2、`sqrt`/`member`/`assoc`/`read EOF` 各 1）、`FAIL 100`、`TIMEOUT 9`。
    - **AOT (`ulisp-modular` + `stdlib_macros.scm` + `ulisp_stdlib.o`) パリティ検証**: 主要 5 項目（ネスト `let` シャドウイング=`35`, `(real? +inf.0)`=`#t`, `(vector? '#(1 2 3))`=`#t`, `(< 1 2 3)`=`#t`, `(bytevector? '())`=`#f`）で **5/5 (100%) 一致**。
+5. **R7RS Phase R1（Issue #1034）923 件実測比較（`#1028/#1030` → `#1034`）**:
+   - 実行コマンド: `python3 ulisp/tests/run_r7rs_jit_cng.py --include-no-jit --include-vm`
+
+| エンジン | PASS | FAIL | ERROR | TIMEOUT | TOTAL | 準拠率 | 実行時間 | 差分サマリー |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`bin/ulisp-jit`** | **`804`** | `79` | `27` | `13` | `923` | **`87.1%`** | `9.68 s` | `#1028` (`697`) 比 **+107 PASS** (`6.8 Vectors` 43/43, `6.9 Bytevectors` 39/39, `6.10 Control` 30/30) |
+| **`ulisp-jit --no-jit`** | **`804`** | `79` | `27` | `13` | `923` | **`87.1%`** | `9.79 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
+| **`bin/ulisp-vm`** | **`797`** | `77` | `45` | `4` | `923` | **`86.3%`** | **`3.92 s`** | `#1030` (`695`) 比 **+102 PASS** (`6.8 Vectors` 43/43, `6.9 Bytevectors` 38/39, `6.13 I/O` 53/59) |
+| **`bin/ulisp-cng`** | **`634`** | `105` | `175` | `9` | `923` | **`68.7%`** | `14.94 s` | `#1029` (`610`) 比 **+24 PASS** (`6.8 Vectors` 41/43) |
 
 ---
 
