@@ -2084,10 +2084,23 @@
                           (step (cdr as) changed?)))
                     (step (cdr as) changed?))))))))
 
-;; Main interface:
-;; (assemble-x86-lines lines)
-;; Returns: (list text-bv rodata-bv data-bv bss-size entry-offset [file-table line-table sym-table])
-(define (assemble-x86-lines raw-lines)
+(define (asm-align-16 n)
+  (if (<= n 0)
+      0
+      (let ((rem (modulo n 16)))
+        (if (= rem 0) n (+ n (- 16 rem))))))
+
+(define (asm-align-4096 n)
+  (if (<= n 0)
+      4096
+      (let ((rem (modulo n 4096)))
+        (if (= rem 0) n (+ n (- 4096 rem))))))
+
+;; Core 2-pass x86-64 assembler parameterized by optional contiguous JIT slab base:
+;; - slab-base = #f      -> legacy fixed ELF addresses (11-element tuple)
+;; - slab-base = 'measure -> size/offset probe only (9-element tuple, no bv alloc/reloc)
+;; - slab-base = <int>   -> relocate relative to live slab-base (9-element tuple)
+(define (assemble-x86-lines-core raw-lines slab-base)
   (let ((lines (asm-expand-numeric-local-labels raw-lines))
         (file-table-box (cons '() '()))
         (line-table-box (cons '() '()))
@@ -2478,15 +2491,38 @@
                (_res (asm-resolve-aliases! (reverse (car aliases-box)) sym-map
                                            (lambda (a v) (set-car! sym-table-box (cons (cons a v) (car sym-table-box))))))
                (sym-table (car sym-table-box))
-               (text-bv (make-bytevector text-len 0))
-               (rodata-bv (make-bytevector rodata-len 0))
-               (data-bv (make-bytevector data-len 0))
-
-               ;; Virtual Addresses
-               (vaddr-text-base (+ 4194304 176))
-               (vaddr-rodata-base (+ vaddr-text-base text-len))
-               (vaddr-data-base 6291456)
-               (vaddr-bss-base (+ vaddr-data-base data-len)))
+               (rodata-off (asm-align-16 text-len))
+               (bss-off (asm-align-16 data-len))
+               (rx-len (asm-align-4096 (+ rodata-off rodata-len)))
+               (rw-len (asm-align-4096 (+ bss-off bss-len)))
+               (slab-offset-for
+                (lambda (sym)
+                  (let ((entry (symbol-map-get sym-map sym)))
+                    (if entry
+                        (let* ((val (cdr entry))
+                               (s (car val))
+                               (o (cadr val)))
+                          (case s
+                            ((text) o)
+                            ((rodata) (+ rodata-off o))
+                            ((data) (+ rx-len o))
+                            ((bss) (+ rx-len (+ bss-off o)))
+                            (else #f)))
+                        #f)))))
+          (if (eq? slab-base 'measure)
+              (list #f #f #f bss-len
+                    (or (slab-offset-for "scheme_entry") 0)
+                    rx-len rw-len
+                    (slab-offset-for "ulisp_heap_limit")
+                    (slab-offset-for "ulisp_final_r12"))
+              (let ((text-bv (make-bytevector text-len 0))
+                    (rodata-bv (make-bytevector rodata-len 0))
+                    (data-bv (make-bytevector data-len 0))
+                    ;; Virtual Addresses
+                    (vaddr-text-base (if slab-base slab-base (+ 4194304 176)))
+                    (vaddr-rodata-base (if slab-base (+ slab-base rodata-off) (+ (+ 4194304 176) text-len)))
+                    (vaddr-data-base (if slab-base (+ slab-base rx-len) 6291456))
+                    (vaddr-bss-base (if slab-base (+ (+ slab-base rx-len) bss-off) (+ 6291456 data-len))))
 
           ;; Copy text bytes
           (let loop ((ops (reverse text-ops)) (off 0))
@@ -2607,14 +2643,32 @@
                         (reloc-loop (cdr rels)))))
                 #t))
 
-          ;; Return tuple: (text-bv rodata-bv data-bv bss-size entry-offset file-table line-table sym-table globl-syms weak-syms sym-types)
-          (list text-bv rodata-bv data-bv bss-len (if (= entry-off -1) 0 entry-off)
-                (reverse (car file-table-box))
-                (reverse (car line-table-box))
-                sym-table
-                (reverse (car globl-box))
-                (reverse (car weak-box))
-                (reverse (car types-box))))))))
+          ;; Return tuple
+          (if slab-base
+              (list text-bv rodata-bv data-bv bss-len
+                    (or (slab-offset-for "scheme_entry") 0)
+                    rx-len rw-len
+                    (slab-offset-for "ulisp_heap_limit")
+                    (slab-offset-for "ulisp_final_r12"))
+              (list text-bv rodata-bv data-bv bss-len (if (= entry-off -1) 0 entry-off)
+                    (reverse (car file-table-box))
+                    (reverse (car line-table-box))
+                    sym-table
+                    (reverse (car globl-box))
+                    (reverse (car weak-box))
+                    (reverse (car types-box)))))))))))
+
+;; Main interface:
+;; (assemble-x86-lines lines)
+;; Returns: (list text-bv rodata-bv data-bv bss-size entry-offset [file-table line-table sym-table])
+(define (assemble-x86-lines raw-lines)
+  (assemble-x86-lines-core raw-lines #f))
+
+;; Live-base contiguous JIT slab interface:
+;; slab-base may be 'measure or an integer virtual base address.
+;; Returns: (list text-bv rodata-bv data-bv bss-len scheme-entry-off rx-len rw-len heap-limit-off final-r12-off)
+(define (assemble-x86-lines-at-base raw-lines slab-base)
+  (assemble-x86-lines-core raw-lines slab-base))
 
 ;; -----------------------------------------------------------------------
 ;; 6. Relocatable ELF64 Object (ET_REL) 2-Pass Assembler (Issue #783)

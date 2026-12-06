@@ -21,6 +21,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1023** | DSN-33-43 Phase I5-1b: `bin/ulisp-cng` スタンドアロン AOT ビルドおよび W^X `mmap`/`mprotect` 真のネイティブ x86-64 実行化 | Feature | 2026-12-06 | [1023-build-ulisp-cng-binary-and-native-mmap-execution.md](closed/1023-build-ulisp-cng-binary-and-native-mmap-execution.md) |
 | **1013** | DSN-33-43 Phase I5-1: インメモリ AOT/JIT コンパイル＋即実行（Compile-and-Go）型高速 Scheme インタプリタの実装 | Feature | 2026-12-06 | [1013-implement-in-memory-compile-and-go-scheme-interpreter.md](closed/1013-implement-in-memory-compile-and-go-scheme-interpreter.md) |
 | **1011** | DSN-33-43 Phase I4-6: 3方式統合 Scheme インタプリタ多層セキュリティ防御（CWE-94/95/400/119/617）E2E 検証および台帳同期 | Feature | 2026-12-06 | [1011-verify-futamura-triad-security-defenses-and-sync-docs.md](closed/1011-verify-futamura-triad-security-defenses-and-sync-docs.md) |
 | **1010** | DSN-33-43 Phase I4-5: 四重差分オラクル（Now/Case-A/B/C）・Tower Collapse 構文消去・メタモルフィック検証ハーネス構築 | Feature | 2026-12-06 | [1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md](closed/1010-implement-quadruple-futamura-oracle-and-metamorphic-tests.md) |

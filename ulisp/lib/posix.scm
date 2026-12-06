@@ -25,6 +25,7 @@
    (define *sys-execve* 221)
    (define *sys-wait4* 260)
    (define *sys-mmap* 222)
+   (define *sys-mprotect* 226)
    (define *sys-mremap* 216)
    (define *sys-munmap* 215)
    (define *sys-lseek* 62)
@@ -44,6 +45,7 @@
    (define *sys-wait4* 61)
    (define *sys-unlink* 87)
    (define *sys-mmap* 9)
+   (define *sys-mprotect* 10)
    (define *sys-munmap* 11)
    (define *sys-mremap* 25)
    (define *sys-clock-gettime* 228)
@@ -150,6 +152,22 @@
 ;; PROT_READ|PROT_WRITE = 3, MAP_PRIVATE|MAP_ANONYMOUS = 34, fd = -1, offset = 0
 (define (sys-mmap length)
   (%raw-syscall (%to-raw *sys-mmap*) 0 (%to-raw length) (%to-raw 3) (%to-raw 34) (%to-raw -1) 0))
+
+;; sys-mmap-32bit: allocate RW memory in low 2GiB (< 2^31) on x86-64 so signed 32-bit
+;; rip_disp32 relocations (including weak-undef = 0) never overflow (Issue #1023).
+;; x86-64: MAP_PRIVATE(2)|MAP_ANONYMOUS(32)|MAP_32BIT(64) = 98
+(cond-expand
+  ((or aarch64 arm64)
+   (define (sys-mmap-32bit length)
+     (sys-mmap length)))
+  (else
+   (define (sys-mmap-32bit length)
+     (%raw-syscall (%to-raw *sys-mmap*) 0 (%to-raw length) (%to-raw 3) (%to-raw 98) (%to-raw -1) 0))))
+
+;; sys-mprotect: sys_mprotect(addr, len, prot)
+;; PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4 (W^X: RW=3 -> RX=5)
+(define (sys-mprotect addr length prot)
+  (%to-fixnum (%raw-syscall (%to-raw *sys-mprotect*) addr (%to-raw length) (%to-raw prot) 0 0 0)))
 
 ;; sys-munmap: sys_munmap(addr, length)
 (define (sys-munmap addr length)

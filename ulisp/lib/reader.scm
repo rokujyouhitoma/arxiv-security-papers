@@ -22,7 +22,8 @@
           (or (ulisp-char=? c #\()
               (or (ulisp-char=? c #\))
                   (or (ulisp-char=? c #\;)
-                      (ulisp-char=? c #\")))))))
+                      (or (ulisp-char=? c #\")
+                          (ulisp-char=? c #\|))))))))
 
 (define (ulisp-is-digit? c)
   (and (not (eof-object? c))
@@ -416,10 +417,77 @@
             (port-read-char p)
             (loop (cons next acc)))))))
 
+(define (ulisp-skip-block-comment! p)
+  (let loop ((depth 1))
+    (if (= depth 0)
+        #t
+        (let ((ch (port-read-char p)))
+          (cond
+            ((eof-object? ch)
+             (error "read: unexpected EOF inside block comment" (port-filename p)))
+            ((and (ulisp-char=? ch #\#) (ulisp-char=? (port-peek-char p) #\|))
+             (port-read-char p)
+             (loop (+ depth 1)))
+            ((and (ulisp-char=? ch #\|) (ulisp-char=? (port-peek-char p) #\#))
+             (port-read-char p)
+             (loop (- depth 1)))
+            (else
+             (loop depth)))))))
+
+(define (ulisp-read-pipe-symbol p)
+  (port-read-char p) ; consume opening '|'
+  (let loop ((acc '()))
+    (let ((ch (port-read-char p)))
+      (cond
+        ((eof-object? ch)
+         (error "read: unexpected EOF while reading pipe symbol" (port-filename p)))
+        ((ulisp-char=? ch #\|)
+         (string->symbol (ulisp-chars->string (reverse acc))))
+        ((ulisp-char=? ch #\\)
+         (let ((esc (port-read-char p)))
+           (cond
+             ((eof-object? esc)
+              (error "read: unexpected EOF after backslash in pipe symbol" (port-filename p)))
+             ((ulisp-char=? esc #\a) (loop (cons (integer->char 7) acc)))
+             ((ulisp-char=? esc #\b) (loop (cons (integer->char 8) acc)))
+             ((ulisp-char=? esc #\t) (loop (cons #\tab acc)))
+             ((ulisp-char=? esc #\n) (loop (cons #\newline acc)))
+             ((ulisp-char=? esc #\r) (loop (cons (integer->char 13) acc)))
+             (else (loop (cons esc acc))))))
+        (else
+         (loop (cons ch acc)))))))
+
+(define *ulisp-reader-skip* (cons '%ulisp-reader-skip '()))
+
+(define (ulisp-read-seq-elems p close-err)
+  (let loop ((acc '()))
+    (let ((c (ulisp-skip-ws-port p)))
+      (cond
+        ((eof-object? c)
+         (error close-err (port-filename p)))
+        ((ulisp-char=? c #\))
+         (port-read-char p)
+         (reverse acc))
+        (else
+         (let ((elem (port-read-or-skip p)))
+           (if (eq? elem *ulisp-reader-skip*)
+               (loop acc)
+               (loop (cons elem acc)))))))))
+
 (define (port-read p)
+  (let ((v (port-read-or-skip p)))
+    (if (eq? v *ulisp-reader-skip*)
+        (port-read p)
+        v)))
+
+(define (port-read-or-skip p)
   (let ((c (ulisp-skip-ws-port p)))
     (cond
       ((eof-object? c) c)
+
+      ;; Pipe-delimited R7RS symbol: |...|
+      ((ulisp-char=? c #\|)
+       (ulisp-read-pipe-symbol p))
 
       ;; List or Empty list: ( ... )
       ((ulisp-char=? c #\()
@@ -439,20 +507,36 @@
                   (let ((cdr-val (port-read p)))
                     (if (eof-object? cdr-val)
                         (error "read: unexpected EOF while reading dotted pair tail" (port-filename p))
-                        (let ((c3 (ulisp-skip-ws-port p)))
-                          (if (eof-object? c3)
-                              (error "read: unexpected EOF expecting ')' after dotted pair" (port-filename p))
-                              (if (ulisp-char=? c3 #\))
-                                  (begin
-                                    (port-read-char p) ; consume ')'
-                                    cdr-val)
-                                  (error "read: expected ')' after dotted pair value" (port-filename p)))))))
+                        (let wait-close ()
+                          (let ((c3 (ulisp-skip-ws-port p)))
+                            (cond
+                              ((eof-object? c3)
+                               (error "read: unexpected EOF expecting ')' after dotted pair" (port-filename p)))
+                              ((ulisp-char=? c3 #\))
+                               (port-read-char p) ; consume ')'
+                               cdr-val)
+                              ((ulisp-char=? c3 #\#)
+                               (port-read-char p) ; consume '#'
+                               (let ((c4 (port-read-char p)))
+                                 (cond
+                                   ((ulisp-char=? c4 #\|)
+                                    (ulisp-skip-block-comment! p)
+                                    (wait-close))
+                                   ((ulisp-char=? c4 #\;)
+                                    (port-read p)
+                                    (wait-close))
+                                   (else
+                                    (error "read: expected ')' after dotted pair value" (port-filename p))))))
+                              (else
+                               (error "read: expected ')' after dotted pair value" (port-filename p))))))))
                   ;; Token starting with '.' (e.g. the ellipsis '...')
                   (let ((elem (ulisp-read-dot-symbol p)))
                     (cons elem (read-list)))))
              (else
-              (let ((elem (port-read p)))
-                (cons elem (read-list))))))))
+              (let ((elem (port-read-or-skip p)))
+                (if (eq? elem *ulisp-reader-skip*)
+                    (read-list)
+                    (cons elem (read-list)))))))))
 
       ;; Quote: 'datum => (quote datum)
       ((ulisp-char=? c #\')
@@ -510,6 +594,12 @@
        (port-read-char p) ; consume '#'
        (let ((c2 (port-read-char p)))
          (cond
+           ((ulisp-char=? c2 #\|)
+            (ulisp-skip-block-comment! p)
+            *ulisp-reader-skip*)
+           ((ulisp-char=? c2 #\;)
+            (port-read p)
+            *ulisp-reader-skip*)
            ((ulisp-char=? c2 #\:)
             (let read-kw ((acc (list #\:)))
               (let ((next (port-peek-char p)))
@@ -539,54 +629,14 @@
                       (port-read-char p)
                       (read-num-token (cons next acc)))))))
            ((ulisp-char=? c2 #\() ; Vector literal #( ... )
-            (let read-vec-list ()
-              (let ((c3 (ulisp-skip-ws-port p)))
-                (cond
-                  ((eof-object? c3)
-                   (error "read: unexpected EOF while reading vector literal" (port-filename p)))
-                  ((ulisp-char=? c3 #\))
-                   (port-read-char p) ; consume ')'
-                   '(vector))
-                  (else
-                   (cons 'vector
-                         (let read-elems ()
-                           (let ((elem (port-read p)))
-                             (let ((c4 (ulisp-skip-ws-port p)))
-                               (cond
-                                 ((eof-object? c4)
-                                  (error "read: unexpected EOF while reading vector literal" (port-filename p)))
-                                 ((ulisp-char=? c4 #\))
-                                  (port-read-char p)
-                                  (list elem))
-                                 (else
-                                  (cons elem (read-elems)))))))))))))
+            (cons 'vector (ulisp-read-seq-elems p "read: unexpected EOF while reading vector literal")))
            ((and (ulisp-char=? c2 #\u) (ulisp-char=? (port-peek-char p) #\8))
             (port-read-char p) ; consume '8'
             (let ((c3 (ulisp-skip-ws-port p)))
               (if (ulisp-char=? c3 #\()
                   (begin
                     (port-read-char p) ; consume '('
-                    (let read-bv-list ()
-                      (let ((c4 (ulisp-skip-ws-port p)))
-                        (cond
-                          ((eof-object? c4)
-                           (error "read: unexpected EOF while reading bytevector literal" (port-filename p)))
-                          ((ulisp-char=? c4 #\))
-                           (port-read-char p)
-                           '(bytevector))
-                          (else
-                           (cons 'bytevector
-                                 (let read-bv-elems ()
-                                   (let ((elem (port-read p)))
-                                     (let ((c5 (ulisp-skip-ws-port p)))
-                                       (cond
-                                         ((eof-object? c5)
-                                          (error "read: unexpected EOF while reading bytevector literal" (port-filename p)))
-                                         ((ulisp-char=? c5 #\))
-                                          (port-read-char p)
-                                          (list elem))
-                                         (else
-                                          (cons elem (read-bv-elems)))))))))))))
+                    (cons 'bytevector (ulisp-read-seq-elems p "read: unexpected EOF while reading bytevector literal")))
                   #f)))
            ((ulisp-char=? c2 #\\)
             (let ((c3 (port-read-char p)))
@@ -596,10 +646,15 @@
                       (let ((name (ulisp-chars->string (reverse acc))))
                         (cond
                           ((eq? (string-length name) 1) c3)
-                          ((string=? name "newline") #\newline)
-                          ((string=? name "return")  (integer->char 13))
-                          ((string=? name "space")   #\space)
-                          ((string=? name "tab")     #\tab)
+                          ((string=? name "null")      (integer->char 0))
+                          ((string=? name "alarm")     (integer->char 7))
+                          ((string=? name "backspace") (integer->char 8))
+                          ((string=? name "newline")   #\newline)
+                          ((string=? name "return")    (integer->char 13))
+                          ((string=? name "escape")    (integer->char 27))
+                          ((string=? name "space")     #\space)
+                          ((string=? name "tab")       #\tab)
+                          ((string=? name "delete")    (integer->char 127))
                           (else c3)))
                       (begin
                         (port-read-char p)

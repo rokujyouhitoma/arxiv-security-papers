@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Dual-engine R7RS conformance test runner for bin/ulisp-jit and bin/ulisp-cng.
+
+Parses ilisp/tests/r7rs_tests.scm (Chibi-Scheme R7RS small test suite),
+rewrites top-level (test ...) and (test-assert ...) forms into minimal portable
+check expressions, and evaluates them across both native binaries with per-test
+timeout and section-level reporting.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ULISP_DIR = os.path.join(ROOT_DIR, "ulisp")
+R7RS_TESTS_PATH = os.path.join(ROOT_DIR, "ilisp", "tests", "r7rs_tests.scm")
+JIT_BIN = os.path.join(ULISP_DIR, "bin", "ulisp-jit")
+CNG_BIN = os.path.join(ULISP_DIR, "bin", "ulisp-cng")
+
+
+@dataclass
+class SExprItem:
+    start_line: int
+    raw: str
+    head: str
+    section: str
+
+
+def _skip_ws_and_comments(src: str, idx: int, ln: int) -> tuple[int, int]:
+    n = len(src)
+    while idx < n:
+        c = src[idx]
+        if c in " \t\r\n":
+            if c == "\n":
+                ln += 1
+            idx += 1
+        elif c == ";":
+            while idx < n and src[idx] != "\n":
+                idx += 1
+        elif src[idx : idx + 2] == "#|":
+            depth = 1
+            idx += 2
+            while idx < n and depth > 0:
+                if src[idx : idx + 2] == "#|":
+                    depth += 1
+                    idx += 2
+                elif src[idx : idx + 2] == "|#":
+                    depth -= 1
+                    idx += 2
+                else:
+                    if src[idx] == "\n":
+                        ln += 1
+                    idx += 1
+        elif src[idx : idx + 2] == "#;":
+            idx += 2
+            idx, ln = _skip_ws_and_comments(src, idx, ln)
+            idx, ln = _read_one_datum_span(src, idx, ln)
+        else:
+            break
+    return idx, ln
+
+
+def _read_one_datum_span(src: str, idx: int, ln: int) -> tuple[int, int]:
+    n = len(src)
+    idx, ln = _skip_ws_and_comments(src, idx, ln)
+    if idx >= n:
+        return idx, ln
+    c = src[idx]
+    if c in "'`,":
+        idx += 1
+        if c == "," and idx < n and src[idx] == "@":
+            idx += 1
+        return _read_one_datum_span(src, idx, ln)
+    if c == '"':
+        idx += 1
+        while idx < n:
+            ch = src[idx]
+            if ch == "\n":
+                ln += 1
+            if ch == "\\":
+                idx += 2
+                continue
+            idx += 1
+            if ch == '"':
+                break
+        return idx, ln
+    if c == "|":
+        idx += 1
+        while idx < n:
+            ch = src[idx]
+            if ch == "\n":
+                ln += 1
+            if ch == "\\":
+                idx += 2
+                continue
+            idx += 1
+            if ch == "|":
+                break
+        return idx, ln
+    if src[idx : idx + 2] == "#\\":
+        idx += 2
+        if idx < n:
+            if src[idx] == "\n":
+                ln += 1
+            idx += 1
+            while idx < n and src[idx] not in " \t\r\n();\"|":
+                idx += 1
+        return idx, ln
+    if c == "(":
+        depth = 1
+        idx += 1
+        while idx < n and depth > 0:
+            idx, ln = _skip_ws_and_comments(src, idx, ln)
+            if idx >= n:
+                break
+            ch = src[idx]
+            if ch == "(":
+                depth += 1
+                idx += 1
+            elif ch == ")":
+                depth -= 1
+                idx += 1
+            elif ch in ('"', "|") or src[idx : idx + 2] == "#\\":
+                idx, ln = _read_one_datum_span(src, idx, ln)
+            else:
+                if ch == "\n":
+                    ln += 1
+                idx += 1
+        return idx, ln
+    if src[idx : idx + 2] == "#(":
+        idx += 1
+        return _read_one_datum_span(src, idx, ln)
+    if src[idx : idx + 4] == "#u8(":
+        idx += 3
+        return _read_one_datum_span(src, idx, ln)
+    while idx < n and src[idx] not in " \t\r\n();\"":
+        idx += 1
+    return idx, ln
+
+
+def split_list_elements(raw_list: str) -> list[str]:
+    """Return raw substrings of immediate elements of a top-level '(...)' form."""
+    s = raw_list.strip()
+    if not (s.startswith("(") and s.endswith(")")):
+        return []
+    inner = s[1:-1]
+    elems: list[str] = []
+    idx = 0
+    ln = 1
+    n = len(inner)
+    while True:
+        idx, ln = _skip_ws_and_comments(inner, idx, ln)
+        if idx >= n:
+            break
+        start = idx
+        idx, ln = _read_one_datum_span(inner, idx, ln)
+        part = inner[start:idx].strip()
+        if part:
+            elems.append(part)
+    return elems
+
+
+def extract_top_level_forms(src: str) -> list[SExprItem]:
+    items: list[SExprItem] = []
+    n = len(src)
+    i = 0
+    line = 1
+    section_stack: list[str] = ["R7RS"]
+    while True:
+        i, line = _skip_ws_and_comments(src, i, line)
+        if i >= n:
+            break
+        start_i = i
+        start_line = line
+        i, line = _read_one_datum_span(src, i, line)
+        raw = src[start_i:i].strip()
+        if not raw:
+            continue
+        head = ""
+        if raw.startswith("("):
+            elems = split_list_elements(raw)
+            if elems:
+                head = elems[0]
+        if head == "test-begin":
+            q1 = raw.find('"')
+            q2 = raw.find('"', q1 + 1) if q1 >= 0 else -1
+            if q1 >= 0 and q2 > q1:
+                section_stack.append(raw[q1 + 1 : q2])
+        elif head == "test-end":
+            if len(section_stack) > 1:
+                section_stack.pop()
+        items.append(SExprItem(start_line=start_line, raw=raw, head=head, section=section_stack[-1]))
+    return items
+
+
+def rewrite_test_item(item: SExprItem) -> str | None:
+    """Rewrite (test ...) / (test-assert ...) into standalone boolean/PASS-FAIL expression."""
+    elems = split_list_elements(item.raw)
+    if item.head == "test":
+        if len(elems) == 3:
+            expected, expr = elems[1], elems[2]
+        elif len(elems) >= 4:
+            expected, expr = elems[2], elems[3]
+        else:
+            return None
+        return f"(if (equal? {expr} {expected}) 'PASS 'FAIL)"
+    if item.head == "test-assert":
+        if len(elems) == 2:
+            expr = elems[1]
+        elif len(elems) >= 3:
+            expr = elems[2]
+        else:
+            return None
+        return f"(if {expr} 'PASS 'FAIL)"
+    return None
+
+
+def run_engine_expr(binary: str, context_defs: list[str], expr_raw: str, timeout_s: float) -> tuple[str, str]:
+    is_cng = binary.endswith("ulisp-cng")
+    script = ("\n".join(context_defs) + "\n" if context_defs else "") + expr_raw + "\n"
+    with tempfile.NamedTemporaryFile("w", suffix=".scm", delete=False) as tf:
+        tf.write(script)
+        path = tf.name
+    try:
+        cmd = [binary, "-q", path] if is_cng else [binary, path]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        out = proc.stdout + "\n" + proc.stderr
+        if proc.returncode != 0 or "*** ERROR" in out or "%case-a-error" in out or "ERROR:" in out:
+            first_err = next((l.strip() for l in out.splitlines() if "ERROR" in l or "error" in l), out.strip()[:120])
+            return "ERROR", first_err
+        if is_cng:
+            lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
+            res = lines[-1] if lines else ""
+        else:
+            res = ""
+            for l in proc.stdout.splitlines():
+                if l.startswith("=> Result:"):
+                    res = l[len("=> Result:") :].strip()
+        if res in ("PASS", "#t"):
+            return "PASS", ""
+        if res in ("FAIL", "#f"):
+            return "FAIL", f"returned {res}"
+        return "ERROR", f"unexpected result: {res!r}"
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT", f"exceeded {timeout_s:.1f}s"
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+def prepare_jobs(binary: str, items: list[SExprItem], def_timeout: float) -> list[tuple[int, str, list[str], str]]:
+    """Build per-test evaluation jobs with verified section definitions."""
+    jobs: list[tuple[int, str, list[str], str]] = []
+    section_defs: list[str] = []
+    cur_section = ""
+    test_idx = 0
+
+    for item in items:
+        if item.head in ("import", "test-begin", "test-end", "define-syntax", "define-record-type"):
+            continue
+        if item.section != cur_section:
+            cur_section = item.section
+            section_defs = []
+        if item.head == "define":
+            if any(k in item.raw for k in ("test-read-error", "test-write-syntax", "test-numeric-syntax", "test-precision", "syntax-rules")):
+                continue
+            st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
+            if st == "PASS":
+                section_defs.append(item.raw)
+            continue
+        rewritten = rewrite_test_item(item)
+        if rewritten is not None:
+            jobs.append((test_idx, item.section, list(section_defs), rewritten))
+            test_idx += 1
+    return jobs
+
+
+def evaluate_engine(name: str, binary: str, items: list[SExprItem], per_test_timeout: float) -> dict:
+    t0 = time.perf_counter()
+    jobs = prepare_jobs(binary, items, per_test_timeout)
+    stats = {"PASS": 0, "FAIL": 0, "ERROR": 0, "TIMEOUT": 0}
+    section_stats: dict[str, dict[str, int]] = {}
+    per_idx: dict[int, str] = {}
+
+    def _run_job(job: tuple[int, str, list[str], str]) -> tuple[int, str, str]:
+        idx, sec, defs, expr = job
+        st, _ = run_engine_expr(binary, defs, expr, per_test_timeout)
+        return idx, sec, st
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        for idx, sec, st in ex.map(_run_job, jobs):
+            stats[st] += 1
+            per_idx[idx] = st
+            section_stats.setdefault(sec, {"PASS": 0, "FAIL": 0, "ERROR": 0, "TIMEOUT": 0})
+            section_stats[sec][st] += 1
+
+    elapsed = time.perf_counter() - t0
+    return {"name": name, "stats": stats, "sections": section_stats, "per_idx": per_idx, "elapsed": elapsed}
+
+
+def main() -> int:
+    for b in (JIT_BIN, CNG_BIN):
+        if not os.path.exists(b):
+            print(f"ERROR: Missing binary {b}", file=sys.stderr)
+            return 1
+    with open(R7RS_TESTS_PATH, "r", encoding="utf-8") as f:
+        src = f.read()
+    items = extract_top_level_forms(src)
+    test_count = sum(1 for it in items if rewrite_test_item(it) is not None)
+    print(f"Parsed {len(items)} top-level forms ({test_count} top-level test/test-assert cases) from ilisp/tests/r7rs_tests.scm")
+
+    jit_res = evaluate_engine("bin/ulisp-jit", JIT_BIN, items, per_test_timeout=1.5)
+    cng_res = evaluate_engine("bin/ulisp-cng", CNG_BIN, items, per_test_timeout=3.0)
+
+    print("\n=== R7RS Dual-Engine Summary (ilisp/tests/r7rs_tests.scm) ===")
+    print(f"{'Engine':<16} {'PASS':>6} {'FAIL':>6} {'ERROR':>6} {'TIMEOUT':>8} {'TOTAL':>7} {'Time(s)':>9}")
+    for r in (jit_res, cng_res):
+        s = r["stats"]
+        tot = s["PASS"] + s["FAIL"] + s["ERROR"] + s["TIMEOUT"]
+        print(f"{r['name']:<16} {s['PASS']:>6} {s['FAIL']:>6} {s['ERROR']:>6} {s['TIMEOUT']:>8} {tot:>7} {r['elapsed']:>8.2f}s")
+
+    both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) == "PASS")
+    cng_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) != "PASS" and cng_res["per_idx"].get(i) == "PASS")
+    jit_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) != "PASS")
+    print(f"\nDifferential Agreement: both PASS={both_pass}, ulisp-cng-only PASS={cng_only}, ulisp-jit-only PASS={jit_only}")
+
+    print("\n=== Per-Section Breakdown (PASS / TOTAL) ===")
+    all_secs = list(dict.fromkeys(list(jit_res["sections"].keys()) + list(cng_res["sections"].keys())))
+    print(f"{'Section':<42} {'ulisp-jit':>12} {'ulisp-cng':>12}")
+    for sec in all_secs:
+        js = jit_res["sections"].get(sec, {})
+        cs = cng_res["sections"].get(sec, {})
+        j_tot = sum(js.values())
+        c_tot = sum(cs.values())
+        if j_tot == 0 and c_tot == 0:
+            continue
+        print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7}")
+
+    if jit_res["stats"]["PASS"] == 0 or cng_res["stats"]["PASS"] == 0:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
