@@ -204,15 +204,19 @@
                            (%equiv-has-backedge? opt-insts)))
             (term-ok? (or (not has-loop?)
                           (proof-fn-terminating-sealed? fn-name)
-                          (and (pair? cert) (eq? (car cert) 'define-equiv-certificate)))))
+                          (and (pair? cert) (memq (car cert) '(define-equiv-certificate equiv-proof))))))
        (if (not term-ok?)
            (list 'rejected 'unproved-termination fn-name)
            (let ((meets-res (axiom-check-meets fn-name orig-insts opt-insts unary-facts)))
              (if (not (car meets-res))
                  (list 'rejected 'meets-failed (cadr meets-res))
-                 (let ((eq-res (if (and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
-                                   (proof-verify-equiv-certificate cert orig-insts opt-insts unary-facts)
-                                   (axiom-equiv-verify orig-insts opt-insts obs-spec-or-regs frame-bytes unary-facts))))
+                 (let ((eq-res (cond
+                                 ((and (pair? cert) (eq? (car cert) 'equiv-proof))
+                                  (axiom-verify-simulation cert orig-insts opt-insts unary-facts))
+                                 ((and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
+                                  (proof-verify-equiv-certificate cert orig-insts opt-insts unary-facts))
+                                 (else
+                                  (axiom-equiv-verify orig-insts opt-insts obs-spec-or-regs frame-bytes unary-facts)))))
                    (if (and (pair? eq-res) (eq? (car eq-res) 'proved) (eq? (cadr eq-res) *proof-seal-cap*))
                        (list 'proved *proof-seal-cap* 'TotalEquiv
                              (axiom-equiv-seal! *proof-seal-cap* '(:total-equiv :equiv-verified) opt-insts))

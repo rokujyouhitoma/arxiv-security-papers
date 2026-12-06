@@ -1,0 +1,296 @@
+;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: CFG & Segment Symbolic Execution
+;;; Conforms to DSN-33-46 §3.2, §3.4, §5.1 & Issue #1039 (Phase F2)
+;;; =======================================================================
+;;; Provides:
+;;;   - proof-sym-init-state / proof-sym-step / proof-sym-exec-block / proof-sym-exec-cfg
+;;;   - Bounded Matching-Point-to-Matching-Point multi-path execution
+;;;     (axiom-sym-exec-until-matches) with CWE-835 uncut-cycle detection
+;;;   - Backedge structural detector (%equiv-has-backedge?)
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO references to CLI, stats, define/total DSL, Lean4 export, file I/O
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define (proof-sym-init-state)
+  ;; (list regs-alist mem-expr flags-expr path-conds ext-trace)
+  (list '() '(sym-mem init) #f '() '()))
+
+(define (%sym-state-regs st)      (list-ref st 0))
+(define (%sym-state-mem st)       (list-ref st 1))
+(define (%sym-state-flags st)     (list-ref st 2))
+(define (%sym-state-path-cond st) (list-ref st 3))
+(define (%sym-state-trace st)
+  (if (and (list? st) (>= (length st) 5))
+      (list-ref st 4)
+      '()))
+
+(define (%sym-reg-ref st opnd mem-fn)
+  (cond
+    ((integer? opnd) (lir-sem-u64 opnd))
+    ((and (pair? opnd) (eq? (car opnd) '%mem))
+     (list 'sym-load (%sym-state-mem st)
+           (list 'sym-addr (%sym-reg-ref st (cadr opnd) mem-fn)
+                 (if (pair? (cddr opnd)) (caddr opnd) 0))))
+    ((and (pair? opnd) (eq? (car opnd) '%stack))
+     (list 'sym-load (%sym-state-mem st) (list 'sym-addr '%stack (cadr opnd))))
+    (else
+     (let ((hit (assoc opnd (%sym-state-regs st))))
+       (if hit (cdr hit) (list 'sym-in opnd))))))
+
+(define (%sym-addr-of opnd st)
+  (cond
+    ((and (pair? opnd) (eq? (car opnd) '%mem))
+     (list 'sym-addr (%sym-reg-ref st (cadr opnd) #f)
+           (if (pair? (cddr opnd)) (caddr opnd) 0)))
+    ((and (pair? opnd) (eq? (car opnd) '%stack))
+     (list 'sym-addr '%stack (cadr opnd)))
+    (else (list 'sym-addr opnd 0))))
+
+(define (%sym-reg-set regs reg val)
+  (let loop ((xs regs) (acc '()) (found? #f))
+    (if (null? xs)
+        (if found? (reverse acc) (reverse (cons (cons reg val) acc)))
+        (if (equal? (caar xs) reg)
+            (loop (cdr xs) (cons (cons reg val) acc) #t)
+            (loop (cdr xs) (cons (car xs) acc) found?)))))
+
+(define (proof-sym-step state inst lemmas unary-facts fuel-box)
+  (if (or (not (pair? inst)) (not (%equiv-fuel-tick! fuel-box)))
+      state
+      (let* ((op (car inst))
+             (kind (lir-sem-op-sym-kind op))
+             (regs (%sym-state-regs state))
+             (mem (%sym-state-mem state))
+             (flags (%sym-state-flags state))
+             (pcond (%sym-state-path-cond state))
+             (trace (%sym-state-trace state))
+             (argc (- (length inst) 1)))
+        (cond
+          ((or (eq? kind 'nop) (eq? kind 'label) (eq? kind 'ret))
+           state)
+          ((memq op '(%c-call %syscall))
+           (let* ((callee (if (and (eq? op '%c-call) (pair? (cdr inst)))
+                              (cadr inst)
+                              '%syscall))
+                  (r-rax (equiv-norm-expr (%sym-reg-ref state '%rax #f) lemmas unary-facts fuel-box))
+                  (r-rdi (equiv-norm-expr (%sym-reg-ref state '%rdi #f) lemmas unary-facts fuel-box))
+                  (r-rsi (equiv-norm-expr (%sym-reg-ref state '%rsi #f) lemmas unary-facts fuel-box))
+                  (r-arg0 (equiv-norm-expr (%sym-reg-ref state '%arg0 #f) lemmas unary-facts fuel-box))
+                  (r-x0 (equiv-norm-expr (%sym-reg-ref state 'x0 #f) lemmas unary-facts fuel-box))
+                  (ev (list op callee (list r-rax r-rdi r-rsi r-arg0 r-x0))))
+             (list regs mem #f pcond (append trace (list ev)))))
+          ((and (eq? kind 'copy) (>= argc 2))
+           (let ((dst (cadr inst))
+                 (src (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
+             (if (and (pair? dst) (memq (car dst) '(%mem %stack)))
+                 (list regs (equiv-norm-expr (list 'sym-store mem (%sym-addr-of dst state) src)
+                                             lemmas unary-facts fuel-box)
+                       flags pcond trace)
+                 (list (%sym-reg-set regs dst src) mem flags pcond trace))))
+          ((and (memq kind '(add64 sub64 mul64 shl64 shr64 sar64 and64 or64 xor64)) (>= argc 2))
+           (let* ((sym-op (cond
+                            ((eq? kind 'add64) 'sym-add)
+                            ((eq? kind 'sub64) 'sym-sub)
+                            ((eq? kind 'mul64) 'sym-mul)
+                            ((eq? kind 'shl64) 'sym-shl)
+                            ((eq? kind 'shr64) 'sym-shr)
+                            ((eq? kind 'sar64) 'sym-sar)
+                            ((eq? kind 'and64) 'sym-and)
+                            ((eq? kind 'or64)  'sym-or)
+                            (else 'sym-xor)))
+                  (dst (cadr inst))
+                  (lhs (if (>= argc 3) (caddr inst) dst))
+                  (rhs (if (>= argc 3) (cadddr inst) (caddr inst)))
+                  (val (equiv-norm-expr (list sym-op
+                                              (%sym-reg-ref state lhs #f)
+                                              (%sym-reg-ref state rhs #f))
+                                        lemmas unary-facts fuel-box)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
+          ((and (memq kind '(neg64 not64)) (>= argc 1))
+           (let* ((dst (cadr inst))
+                  (src (if (>= argc 2) (caddr inst) dst))
+                  (sym-op (if (eq? kind 'neg64) 'sym-neg 'sym-not))
+                  (val (equiv-norm-expr (list sym-op (%sym-reg-ref state src #f))
+                                        lemmas unary-facts fuel-box)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
+          ((and (eq? kind 'cmp) (>= argc 2))
+           (let ((a (equiv-norm-expr (%sym-reg-ref state (cadr inst) #f) lemmas unary-facts fuel-box))
+                 (b (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
+             (list regs mem (list 'sym-cmp a b) pcond trace)))
+          ((and (eq? kind 'load) (>= argc 2))
+           (let* ((dst (cadr inst))
+                  (addr (if (>= argc 3)
+                            (list 'sym-addr (%sym-reg-ref state (caddr inst) #f) (cadddr inst))
+                            (%sym-addr-of (caddr inst) state)))
+                  (val (equiv-norm-expr (list 'sym-load mem addr) lemmas unary-facts fuel-box)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
+          ((and (eq? kind 'store) (>= argc 2))
+           (let* ((addr (if (>= argc 3)
+                            (list 'sym-addr (%sym-reg-ref state (cadr inst) #f) (caddr inst))
+                            (%sym-addr-of (cadr inst) state)))
+                  (val-op (if (>= argc 3) (cadddr inst) (caddr inst)))
+                  (val (equiv-norm-expr (%sym-reg-ref state val-op #f) lemmas unary-facts fuel-box))
+                  (new-mem (equiv-norm-expr (list 'sym-store mem addr val) lemmas unary-facts fuel-box)))
+             (list regs new-mem flags pcond trace)))
+          (else
+           (let ((dst (if (pair? (cdr inst)) (cadr inst) #f)))
+             (if (and dst (not (pair? dst)))
+                 (list (%sym-reg-set regs dst (list 'sym-opaque op (cdr inst))) mem flags pcond trace)
+                 state)))))))
+
+(define (proof-sym-exec-block insts init-state lemmas unary-facts fuel-box)
+  (let loop ((xs insts) (st init-state))
+    (if (null? xs)
+        st
+        (loop (cdr xs) (proof-sym-step st (car xs) lemmas unary-facts fuel-box)))))
+
+(define (%cfg-find-label-tail all-insts lbl)
+  (let loop ((xs all-insts))
+    (cond
+      ((null? xs) '())
+      ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl))
+       (cdr xs))
+      (else (loop (cdr xs))))))
+
+(define (proof-sym-exec-cfg insts init-state lemmas unary-facts fuel-box)
+  (let exec ((xs insts) (st init-state) (depth 0))
+    (cond
+      ((or (null? xs) (<= (car fuel-box) 0) (>= depth 32))
+       (list (list (%sym-state-path-cond st) st)))
+      (else
+       (let* ((inst (car xs))
+              (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
+         (cond
+           ((eq? kind 'jump)
+            (let ((tgt (%cfg-find-label-tail insts (cadr inst))))
+              (if (null? tgt)
+                  (list (list (%sym-state-path-cond st) st))
+                  (exec tgt st (+ depth 1)))))
+           ((eq? kind 'branch)
+            (let* ((op (car inst))
+                   (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                   (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                   (guard-e (if (%sym-state-flags st)
+                                (list 'pred cond-sym (%sym-state-flags st))
+                                (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                   (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                               (cons (list 'true guard-e) (%sym-state-path-cond st))
+                               (%sym-state-trace st)))
+                   (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                               (cons (list 'false guard-e) (%sym-state-path-cond st))
+                               (%sym-state-trace st)))
+                   (tgt (%cfg-find-label-tail insts lbl)))
+              (append (if (null? tgt)
+                          (list (list (%sym-state-path-cond st-t) st-t))
+                          (exec tgt st-t (+ depth 1)))
+                      (exec (cdr xs) st-f (+ depth 1)))))
+           ((eq? kind 'ret)
+            (list (list (%sym-state-path-cond st) st)))
+           (else
+            (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) depth))))))))
+
+(define (%equiv-has-backedge? insts)
+  (let loop ((xs insts) (seen-labels '()))
+    (if (null? xs)
+        #f
+        (let ((inst (car xs)))
+          (cond
+            ((not (pair? inst)) (loop (cdr xs) seen-labels))
+            ((eq? (car inst) '%label)
+             (loop (cdr xs) (cons (cadr inst) seen-labels)))
+            ((memq (lir-sem-op-sym-kind (car inst)) '(jump branch))
+             (let ((tgt (if (eq? (car inst) '%jump-cond) (caddr inst) (cadr inst))))
+               (if (member tgt seen-labels)
+                   #t
+                   (loop (cdr xs) seen-labels))))
+            (else (loop (cdr xs) seen-labels)))))))
+
+;;; -----------------------------------------------------------------------
+;;; Bounded Segment Execution Between Arbitrary Matching Points (Phase F2)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-cfg-has-label? insts lbl)
+  (let loop ((xs insts))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl)) #t)
+      (else (loop (cdr xs))))))
+
+(define (axiom-cfg-find-label-tail insts lbl)
+  (if (eq? lbl '%entry)
+      insts
+      (let loop ((xs insts))
+        (cond
+          ((null? xs) #f)
+          ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl))
+           (cdr xs))
+          (else (loop (cdr xs)))))))
+
+(define (axiom-sym-exec-until-matches insts start-lbl stop-labels init-state lemmas unary-facts fuel-box)
+  (let ((start-tail (axiom-cfg-find-label-tail insts start-lbl)))
+    (if (not start-tail)
+        (list (list 'missing-label start-lbl '() init-state))
+        (let exec ((xs start-tail) (st init-state) (visited '()) (stepped? #f) (depth 0))
+          (cond
+            ((<= (car fuel-box) 0)
+             (list (list 'budget-exceeded start-lbl (%sym-state-path-cond st) st)))
+            ((>= depth 64)
+             (list (list 'budget-exceeded start-lbl (%sym-state-path-cond st) st)))
+            ((null? xs)
+             (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+            (else
+             (let* ((inst (car xs))
+                    (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
+               (cond
+                 ((and (pair? inst) (eq? (car inst) '%label))
+                  (let ((lbl (cadr inst)))
+                    (if (and stepped? (member lbl stop-labels))
+                        (list (list 'reached lbl (reverse (%sym-state-path-cond st)) st))
+                        (if (member lbl visited)
+                            (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st)) st))
+                            (exec (cdr xs) st (cons lbl visited) #t depth)))))
+                 ((eq? kind 'jump)
+                  (let ((tgt-lbl (cadr inst)))
+                    (cond
+                      ((member tgt-lbl stop-labels)
+                       (list (list 'reached tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      ((member tgt-lbl visited)
+                       (list (list 'uncut-cycle tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      (else
+                       (let ((tgt (axiom-cfg-find-label-tail insts tgt-lbl)))
+                         (if (not tgt)
+                             (list (list 'missing-label tgt-lbl (reverse (%sym-state-path-cond st)) st))
+                             (exec tgt st (cons tgt-lbl visited) #t (+ depth 1))))))))
+                 ((eq? kind 'branch)
+                  (let* ((op (car inst))
+                         (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                         (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                         (guard-e (if (%sym-state-flags st)
+                                      (list 'pred cond-sym (%sym-state-flags st))
+                                      (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                         (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'true guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'false guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (true-leaves
+                          (cond
+                            ((member lbl stop-labels)
+                             (list (list 'reached lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            ((member lbl visited)
+                             (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            (else
+                             (let ((tgt (axiom-cfg-find-label-tail insts lbl)))
+                               (if (not tgt)
+                                   (list (list 'missing-label lbl (reverse (%sym-state-path-cond st-t)) st-t))
+                                   (exec tgt st-t (cons lbl visited) #t (+ depth 1)))))))
+                         (false-leaves
+                          (exec (cdr xs) st-f visited #t (+ depth 1))))
+                    (append true-leaves false-leaves)))
+                 ((eq? kind 'ret)
+                  (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+                 (else
+                  (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) visited #t depth))))))))))
