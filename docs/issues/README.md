@@ -20,6 +20,7 @@
 | **1019** | `132_lir_braun_ssa.scm`（3,774 行）の SSA 構築・C99 mem2reg・MIR 最適化・降格への責務別分割 | Feature | New | [1019-modularize-132-lir-braun-ssa.md](1019-modularize-132-lir-braun-ssa.md) |
 | **1020** | `run-c99-o2-fixpoint-pipeline` の未登録最適化関数を Pass Manager 宣言的スケジューリングへ統合 | Feature | New | [1020-register-c99-o2-passes-in-pass-manager.md](1020-register-c99-o2-passes-in-pass-manager.md) |
 | **1021** | 旧スキーマ IR（`L_lir_raw` / `L_lir_canonical`）の段階的廃止と `L_lir_core` / `L_lir_mach` への統一 | Feature | New | [1021-retire-legacy-lir-raw-and-lir-canonical.md](1021-retire-legacy-lir-raw-and-lir-canonical.md) |
+| **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
