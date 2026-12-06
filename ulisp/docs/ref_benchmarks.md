@@ -222,6 +222,23 @@ xychart-beta
 > - `bin/ulisp-cng`（[Issue #1024](../../docs/issues/closed/1024-align-ulisp-cng-jit-with-aot-stdlib-and-r7rs-conformance.md) / `#1025`）は初回コンパイル＋`ulisp_host_export_table` 解決に約 `29 ms` を要するが、Warm Native W^X では `fib_15`（`0.0226 ms` / ILisp 比 **165x**・`ulisp-vm` 比 **20.7x**）および `loop_10k`（`0.0343 ms` / ILisp 比 **548x**・`ulisp-vm` 比 **44.9x**）で圧倒的なネイティブ計算スループットを発揮する（`N=500` 差分計測）。`bin/ulisp-vm` の Warm Dispatch 値もループ N 回実行（`arith_let` N=1000 / `fact_12` N=500 / `fib_15` N=20 / `loop_10k` N=50）のベースライン差分 5 回中央値。
 > - `bin/ulisp-jit`（[Issue #1027](../../docs/issues/closed/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md)）は `mini-eval` を完全廃止して共通 R7RS フロントエンド（`#1025`）＋ Core ANF ステージ多相評価器 SSOT（`#1026`）＋自動ループ計装メタトレーシング JIT へ統合した結果、バイナリサイズ `8.3 MB`、Cold CLI 5 回中央値は `arith_let` (`(+ (* a b) (- b a))` = `210`) **`9.30 ms`** / `fact_12` (`479001600`) **`8.51 ms`** / `fib_15` (`610`) **`24.16 ms`** / `loop_10k` (`49995000`) **`40.02 ms`**（全 4 ワークロード完全一致、20 回ホットループで `Dispatched Native JIT Loops: 18` 発火確認）、R7RS 923 件適合率は **`697/923`（`75.5%`、+131 PASS）** に到達した。
 
+#### 統合ネイティブ実行系 (`bin/ulisp-jit` ⇄ `bin/ulisp-cng -> ulisp-jit`) JIT 着脱ベンチマーク (Issue #1028)
+
+`bin/ulisp-jit` と `bin/ulisp-cng` を単一バイナリ（`9.52 MB`、`bin/ulisp-cng` は `ulisp-jit` へのシンボリックリンク、独立維持の `bin/ulisp-vm` は `1.26 MB`）へ統合し、`--no-jit` / `--jit` / `--mode=cng` 切替時の Cold CLI 5 回中央値およびピーク RSS（`/usr/bin/time -v`）を実測した結果：
+
+| ワークロード | 期待値 | `ulisp-jit --no-jit` (`eval`) | `ulisp-jit --jit` (`trace`) | `ulisp-jit --mode=cng` (`W^X mmap`) | `ulisp-cng` (symlink) | `ulisp-vm` (独立維持) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`startup` (`42`)** | `42` | `5.59 ms` (`5,064 KB`) | `3.93 ms` (`5,064 KB`) | `29.51 ms` (`15,752 KB`) | `29.13 ms` (`15,752 KB`) | **`1.69 ms`** (`1,512 KB`) |
+| **`arith_let`** | `210` | `4.13 ms` (`5,064 KB`) | `4.01 ms` (`5,064 KB`) | `29.65 ms` (`16,072 KB`) | `29.29 ms` (`16,072 KB`) | **`1.84 ms`** (`1,580 KB`) |
+| **`fact_12`** | `479001600` | `4.30 ms` (`5,192 KB`) | `4.69 ms` (`5,192 KB`) | `30.37 ms` (`16,136 KB`) | `29.47 ms` (`16,136 KB`) | **`1.93 ms`** (`1,708 KB`) |
+| **`fib_15`** | `610` | `11.05 ms` (`8,520 KB`) | `11.04 ms` (`8,520 KB`) | `29.41 ms` (`16,136 KB`) | `29.62 ms` (`16,136 KB`) | **`2.63 ms`** (`1,964 KB`) |
+| **`loop_10k`** | `49995000` | `21.76 ms` (`22,088 KB`) | `22.56 ms` (`22,088 KB`) | `30.35 ms` (`16,136 KB`) | `30.14 ms` (`16,136 KB`) | **`3.06 ms`** (`2,092 KB`) |
+| **`fib_20`** | `6765` | `81.30 ms` (`43,208 KB`) | `83.40 ms` (`43,208 KB`) | `29.58 ms` (`16,136 KB`) | `30.35 ms` (`16,136 KB`) | **`7.96 ms`** (`4,268 KB`) |
+| **`fib_23`** | `28657` | `352.21 ms` (`166,344 KB`) | `340.53 ms` (`166,344 KB`) | `31.78 ms` (`16,136 KB`) | `30.63 ms` (`16,136 KB`) | **`24.15 ms`** (`12,588 KB`) |
+| **`fib_25`** | `75025` | `1078.79 ms` (`427,080 KB`) | `1100.50 ms` (`427,080 KB`) | **`48.64 ms`** (`16,136 KB`) | `—` | `91.45 ms` (`30,252 KB`) |
+
+- **ポイント**: `fib_25` において `--mode=cng`（JIT ON）は `--no-jit` 比 **22.2x 高速**・ピーク RSS **26.5x 省メモリ** を達成し、Cold 起動オーバーヘッドを含めても `ulisp-vm`（`91.45 ms`）を **1.88x 上回る** 性能を示した。小規模起動・インタラクティブ用途では `--no-jit` / `--jit` (`trace`) が `~4 ms` で起動し、20 回ホットループで `Dispatched Native JIT Loops: 18`（`--no-jit` では `mmap=0` / フック未登録）を確認済み。
+
 #### AOT (`ulisp-modular` + `ulisp_stdlib.o`) vs `bin/ulisp-cng` セマンティクス・パリティ (Issue #1024)
 
 | テスト式 | 期待値 | `#1023` CNG | `#1024` AOT (`stdlib_macros` 込) | `#1024` `bin/ulisp-cng` | パリティ |

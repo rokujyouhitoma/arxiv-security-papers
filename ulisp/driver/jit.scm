@@ -518,6 +518,8 @@
 ;;; 7. JIT Merge Point Hook & Core ANF SSOT Integration (#1027 — mini-eval retired)
 ;;; -----------------------------------------------------------------------
 
+(define *jit-quiet-mode* (cons #f '()))
+
 (define (jit-merge-point-hook tag state-vals)
   (let ((compiled (lookup-compiled-trace tag)))
     (if compiled
@@ -526,9 +528,11 @@
           (if (>= cnt (car *tracer-hot-threshold*))
               (cond
                 ((= (car *tracer-state*) 0)
-                 (display-string "[JIT] Hot loop detected! Recording trace: ")
-                 (display tag)
-                 (newline)
+                 (if (not (car *jit-quiet-mode*))
+                     (begin
+                       (display-string "[JIT] Hot loop detected! Recording trace: ")
+                       (display tag)
+                       (newline)))
                  (start-recording! tag))
 
                 ((and (= (car *tracer-state*) 1)
@@ -537,9 +541,11 @@
                         (opt-trace (optimize-trace-full raw-trace))
                         (lir-prog (trace->lir-program opt-trace)))
                    (install-jit-code! tag lir-prog)
-                   (display-string "[JIT] Compiled and installed native trace for loop: ")
-                   (display tag)
-                   (newline)
+                   (if (not (car *jit-quiet-mode*))
+                       (begin
+                         (display-string "[JIT] Compiled and installed native trace for loop: ")
+                         (display tag)
+                         (newline)))
                    (dispatch-jit-loop tag state-vals))))
               #f)))))
 
@@ -634,8 +640,255 @@
      (map jit-instrument-core-anf expr))))
 
 ;;; -----------------------------------------------------------------------
-;;; 8. Standalone Binary Entry Point
+;;; 8. Unified CNG Support & CLI Entry Point (#1028)
 ;;; -----------------------------------------------------------------------
+
+(define (cng-flatten-begins forms)
+  (let loop ((fs forms) (acc '()))
+    (if (null? fs)
+        (reverse acc)
+        (let ((f (car fs)))
+          (if (and (pair? f) (eq? (car f) 'begin))
+              (let ((inner (cng-flatten-begins (cdr f))))
+                (loop (cdr fs) (append (reverse inner) acc)))
+              (loop (cdr fs) (cons f acc)))))))
+
+(define *cng-r7rs-core-prelude*
+  '((define-syntax newline
+      (syntax-rules ()
+        ((newline) (port-newline *stdout-port*))
+        ((newline p) (port-newline p))))
+    (define-syntax display
+      (syntax-rules ()
+        ((display val) (port-display val *stdout-port*))
+        ((display val p) (port-display val p))))
+    (define-syntax write
+      (syntax-rules ()
+        ((write val) (port-write val *stdout-port*))
+        ((write val p) (port-write val p))))
+    (define-syntax write-char
+      (syntax-rules ()
+        ((write-char c) (port-write-char c (current-output-port)))
+        ((write-char c p) (port-write-char c p))))
+    (define-syntax write-u8
+      (syntax-rules ()
+        ((write-u8 byte) (port-write-u8 byte (current-output-port)))
+        ((write-u8 byte p) (port-write-u8 byte p))))
+    (define-syntax write-string
+      (syntax-rules ()
+        ((write-string s) (port-write-string s (current-output-port)))
+        ((write-string s p) (port-write-string s p))))
+    (define-syntax write-bytevector
+      (syntax-rules ()
+        ((write-bytevector bv)
+         (let ((b bv))
+           (port-write-bytevector-range b (current-output-port) 0 (bytevector-length b))))
+        ((write-bytevector bv p)
+         (let ((b bv))
+           (port-write-bytevector-range b p 0 (bytevector-length b))))
+        ((write-bytevector bv p start)
+         (let ((b bv))
+           (port-write-bytevector-range b p start (bytevector-length b))))
+        ((write-bytevector bv p start end)
+         (port-write-bytevector-range bv p start end))))
+    (define-syntax flush-output-port
+      (syntax-rules ()
+        ((flush-output-port) (port-flush-output (current-output-port)))
+        ((flush-output-port p) (port-flush-output p))))
+    (define-syntax read
+      (syntax-rules ()
+        ((read) (port-read *stdin-port*))
+        ((read p) (port-read p))))
+    (define-syntax read-char
+      (syntax-rules ()
+        ((read-char) (port-read-char (current-input-port)))
+        ((read-char p) (port-read-char p))))
+    (define-syntax peek-char
+      (syntax-rules ()
+        ((peek-char) (port-peek-char (current-input-port)))
+        ((peek-char p) (port-peek-char p))))
+    (define-syntax read-line
+      (syntax-rules ()
+        ((read-line) (port-read-line (current-input-port)))
+        ((read-line p) (port-read-line p))))
+    (define-syntax read-u8
+      (syntax-rules ()
+        ((read-u8) (port-read-u8 (current-input-port)))
+        ((read-u8 p) (port-read-u8 p))))
+    (define-syntax peek-u8
+      (syntax-rules ()
+        ((peek-u8) (port-peek-u8 (current-input-port)))
+        ((peek-u8 p) (port-peek-u8 p))))
+    (define-syntax char-ready?
+      (syntax-rules ()
+        ((char-ready?) (port-char-ready? (current-input-port)))
+        ((char-ready? p) (port-char-ready? p))))
+    (define-syntax u8-ready?
+      (syntax-rules ()
+        ((u8-ready?) (port-u8-ready? (current-input-port)))
+        ((u8-ready? p) (port-u8-ready? p))))
+    (define-syntax string->number
+      (syntax-rules ()
+        ((string->number s) (string->number-core s 10 #f))
+        ((string->number s r) (string->number-core s r #t))))
+    (define-syntax eqv?
+      (syntax-rules ()
+        ((_ a b) (%eqv? a b))))
+    (define-syntax number?
+      (syntax-rules ()
+        ((_ x) (%number? x))))
+    (define-syntax complex?
+      (syntax-rules ()
+        ((_ x) (%complex? x))))
+    (define-syntax real?
+      (syntax-rules ()
+        ((_ x) (%real? x))))
+    (define-syntax rational?
+      (syntax-rules ()
+        ((_ x) (%rational? x))))
+    (define-syntax integer?
+      (syntax-rules ()
+        ((_ x) (%integer? x))))
+    (define-syntax exact?
+      (syntax-rules ()
+        ((_ x) (%exact? x))))
+    (define-syntax inexact?
+      (syntax-rules ()
+        ((_ x) (%inexact? x))))
+    (define-syntax exact-integer?
+      (syntax-rules ()
+        ((_ x) (%exact-integer? x))))
+    (define (test-begin . o) #t)
+    (define (test-end . o) #t)))
+
+(define (%cng-read-cstr ptr)
+  (let len-loop ((n 0))
+    (if (= (%raw-load-u8 ptr n) 0)
+        (let ((s (make-string n)))
+          (let cpy ((i 0))
+            (if (< i n)
+                (begin
+                  (string-set! s i (integer->char (%raw-load-u8 ptr i)))
+                  (cpy (+ i 1)))
+                s)))
+        (len-loop (+ n 1)))))
+
+(define (cng-load-host-export-map!)
+  (let ((tbl (%get-host-export-table)))
+    (if (= tbl 0)
+        #f
+        (let ((cnt (%to-fixnum (%raw-load tbl 0))))
+          (if (<= cnt 0)
+              #f
+              (let ((m (make-symbol-map 8192)))
+                (let loop ((i 0))
+                  (if (< i cnt)
+                      (let* ((off (+ 8 (* i 16)))
+                             (name-ptr (%raw-load tbl off))
+                             (addr (%to-fixnum (%raw-load tbl (+ off 8)))))
+                        (if (and (not (= name-ptr 0)) (not (= addr 0)))
+                            (symbol-map-set! m (%cng-read-cstr name-ptr) addr))
+                        (loop (+ i 1)))
+                      m))))))))
+
+(define (cng-seed-r7rs-core! sess)
+  (let ((env (%cng-session-env sess))
+        (fenv (%cng-session-fenv sess)))
+    (if fenv
+        (frontend-env-seed-macros! fenv *cng-r7rs-core-prelude*))
+    (let loop ((fs *cng-r7rs-core-prelude*))
+      (if (pair? fs)
+          (begin
+            (case-a-handle-mutable-top-form
+             (car fs) env 'tier3-vm *ctfe-default-step-limit* *ctfe-default-depth-limit*)
+            (loop (cdr fs)))))))
+
+(define (unified-string-ends-with? s suffix)
+  (let ((ls (string-length s))
+        (lx (string-length suffix)))
+    (and (>= ls lx)
+         (string=? (substring s (- ls lx) ls) suffix))))
+
+(define (unified-string-starts-with? s prefix)
+  (let ((ls (string-length s))
+        (lp (string-length prefix)))
+    (and (>= ls lp)
+         (string=? (substring s 0 lp) prefix))))
+
+(define (unified-default-jit-mode args)
+  (if (and (pair? args)
+           (string? (car args))
+           (unified-string-ends-with? (car args) "ulisp-cng"))
+      'cng
+      'trace))
+
+(define (unified-parse-mode-str m)
+  (cond
+    ((string=? m "cng") 'cng)
+    ((string=? m "trace") 'trace)
+    ((string=? m "eval") 'eval)
+    (else #f)))
+
+(define (unified-parse-cli-args args)
+  ;; Returns (list input-mode target quiet? exec-mode)
+  ;; input-mode: 'stdin | 'file | 'expr | 'help | 'error
+  ;; exec-mode:  'trace | 'cng | 'eval
+  (let ((default-jit (unified-default-jit-mode args)))
+    (let loop ((xs (if (pair? args) (cdr args) '()))
+               (input-mode 'stdin)
+               (target #f)
+               (quiet? #f)
+               (exec-mode default-jit))
+      (if (null? xs)
+          (list input-mode target quiet? exec-mode)
+          (let ((a (car xs)))
+            (cond
+              ((or (string=? a "-h") (string=? a "--help"))
+               (list 'help #f quiet? exec-mode))
+              ((or (string=? a "-q") (string=? a "--quiet"))
+               (loop (cdr xs) input-mode target #t exec-mode))
+              ((or (string=? a "--jit") (string=? a "--jit=on"))
+               (loop (cdr xs) input-mode target quiet?
+                     (if (eq? exec-mode 'eval) default-jit exec-mode)))
+              ((or (string=? a "--no-jit") (string=? a "--jit=off"))
+               (loop (cdr xs) input-mode target quiet? 'eval))
+              ((unified-string-starts-with? a "--mode=")
+               (let* ((val-str (substring a 7 (string-length a)))
+                      (m (unified-parse-mode-str val-str)))
+                 (if m
+                     (loop (cdr xs) input-mode target quiet? m)
+                     (list 'error (string-append "ulisp-jit: unknown --mode value: " val-str) quiet? exec-mode))))
+              ((string=? a "--mode")
+               (if (pair? (cdr xs))
+                   (let ((m (unified-parse-mode-str (cadr xs))))
+                     (if m
+                         (loop (cddr xs) input-mode target quiet? m)
+                         (list 'error (string-append "ulisp-jit: unknown --mode value: " (cadr xs)) quiet? exec-mode)))
+                   (list 'error "ulisp-jit: --mode requires an argument (cng|trace|eval)" quiet? exec-mode)))
+              ((or (string=? a "-e") (string=? a "--eval"))
+               (if (pair? (cdr xs))
+                   (loop (cddr xs) 'expr (cadr xs) quiet? exec-mode)
+                   (list 'error "ulisp-jit: -e requires an expression argument" quiet? exec-mode)))
+              ((string=? a "-")
+               (loop (cdr xs) 'stdin #f quiet? exec-mode))
+              ((and (> (string-length a) 1)
+                    (char=? (string-ref a 0) #\-))
+               (list 'error (string-append "ulisp-jit: unknown option: " a) quiet? exec-mode))
+              (else
+               (loop (cdr xs) 'file a quiet? exec-mode))))))))
+
+(define (print-unified-help)
+  (display-string "Usage: ulisp-jit [OPTIONS] [file | -]\n")
+  (display-string "       ulisp-cng [OPTIONS] [file | -]   (alias defaulting to --mode=cng)\n\n")
+  (display-string "Options:\n")
+  (display-string "  --jit, --jit=on         Enable JIT (default for ulisp-jit: trace, ulisp-cng: cng)\n")
+  (display-string "  --no-jit, --jit=off     Disable JIT completely (pure Core ANF interpreter, mmap=0)\n")
+  (display-string "  --mode=cng|trace|eval   Select execution engine explicitly\n")
+  (display-string "  -e, --eval <expr>       Evaluate Scheme expression string\n")
+  (display-string "  -q, --quiet             Print result value only (suppress banner & stats)\n")
+  (display-string "  -h, --help              Show this help message and exit\n")
+  (flush-output-port)
+  0)
 
 (define (read-all-forms-from-port p)
   (let loop ((acc '()))
@@ -643,16 +896,6 @@
       (if (eof-object? form)
           (reverse acc)
           (loop (cons form acc))))))
-
-(define (read-all-forms)
-  (let* ((args (command-line))
-         (file-arg (and (pair? args) (pair? (cdr args)) (cadr args))))
-    (if (and file-arg (not (string=? file-arg "-")))
-        (let* ((p (open-input-file file-arg))
-               (forms (read-all-forms-from-port p)))
-          (close-port p)
-          forms)
-        (read-all-forms-from-port (current-input-port)))))
 
 (define (is-compile-request? forms)
   (and (pair? forms)
@@ -680,11 +923,90 @@
             (else (emit-x86-64 lir 'all)))
           (flush-output-port)))))
 
-(define (run-jit-execute forms)
-  (display-string "==================================================================\n")
-  (display-string "       ULisp-JIT: Standalone Scheme VM with Automatic JIT         \n")
-  (display-string "        Powered by Shared Frontend & Core ANF SSOT (#1027)        \n")
-  (display-string "==================================================================\n")
+(define (run-cng-execute forms quiet?)
+  (if (eq? *cng-pc-counter* 'never-prune-stdlib)
+      (list (interaction-environment)
+            (scheme-report-environment 5)
+            port-newline port-display port-write port-write-simple port-write-shared
+            port-write-char port-write-u8 port-write-string port-write-string-range
+            port-write-bytevector-range port-write-bytevector port-flush-output
+            port-read port-read-char port-peek-char port-read-line port-read-string
+            port-read-u8 port-peek-u8 port-char-ready? port-u8-ready?
+            port-read-bytevector port-read-bytevector! port-open?
+            string->number-core %number? %complex? %real? %rational? %integer?
+            %exact? %inexact? %exact-integer? %eqv?
+            bytevector-copy-range bytevector-copy-range! bytevector-append2
+            string-copy-range string-copy-range! string-fill-range!
+            vector-copy-range vector-copy-range! make-vector-fill make-bytevector-fill
+            string-downcase string-upcase string-foldcase
+            string-ci=? string-ci<? string-ci<=? string-ci>? string-ci>=?
+            exact-integer-sqrt digit-value nan? infinite? finite?
+            make-polar make-rectangular real-part imag-part magnitude angle rationalize square))
+  (set-car! *cng-native-exec-enabled* #t)
+  (register-core-anf-trace-hook! #f)
+  (cng-set-host-export-map! (cng-load-host-export-map!))
+  (%r7rs-set-eval-backend!
+   (make-r7rs-core-anf-eval-backend
+    (lambda (e env) (%eval-core e '() env))))
+  (let* ((flat-forms (cng-flatten-begins forms))
+         (sess (cng-make-session))
+         (_seed (cng-seed-r7rs-core! sess))
+         (res (cng-eval-program! sess flat-forms))
+         (err? (case-a-error? res))
+         (stats (cng-session-stats sess)))
+    (if (not quiet?)
+        (begin
+          (display "=> Result: ")
+          (write res)
+          (newline)
+          (display " [CNG Native Stats] hits=")
+          (display (cdr (assq 'cache-hits stats)))
+          (display " misses=")
+          (display (cdr (assq 'cache-misses stats)))
+          (display " code-bytes=")
+          (display (cdr (assq 'total-code-bytes stats)))
+          (newline))
+        (begin
+          (write res)
+          (newline)))
+    (flush-output-port)
+    (cng-close-session! sess)
+    (if err?
+        (exit 1)
+        0)))
+
+(define (%eval-forms-ssot forms instrument?)
+  (let* ((fenv (make-frontend-env 'dynamic-incremental))
+         (ssot-res
+          (guard (ex (else (list '%jit-fallback)))
+            (let* ((core-anf (r7rs-frontend-compile-to-core-anf forms fenv))
+                   (target-anf (if instrument?
+                                   (jit-instrument-core-anf core-anf)
+                                   core-anf))
+                   (res (eval-core-anf target-anf '() (make-now-dict))))
+              (if (stage-val? res)
+                  (list '%jit-ok (stage-val-payload res))
+                  (list '%jit-fallback))))))
+    (if (and (pair? ssot-res) (eq? (car ssot-res) '%jit-ok))
+        (cadr ssot-res)
+        (let ((r7rs-env (make-interaction-environment)))
+          (eval '(define (test-begin . o) #t) r7rs-env)
+          (eval '(define (test-end . o) #t) r7rs-env)
+          (let loop ((fs forms) (res #f))
+            (if (null? fs)
+                res
+                (let ((v (eval (car fs) r7rs-env)))
+                  (loop (cdr fs) v))))))))
+
+(define (run-trace-jit-execute forms quiet?)
+  (set-car! *cng-native-exec-enabled* #f)
+  (set-car! *jit-quiet-mode* quiet?)
+  (if (not quiet?)
+      (begin
+        (display-string "==================================================================\n")
+        (display-string "       ULisp-JIT: Standalone Scheme VM with Automatic JIT         \n")
+        (display-string "        Powered by Shared Frontend & Core ANF SSOT (#1028)        \n")
+        (display-string "==================================================================\n")))
   (tracer-reset!)
   (set-hot-threshold! 3)
   (jit-runtime-reset!)
@@ -693,46 +1015,87 @@
   (%r7rs-set-eval-backend!
    (make-r7rs-core-anf-eval-backend
     (lambda (e env) (%eval-core e '() env))))
-  (let* ((fenv (make-frontend-env 'dynamic-incremental))
-         (ssot-res
-          (guard (ex (else (list '%jit-fallback)))
-            (let* ((core-anf (r7rs-frontend-compile-to-core-anf forms fenv))
-                   (inst-anf (jit-instrument-core-anf core-anf))
-                   (res (eval-core-anf inst-anf '() (make-now-dict))))
-              (if (stage-val? res)
-                  (list '%jit-ok (stage-val-payload res))
-                  (list '%jit-fallback)))))
-         (last-res
-          (if (and (pair? ssot-res) (eq? (car ssot-res) '%jit-ok))
-              (cadr ssot-res)
-              (let ((r7rs-env (make-interaction-environment)))
-                (eval '(define (test-begin . o) #t) r7rs-env)
-                (eval '(define (test-end . o) #t) r7rs-env)
-                (let loop ((fs forms) (res #f))
-                  (if (null? fs)
-                      res
-                      (let ((v (eval (car fs) r7rs-env)))
-                        (loop (cdr fs) v))))))))
-    (display-string "\n=> Result: ")
-    (write last-res)
-    (newline)
-    (display-string "==================================================================\n")
-    (display-string " [JIT Stats] Dispatched Native JIT Loops: ")
-    (display (car *jit-stats-executed*))
-    (newline)
-    (display-string "==================================================================\n")
+  (let ((last-res (%eval-forms-ssot forms #t)))
+    (if quiet?
+        (begin
+          (write last-res)
+          (newline))
+        (begin
+          (display-string "\n=> Result: ")
+          (write last-res)
+          (newline)
+          (display-string "==================================================================\n")
+          (display-string " [JIT Stats] Dispatched Native JIT Loops: ")
+          (display (car *jit-stats-executed*))
+          (newline)
+          (display-string "==================================================================\n")))
+    (flush-output-port)
+    0))
+
+(define (run-eval-no-jit-execute forms quiet?)
+  (set-car! *cng-native-exec-enabled* #f)
+  (register-core-anf-trace-hook! #f)
+  (%r7rs-set-eval-backend!
+   (make-r7rs-core-anf-eval-backend
+    (lambda (e env) (%eval-core e '() env))))
+  (let ((last-res (%eval-forms-ssot forms #f)))
+    (if quiet?
+        (begin
+          (write last-res)
+          (newline))
+        (begin
+          (display-string "=> Result: ")
+          (write last-res)
+          (newline)
+          (display-string " [No-JIT Stats] Pure Core ANF Interpreter (JIT disabled, mmap=0)\n")))
     (flush-output-port)
     0))
 
 (define (main)
-  (let ((forms (read-all-forms)))
-    (if (null? forms)
-        (begin
-          (display-string "ulisp-jit: No input expressions provided on stdin.\n")
-          0)
-        (if (is-compile-request? forms)
-            (run-aot-compile forms)
-            (run-jit-execute forms)))))
+  (let* ((parsed (unified-parse-cli-args (command-line)))
+         (input-mode (car parsed))
+         (target (cadr parsed))
+         (quiet? (caddr parsed))
+         (exec-mode (cadddr parsed)))
+    (cond
+      ((eq? input-mode 'help)
+       (print-unified-help))
+      ((eq? input-mode 'error)
+       (display target)
+       (newline)
+       (exit 1))
+      (else
+       (let ((forms
+              (cond
+                ((eq? input-mode 'expr)
+                 (let* ((p (open-input-string target))
+                        (fs (read-all-forms-from-port p)))
+                   (close-input-port p)
+                   fs))
+                ((eq? input-mode 'file)
+                 (let ((p (open-input-file target)))
+                   (if (not p)
+                       (begin
+                         (display "ulisp-jit: failed to open file: ")
+                         (display target)
+                         (newline)
+                         (exit 1)))
+                   (let ((fs (read-all-forms-from-port p)))
+                     (close-port p)
+                     fs)))
+                (else
+                 (read-all-forms-from-port (current-input-port))))))
+         (if (null? forms)
+             (begin
+               (if (not quiet?)
+                   (display-string "ulisp-jit: No input expressions provided.\n"))
+               0)
+             (if (is-compile-request? forms)
+                 (run-aot-compile forms)
+                 (cond
+                   ((eq? exec-mode 'cng) (run-cng-execute forms quiet?))
+                   ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms quiet?))
+                   (else (run-trace-jit-execute forms quiet?))))))))))
 
 (main)
 

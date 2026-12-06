@@ -225,13 +225,20 @@ def rewrite_test_item(item: SExprItem) -> str | None:
 
 
 def run_engine_expr(binary: str, context_defs: list[str], expr_raw: str, timeout_s: float) -> tuple[str, str]:
-    uses_quiet_cli = binary.endswith("ulisp-cng") or binary.endswith("ulisp-vm")
+    if isinstance(binary, tuple):
+        bin_path, extra_flags = binary
+        label_bin = bin_path
+        uses_quiet_cli = "-q" in extra_flags or "--quiet" in extra_flags
+    else:
+        bin_path, extra_flags = binary, []
+        label_bin = binary
+        uses_quiet_cli = label_bin.endswith("ulisp-cng") or label_bin.endswith("ulisp-vm")
     script = ("\n".join(context_defs) + "\n" if context_defs else "") + expr_raw + "\n"
     with tempfile.NamedTemporaryFile("w", suffix=".scm", delete=False) as tf:
         tf.write(script)
         path = tf.name
     try:
-        cmd = [binary, "-q", path] if uses_quiet_cli else [binary, path]
+        cmd = [bin_path] + extra_flags + (["-q"] if (uses_quiet_cli and "-q" not in extra_flags and "--quiet" not in extra_flags) else []) + [path]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
         out = proc.stdout + "\n" + proc.stderr
         if proc.returncode != 0 or "*** ERROR" in out or "%case-a-error" in out or "ERROR:" in out:
@@ -310,6 +317,7 @@ def evaluate_engine(name: str, binary: str, items: list[SExprItem], per_test_tim
 def main() -> int:
     parser = argparse.ArgumentParser(description="R7RS conformance runner for ulisp-jit, ulisp-cng, and ulisp-vm.")
     parser.add_argument("--include-vm", action="store_true", help="Also benchmark and compare bin/ulisp-vm.")
+    parser.add_argument("--include-no-jit", action="store_true", help="Also evaluate bin/ulisp-jit --no-jit.")
     args = parser.parse_args()
 
     req_bins = [JIT_BIN, CNG_BIN] + ([VM_BIN] if args.include_vm else [])
@@ -326,22 +334,29 @@ def main() -> int:
     jit_res = evaluate_engine("bin/ulisp-jit", JIT_BIN, items, per_test_timeout=1.5)
     cng_res = evaluate_engine("bin/ulisp-cng", CNG_BIN, items, per_test_timeout=3.0)
     results = [jit_res, cng_res]
+    if args.include_no_jit:
+        nojit_res = evaluate_engine("ulisp-jit --no-jit", (JIT_BIN, ["--no-jit", "-q"]), items, per_test_timeout=1.5)
+        results.append(nojit_res)
     if args.include_vm:
         vm_res = evaluate_engine("bin/ulisp-vm", VM_BIN, items, per_test_timeout=1.5)
         results.append(vm_res)
 
-    header = "Multi-Engine" if args.include_vm else "Dual-Engine"
+    header = "Multi-Engine" if (args.include_vm or args.include_no_jit) else "Dual-Engine"
     print(f"\n=== R7RS {header} Summary (ilisp/tests/r7rs_tests.scm) ===")
-    print(f"{'Engine':<16} {'PASS':>6} {'FAIL':>6} {'ERROR':>6} {'TIMEOUT':>8} {'TOTAL':>7} {'Time(s)':>9}")
+    print(f"{'Engine':<20} {'PASS':>6} {'FAIL':>6} {'ERROR':>6} {'TIMEOUT':>8} {'TOTAL':>7} {'Time(s)':>9}")
     for r in results:
         s = r["stats"]
         tot = s["PASS"] + s["FAIL"] + s["ERROR"] + s["TIMEOUT"]
-        print(f"{r['name']:<16} {s['PASS']:>6} {s['FAIL']:>6} {s['ERROR']:>6} {s['TIMEOUT']:>8} {tot:>7} {r['elapsed']:>8.2f}s")
+        print(f"{r['name']:<20} {s['PASS']:>6} {s['FAIL']:>6} {s['ERROR']:>6} {s['TIMEOUT']:>8} {tot:>7} {r['elapsed']:>8.2f}s")
 
     both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) == "PASS")
     cng_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) != "PASS" and cng_res["per_idx"].get(i) == "PASS")
     jit_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) != "PASS")
     print(f"\nDifferential Agreement (jit vs cng): both PASS={both_pass}, ulisp-cng-only PASS={cng_only}, ulisp-jit-only PASS={jit_only}")
+    if args.include_no_jit:
+        jit_nojit_same = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == nojit_res["per_idx"].get(i))
+        jit_nojit_both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and nojit_res["per_idx"].get(i) == "PASS")
+        print(f"Differential Agreement (jit vs --no-jit): identical status={jit_nojit_same}/{test_count}, both PASS={jit_nojit_both_pass}")
 
     if args.include_vm:
         all3 = sum(

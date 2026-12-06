@@ -199,7 +199,7 @@ build/compiler_passes.scm: $(PASSES_LIB)
 	cat $^ > $@
 
 lint_sexpr:
-	@$(PYTHON) scripts/lint_sexpr.py $(PASSES) workbench/scheme_interp.scm tests/test_scheme_subset_interp.scm tests/test_case_a_compositional_eval.scm jit/case_b_eval.scm tests/test_case_b_meta_tracing_jit_eval.scm tests/test_case_c_offline_futamura_cogen.scm tests/test_quadruple_futamura_oracle.scm tests/test_futamura_triad_security.scm driver/compile_and_go.scm driver/cng_aot_stubs.scm driver/cng_main.scm tests/test_compile_and_go_interp.scm $(ULISP_STD_LIBS) $(ULISP_LARGE_LIBS) $(C99_FRONTEND_SOURCES) c_driver_entry.scm compiler/c_driver_module_header.scm $(PEG_SOURCES) frontend_c/generated_c99_parser.scm scripts/generate_spec_lir.scm lib/ulisp/proof/proof.sld tests/test_proof_dsl.scm tests/test_proof_equiv_v2.scm tests/test_proof_compiler_contracts.scm tests/test_lir_semantics.scm tests/test_pass_vm_tv.scm tests/test_self_sast.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm tests/test_sast_dast_advanced.scm tests/test_peg_self_hosting.scm tests/test_peg_emit_scheme.scm tests/test_futamura_projection.scm tests/passes/common.scm tests/test_numeric_tower.scm tests/test_aarch64_qemu_smoke.scm lib/srfi/1.sld lib/scheme/list.sld tests/test_srfi1.scm lib/srfi/133.sld lib/srfi/133.scm lib/scheme/vector.sld tests/test_srfi_133.scm lib/srfi/151.sld lib/scheme/bitwise.sld tests/test_srfi_151.scm lib/fixnum.scm lib/srfi/143.sld lib/scheme/fixnum.sld tests/test_srfi_143.scm lib/srfi/8.sld lib/srfi/26.sld lib/srfi/31.sld lib/srfi/2.sld lib/srfi/61.sld tests/test_yellow_docket_macros.scm lib/regex.scm lib/srfi/115.sld lib/scheme/regex.sld tests/test_srfi_115.scm lib/json.scm lib/srfi/180.sld lib/scheme/json.sld tests/test_srfi_180.scm lib/flexvector.scm lib/srfi/214.sld lib/scheme/flexvector.sld tests/test_srfi_214.scm lib/maybe.scm lib/srfi/189.sld lib/scheme/maybe.sld tests/test_srfi_189.scm lib/srfi/101.sld lib/scheme/rlist.sld tests/test_srfi_101.scm lib/srfi/135.sld lib/scheme/text.sld tests/test_srfi_135.scm lib/ephemeron.scm lib/srfi/124.sld lib/scheme/ephemeron.sld tests/test_gc_ephemeron.scm lib/srfi/64.sld tests/test_srfi_64.scm lib/srfi/78.sld tests/test_srfi_78.scm lib/srfi/252.sld tests/test_srfi_252.scm lib/srfi/69.sld lib/srfi/125.sld lib/scheme/hash-table.sld tests/test_hashtable.scm lib/scheme/file.sld tests/test_file_port.scm tests/test_string_to_number.scm tests/test_max_min.scm lib/srfi/28.sld lib/srfi/48.sld lib/scheme/format.sld tests/test_format.scm lib/srfi/132.sld lib/srfi/95.sld lib/scheme/sort.sld tests/test_sort.scm lib/scheme/write.sld tests/test_printer.scm runtime/concurrency/arena.scm lib/ulisp/concurrency/arena.sld $(ROOT_DIR)/tests/concurrency/test_arena.scm runtime/concurrency/atomic.scm lib/ulisp/concurrency/atomic.sld $(ROOT_DIR)/tests/concurrency/test_atomic.scm runtime/concurrency/queue.scm lib/ulisp/concurrency/queue.sld $(ROOT_DIR)/tests/concurrency/test_queue.scm runtime/concurrency/channel.scm lib/ulisp/concurrency/channel.sld $(ROOT_DIR)/tests/concurrency/test_channel.scm runtime/concurrency/boundary.scm lib/ulisp/concurrency/boundary.sld $(ROOT_DIR)/tests/concurrency/test_boundary.scm runtime/concurrency/epoch.scm lib/ulisp/concurrency/epoch.sld $(ROOT_DIR)/tests/concurrency/test_epoch.scm runtime/concurrency/context.scm lib/ulisp/concurrency/context.sld $(ROOT_DIR)/tests/concurrency/test_context_switch.scm $(ROOT_DIR)/tests/concurrency/test_context_switch_aarch64.scm runtime/concurrency/deque.scm lib/ulisp/concurrency/deque.sld runtime/concurrency/futex.scm lib/ulisp/concurrency/futex.sld $(ROOT_DIR)/tests/concurrency/test_futex.scm runtime/concurrency/registry.scm lib/ulisp/concurrency/registry.sld $(ROOT_DIR)/tests/concurrency/test_registry.scm runtime/concurrency/crash_logger.scm lib/ulisp/concurrency/crash_logger.sld $(ROOT_DIR)/tests/concurrency/test_crash_logger.scm runtime/concurrency/io_uring.scm lib/ulisp/concurrency/io_uring.sld $(ROOT_DIR)/tests/concurrency/test_io_uring.scm runtime/concurrency/io_kqueue.scm lib/ulisp/concurrency/io_kqueue.sld runtime/concurrency/osal.scm lib/ulisp/concurrency/osal.sld $(ROOT_DIR)/tests/concurrency/test_concurrency_osal.scm runtime/concurrency/scheduler.scm lib/ulisp/concurrency/scheduler.sld $(ROOT_DIR)/tests/concurrency/test_scheduler.scm runtime/concurrency/preempt.scm lib/ulisp/concurrency/preempt.sld $(ROOT_DIR)/tests/concurrency/test_preemption.scm runtime/concurrency/eval_adapter.scm lib/ulisp/concurrency/eval_adapter.sld $(ROOT_DIR)/tests/concurrency/test_eval_adapter.scm $(ROOT_DIR)/tests/concurrency/concurrency_harness.scm lib/ulisp/concurrency/passes/pass_split_planes.scm lib/ulisp/concurrency/passes/split_planes.sld $(ROOT_DIR)/tests/concurrency/test_pass_split_planes.scm lib/ulisp/concurrency/passes/pass_check_affine.scm lib/ulisp/concurrency/passes/check_affine.sld $(ROOT_DIR)/tests/concurrency/test_pass_check_affine.scm lib/ulisp/concurrency/passes/pass_fbip.scm lib/ulisp/concurrency/passes/fbip.sld $(ROOT_DIR)/tests/concurrency/test_pass_fbip.scm lib/ulisp/concurrency/passes/pass_inline_hotpath.scm lib/ulisp/concurrency/passes/inline_hotpath.sld $(ROOT_DIR)/tests/concurrency/test_pass_inline_hotpath.scm lib/ulisp/concurrency/passes/pass_inject_safepoints.scm lib/ulisp/concurrency/passes/inject_safepoints.sld $(ROOT_DIR)/tests/concurrency/test_pass_inject_safepoints.scm $(ROOT_DIR)/benchmarks/concurrency/bench_microtasks.scm $(ROOT_DIR)/benchmarks/concurrency/bench_latency_under_gc.scm
+	@$(PYTHON) scripts/lint_sexpr.py $(PASSES) workbench/scheme_interp.scm tests/test_scheme_subset_interp.scm tests/test_case_a_compositional_eval.scm jit/case_b_eval.scm tests/test_case_b_meta_tracing_jit_eval.scm tests/test_case_c_offline_futamura_cogen.scm tests/test_quadruple_futamura_oracle.scm tests/test_futamura_triad_security.scm driver/compile_and_go.scm driver/cng_aot_stubs.scm driver/jit.scm tests/test_compile_and_go_interp.scm $(ULISP_STD_LIBS) $(ULISP_LARGE_LIBS) $(C99_FRONTEND_SOURCES) c_driver_entry.scm compiler/c_driver_module_header.scm $(PEG_SOURCES) frontend_c/generated_c99_parser.scm scripts/generate_spec_lir.scm lib/ulisp/proof/proof.sld tests/test_proof_dsl.scm tests/test_proof_equiv_v2.scm tests/test_proof_compiler_contracts.scm tests/test_lir_semantics.scm tests/test_pass_vm_tv.scm tests/test_self_sast.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm tests/test_sast_dast_advanced.scm tests/test_peg_self_hosting.scm tests/test_peg_emit_scheme.scm tests/test_futamura_projection.scm tests/passes/common.scm tests/test_numeric_tower.scm tests/test_aarch64_qemu_smoke.scm lib/srfi/1.sld lib/scheme/list.sld tests/test_srfi1.scm lib/srfi/133.sld lib/srfi/133.scm lib/scheme/vector.sld tests/test_srfi_133.scm lib/srfi/151.sld lib/scheme/bitwise.sld tests/test_srfi_151.scm lib/fixnum.scm lib/srfi/143.sld lib/scheme/fixnum.sld tests/test_srfi_143.scm lib/srfi/8.sld lib/srfi/26.sld lib/srfi/31.sld lib/srfi/2.sld lib/srfi/61.sld tests/test_yellow_docket_macros.scm lib/regex.scm lib/srfi/115.sld lib/scheme/regex.sld tests/test_srfi_115.scm lib/json.scm lib/srfi/180.sld lib/scheme/json.sld tests/test_srfi_180.scm lib/flexvector.scm lib/srfi/214.sld lib/scheme/flexvector.sld tests/test_srfi_214.scm lib/maybe.scm lib/srfi/189.sld lib/scheme/maybe.sld tests/test_srfi_189.scm lib/srfi/101.sld lib/scheme/rlist.sld tests/test_srfi_101.scm lib/srfi/135.sld lib/scheme/text.sld tests/test_srfi_135.scm lib/ephemeron.scm lib/srfi/124.sld lib/scheme/ephemeron.sld tests/test_gc_ephemeron.scm lib/srfi/64.sld tests/test_srfi_64.scm lib/srfi/78.sld tests/test_srfi_78.scm lib/srfi/252.sld tests/test_srfi_252.scm lib/srfi/69.sld lib/srfi/125.sld lib/scheme/hash-table.sld tests/test_hashtable.scm lib/scheme/file.sld tests/test_file_port.scm tests/test_string_to_number.scm tests/test_max_min.scm lib/srfi/28.sld lib/srfi/48.sld lib/scheme/format.sld tests/test_format.scm lib/srfi/132.sld lib/srfi/95.sld lib/scheme/sort.sld tests/test_sort.scm lib/scheme/write.sld tests/test_printer.scm runtime/concurrency/arena.scm lib/ulisp/concurrency/arena.sld $(ROOT_DIR)/tests/concurrency/test_arena.scm runtime/concurrency/atomic.scm lib/ulisp/concurrency/atomic.sld $(ROOT_DIR)/tests/concurrency/test_atomic.scm runtime/concurrency/queue.scm lib/ulisp/concurrency/queue.sld $(ROOT_DIR)/tests/concurrency/test_queue.scm runtime/concurrency/channel.scm lib/ulisp/concurrency/channel.sld $(ROOT_DIR)/tests/concurrency/test_channel.scm runtime/concurrency/boundary.scm lib/ulisp/concurrency/boundary.sld $(ROOT_DIR)/tests/concurrency/test_boundary.scm runtime/concurrency/epoch.scm lib/ulisp/concurrency/epoch.sld $(ROOT_DIR)/tests/concurrency/test_epoch.scm runtime/concurrency/context.scm lib/ulisp/concurrency/context.sld $(ROOT_DIR)/tests/concurrency/test_context_switch.scm $(ROOT_DIR)/tests/concurrency/test_context_switch_aarch64.scm runtime/concurrency/deque.scm lib/ulisp/concurrency/deque.sld runtime/concurrency/futex.scm lib/ulisp/concurrency/futex.sld $(ROOT_DIR)/tests/concurrency/test_futex.scm runtime/concurrency/registry.scm lib/ulisp/concurrency/registry.sld $(ROOT_DIR)/tests/concurrency/test_registry.scm runtime/concurrency/crash_logger.scm lib/ulisp/concurrency/crash_logger.sld $(ROOT_DIR)/tests/concurrency/test_crash_logger.scm runtime/concurrency/io_uring.scm lib/ulisp/concurrency/io_uring.sld $(ROOT_DIR)/tests/concurrency/test_io_uring.scm runtime/concurrency/io_kqueue.scm lib/ulisp/concurrency/io_kqueue.sld runtime/concurrency/osal.scm lib/ulisp/concurrency/osal.sld $(ROOT_DIR)/tests/concurrency/test_concurrency_osal.scm runtime/concurrency/scheduler.scm lib/ulisp/concurrency/scheduler.sld $(ROOT_DIR)/tests/concurrency/test_scheduler.scm runtime/concurrency/preempt.scm lib/ulisp/concurrency/preempt.sld $(ROOT_DIR)/tests/concurrency/test_preemption.scm runtime/concurrency/eval_adapter.scm lib/ulisp/concurrency/eval_adapter.sld $(ROOT_DIR)/tests/concurrency/test_eval_adapter.scm $(ROOT_DIR)/tests/concurrency/concurrency_harness.scm lib/ulisp/concurrency/passes/pass_split_planes.scm lib/ulisp/concurrency/passes/split_planes.sld $(ROOT_DIR)/tests/concurrency/test_pass_split_planes.scm lib/ulisp/concurrency/passes/pass_check_affine.scm lib/ulisp/concurrency/passes/check_affine.sld $(ROOT_DIR)/tests/concurrency/test_pass_check_affine.scm lib/ulisp/concurrency/passes/pass_fbip.scm lib/ulisp/concurrency/passes/fbip.sld $(ROOT_DIR)/tests/concurrency/test_pass_fbip.scm lib/ulisp/concurrency/passes/pass_inline_hotpath.scm lib/ulisp/concurrency/passes/inline_hotpath.sld $(ROOT_DIR)/tests/concurrency/test_pass_inline_hotpath.scm lib/ulisp/concurrency/passes/pass_inject_safepoints.scm lib/ulisp/concurrency/passes/inject_safepoints.sld $(ROOT_DIR)/tests/concurrency/test_pass_inject_safepoints.scm $(ROOT_DIR)/benchmarks/concurrency/bench_microtasks.scm $(ROOT_DIR)/benchmarks/concurrency/bench_latency_under_gc.scm
 
 test_lint_sexpr:
 	@$(PYTHON) tests/test_lint_sexpr.py
@@ -2705,28 +2705,26 @@ demo: build/demo_runner.scm
 	@$(RUN_SCHEME) build/demo_runner.scm
 
 
-# --- Unified JIT Binary: bin/ulisp-jit ---
-build/ulisp_jit_combined.scm: lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/char.scm lib/string.scm lib/port.scm lib/printer.scm lib/reader.scm lib/equality.scm lib/bytevector.scm lib/vector.scm lib/bignum.scm lib/bitwise.scm lib/ieee754.scm lib/promise.scm lib/exception.scm lib/values.scm lib/continuation.scm lib/parameter.scm lib/hashtable.scm lib/comparator.scm lib/format.scm lib/sort.scm lib/box.scm lib/ephemeron.scm lib/gc.scm lib/eval.scm build/compiler_passes.scm driver/jit.scm
+# --- Unified Native Runtime Binary: bin/ulisp-jit & bin/ulisp-cng alias (#1028) ---
+build/ulisp_jit_combined.scm: lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/char.scm lib/string.scm lib/port.scm lib/printer.scm lib/reader.scm lib/equality.scm lib/bytevector.scm lib/vector.scm lib/bignum.scm lib/bitwise.scm lib/ieee754.scm lib/promise.scm lib/exception.scm lib/values.scm lib/continuation.scm lib/parameter.scm lib/hashtable.scm lib/comparator.scm lib/format.scm lib/sort.scm lib/box.scm lib/ephemeron.scm lib/gc.scm lib/eval.scm build/compiler_passes.scm vm/lir_interpreter.scm driver/cng_aot_stubs.scm driver/compile_and_go.scm driver/jit.scm
 	@mkdir -p build
 	cat $^ > $@
 
 build/ulisp_jit.s: build/ulisp_jit_combined.scm compiler.scm
 	@mkdir -p build
 	@if [ -x build/ulisp-modular ]; then \
-		echo "=== Compiling ulisp_jit using build/ulisp-modular ==="; \
+		echo "=== Compiling unified ulisp_jit using build/ulisp-modular ==="; \
 		env ULISP_GC_PROFILE=compiler ./build/ulisp-modular < build/ulisp_jit_combined.scm > $@; \
 	elif [ -x build/scheme-stage2 ]; then \
-		echo "=== Compiling ulisp_jit using Stage 2 compiler ==="; \
-		./build/scheme-stage2 < build/ulisp_jit_combined.scm > $@; \
+		echo "=== Compiling unified ulisp_jit using Stage 2 compiler ==="; \
+		env ULISP_GC_PROFILE=compiler ./build/scheme-stage2 < build/ulisp_jit_combined.scm > $@; \
 	elif [ -x "$(ULISP_BOOT)" ]; then \
-		echo "=== Compiling ulisp_jit using native seed $(ULISP_BOOT) ==="; \
-		./$(ULISP_BOOT) < build/ulisp_jit_combined.scm > $@; \
+		echo "=== Compiling unified ulisp_jit using native seed $(ULISP_BOOT) ==="; \
+		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) < build/ulisp_jit_combined.scm > $@; \
 	else \
-		echo "=== Compiling ulisp_jit with ILisp $(ILISP) ==="; \
+		echo "=== Compiling unified ulisp_jit with ILisp $(ILISP) ==="; \
 		$(RUN_SCHEME) compiler.scm < $< > $@; \
 	fi
-
-
 
 build/ulisp_jit.o: build/ulisp_jit.s
 	$(AS) $(ASFLAGS) $< -o $@
@@ -2734,38 +2732,15 @@ build/ulisp_jit.o: build/ulisp_jit.s
 bin/ulisp-jit: build/ulisp_jit.o
 	@mkdir -p bin
 	$(LD) $(LDFLAGS) -o $@ $<
-	@echo "Successfully compiled native standalone ulisp-jit binary: $@"
+	@echo "Successfully compiled unified native runtime binary: $@"
 
 jit: bin/ulisp-jit
 
-# --- Standalone Compile-and-Go Binary: bin/ulisp-cng (Issues #1013 / #1023) ---
-build/ulisp_cng_combined.scm: lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/char.scm lib/string.scm lib/port.scm lib/printer.scm lib/reader.scm lib/equality.scm lib/bytevector.scm lib/vector.scm lib/bignum.scm lib/bitwise.scm lib/ieee754.scm lib/promise.scm lib/exception.scm lib/values.scm lib/continuation.scm lib/parameter.scm lib/hashtable.scm lib/comparator.scm lib/format.scm lib/sort.scm lib/box.scm lib/ephemeron.scm lib/gc.scm lib/eval.scm build/compiler_passes.scm vm/lir_interpreter.scm driver/cng_aot_stubs.scm driver/compile_and_go.scm driver/cng_main.scm
-	@mkdir -p build
-	cat $^ > $@
-
-build/ulisp_cng.s: build/ulisp_cng_combined.scm compiler.scm
-	@mkdir -p build
-	@if [ -x build/ulisp-modular ]; then \
-		echo "=== Compiling ulisp_cng using build/ulisp-modular ==="; \
-		env ULISP_GC_PROFILE=compiler ./build/ulisp-modular < build/ulisp_cng_combined.scm > $@; \
-	elif [ -x build/scheme-stage2 ]; then \
-		echo "=== Compiling ulisp_cng using Stage 2 compiler ==="; \
-		env ULISP_GC_PROFILE=compiler ./build/scheme-stage2 < build/ulisp_cng_combined.scm > $@; \
-	elif [ -x "$(ULISP_BOOT)" ]; then \
-		echo "=== Compiling ulisp_cng using native seed $(ULISP_BOOT) ==="; \
-		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) < build/ulisp_cng_combined.scm > $@; \
-	else \
-		echo "=== Compiling ulisp_cng with ILisp $(ILISP) ==="; \
-		$(RUN_SCHEME) compiler.scm < $< > $@; \
-	fi
-
-build/ulisp_cng.o: build/ulisp_cng.s
-	$(AS) $(ASFLAGS) $< -o $@
-
-bin/ulisp-cng: build/ulisp_cng.o
+# --- Compile-and-Go Alias Symlink: bin/ulisp-cng -> bin/ulisp-jit (Issues #1013 / #1023 / #1028) ---
+bin/ulisp-cng: bin/ulisp-jit
 	@mkdir -p bin
-	$(LD) $(LDFLAGS) -o $@ $<
-	@echo "Successfully compiled native standalone ulisp-cng binary: $@"
+	ln -sf ulisp-jit $@
+	@echo "Linked unified native runtime alias: $@ -> ulisp-jit"
 
 cng: bin/ulisp-cng
 
@@ -2833,6 +2808,30 @@ run_jit: bin/ulisp-jit
 	@$(LD) $(LDFLAGS) -o build/test_jit_aot build/test_jit_aot.o
 	@test "$$(ULISP_PRINT_RESULT=1 ./build/test_jit_aot)" = "120"
 	@echo "SUCCESS: ulisp-jit AOT compilation verified (fact 5) = 120!"
+
+test_unified_jit_toggle: bin/ulisp-jit bin/ulisp-cng
+	@echo "=== Verifying Unified Runtime Alias & Toggleable JIT Options (#1028) ==="
+	@test -L bin/ulisp-cng
+	@./bin/ulisp-jit --help >/dev/null
+	@if ./bin/ulisp-jit --unknown-flag >/dev/null 2>&1; then exit 1; fi
+	@if ./bin/ulisp-jit --mode=invalid -e "1" >/dev/null 2>&1; then exit 1; fi
+	@EXPR="(let loop ((i 0) (s 0)) (if (< i 10) (loop (+ i 1) (+ s i)) s))"; \
+	for FLAGS in "--no-jit -q" "--jit=off -q" "--mode=eval -q" "--jit -q" "--jit=on -q" "--mode=trace -q" "--mode=cng -q"; do \
+		RES="$$(./bin/ulisp-jit $$FLAGS -e "$$EXPR")"; \
+		test "$$RES" = "45" || { echo "FAIL: $$FLAGS returned $$RES"; exit 1; }; \
+	done; \
+	RES_CNG="$$(./bin/ulisp-cng -q -e "$$EXPR")"; \
+	test "$$RES_CNG" = "45" || { echo "FAIL: ulisp-cng returned $$RES_CNG"; exit 1; }; \
+	OUT_NOJIT="$$(./bin/ulisp-jit --no-jit -e "$$EXPR")"; \
+	echo "$$OUT_NOJIT" | grep -q "\[No-JIT Stats\]" || { echo "FAIL: missing No-JIT Stats"; exit 1; }; \
+	if echo "$$OUT_NOJIT" | grep -q "Dispatched Native JIT Loops"; then echo "FAIL: trace stats leaked into --no-jit"; exit 1; fi; \
+	OUT_TRACE="$$(./bin/ulisp-jit --mode=trace -e "$$EXPR")"; \
+	echo "$$OUT_TRACE" | grep -q "Dispatched Native JIT Loops:" || { echo "FAIL: missing trace stats"; exit 1; }; \
+	OUT_CNG="$$(./bin/ulisp-jit --mode=cng -e "$$EXPR")"; \
+	echo "$$OUT_CNG" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG stats"; exit 1; }; \
+	OUT_CNG_ALIAS="$$(./bin/ulisp-cng -e "$$EXPR")"; \
+	echo "$$OUT_CNG_ALIAS" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG alias stats"; exit 1; }
+	@echo "PASS: All unified JIT toggle & alias checks passed!"
 
 # --- Performance Benchmark ---
 bench: compiler

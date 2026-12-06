@@ -13,6 +13,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1028** | 統合ネイティブ実行系（`ulisp-jit` ⇄ `ulisp-cng` 統合）および JIT 着脱オプション実装 | Feature | 2026-12-06 | [1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md](closed/1028-unify-ulisp-jit-and-cng-with-toggleable-jit-option.md) |
 | **1027** | `lib/eval.scm` および `bin/ulisp-jit`（`mini-eval` 廃止）の共通フロントエンド＋Core ANF 意味論 SSOT への移植（SSOT Phase 3） | Feature | 2026-12-06 | [1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md](closed/1027-migrate-eval-and-ulisp-jit-to-shared-frontend-and-core-anf-ssot.md) |
 | **1026** | Core ANF ステージ多相評価器（意味論 SSOT）の確立と第 1・第 2・第 3 二村射影の統合（SSOT Phase 2） | Feature | 2026-12-06 | [1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md](closed/1026-unify-core-anf-stage-poly-evaluator-and-futamura-projections.md) |
 | **1025** | 共通 R7RS フロントエンドの環境引数化と AOT / CNG フロントエンド 100% SSOT 化（SSOT Phase 1） | Feature | 2026-12-06 | [1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md](closed/1025-unify-r7rs-frontend-with-explicit-env-for-aot-cng-ssot.md) |
