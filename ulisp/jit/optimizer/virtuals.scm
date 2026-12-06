@@ -135,8 +135,8 @@
             (let ((base-fields (filter (lambda (f) (not (memq (car f) '(%body %virtual-objects)))) fields)))
               (cons '%trace-loop
                     (append base-fields
-                            (list (list '%virtual-objects v-map))
-                            (list (list '%body opt-body))))))))))
+                            (list (list '%virtual-objects v-map)
+                                  (list '%body opt-body))))))))))
 
 ;;; Combined Full Optimizer Pipeline:
 ;;; 1. Partial Evaluation & Constant Folding (pe.scm)

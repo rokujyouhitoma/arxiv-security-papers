@@ -181,11 +181,16 @@
                vmap))
          (valid-rebox (filter (lambda (x) x) rebox-insts)))
     (append (list (list '%label lbl-sym))
-            valid-rebox
-            (list (list '%mov '%rax 255) ; OSR deopt bailout sentinel
-                  (list '%return)))))
+            (append valid-rebox
+                    (list (list '%mov '%rax 255) ; OSR deopt bailout sentinel
+                          (list '%return))))))
 
 ;;; Extract and register any embedded deopt snapshots in trace guards (Issue #900)
+(define (%to-lir-concat-lists lists)
+  (if (null? lists)
+      '()
+      (append (car lists) (%to-lir-concat-lists (cdr lists)))))
+
 (define (register-trace-deopt-snapshots! body)
   (for-each (lambda (inst)
               (if (and (pair? inst) (eq? (car inst) '%guard))
@@ -213,21 +218,22 @@
              (loop-jump-lbl (gen-trace-label (string->symbol (string-append "jump_" pc-str))))
              ;; Translate all trace instructions into LIR stream
              (lir-insts
-              (apply append
-                     (map (lambda (inst)
-                             (trace-inst->lir inst vmap loop-entry-lbl loop-jump-lbl))
-                          body)))
+              (%to-lir-concat-lists
+               (map (lambda (inst)
+                      (trace-inst->lir inst vmap loop-entry-lbl loop-jump-lbl))
+                    body)))
              ;; Collect guard bailout targets and synthesize OSR bailout adapters
              (fail-lbls (collect-guard-fail-labels body))
              (osr-blocks
-              (apply append
-                     (map (lambda (lbl) (synthesize-osr-adapter lbl vmap)) fail-lbls)))
+              (%to-lir-concat-lists
+               (map (lambda (lbl) (synthesize-osr-adapter lbl vmap)) fail-lbls)))
              ;; Add entry initialization, main trace loop, exit return, and OSR blocks
              (full-body
-              (append (list (list '%label (string->symbol (string-append "jit_func_" pc-str))))
-                      lir-insts
-                      (list '(%return))
-                      osr-blocks)))
+              (%to-lir-concat-lists
+               (list (list (list '%label (string->symbol (string-append "jit_func_" pc-str))))
+                     lir-insts
+                     (list '(%return))
+                     osr-blocks))))
         ;; Register any deopt snapshots embedded in guards
         (register-trace-deopt-snapshots! body)
         (list '%lir-program
@@ -306,7 +312,7 @@
                    "    .text"
                    "    .globl jit_entry"
                    "jit_entry:"))
-         (lines (apply append (map lir-inst->x86-asm-lines insts))))
+         (lines (%to-lir-concat-lists (map lir-inst->x86-asm-lines insts))))
     (append header lines)))
 
 ;;; Translate MLisp trace directly to Intel-syntax assembly lines

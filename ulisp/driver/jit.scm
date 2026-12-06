@@ -68,19 +68,37 @@
           (set-car! *loop-counters* (cons (cons pc 1) (car *loop-counters*)))
           1))))
 
+(define *jit-max-trace-length* 1000)
+(define *jit-max-guard-count* 256)
+
 (define (trace-record! op dst a1 a2)
   (if (= (car *tracer-state*) 1)
-      (let ((inst (if (null? a2)
-                      (if (null? a1)
-                          (list op dst)
-                          (list op dst a1))
-                      (list op dst a1 a2))))
-        (set-car! *current-trace-buffer* (cons inst (car *current-trace-buffer*))))))
+      (if (>= (length (car *current-trace-buffer*)) *jit-max-trace-length*)
+          (begin
+            (tracer-reset!)
+            #f)
+          (let ((inst (if (null? a2)
+                          (if (null? a1)
+                              (list op dst)
+                              (list op dst a1))
+                          (list op dst a1 a2))))
+            (set-car! *current-trace-buffer* (cons inst (car *current-trace-buffer*)))))))
 
 (define (trace-guard! cond-type var expected fail-k)
   (if (= (car *tracer-state*) 1)
-      (let ((inst (list '%guard cond-type var expected fail-k)))
-        (set-car! *current-trace-buffer* (cons inst (car *current-trace-buffer*))))))
+      (let ((guard-count
+             (let loop ((buf (car *current-trace-buffer*)) (c 0))
+               (cond
+                 ((null? buf) c)
+                 ((and (pair? (car buf)) (eq? (caar buf) '%guard))
+                  (loop (cdr buf) (+ c 1)))
+                 (else (loop (cdr buf) c))))))
+        (if (>= guard-count *jit-max-guard-count*)
+            (begin
+              (tracer-reset!)
+              #f)
+            (let ((inst (list '%guard cond-type var expected fail-k)))
+              (set-car! *current-trace-buffer* (cons inst (car *current-trace-buffer*))))))))
 
 (define (start-recording! pc)
   (set-car! *tracer-state* 1)
