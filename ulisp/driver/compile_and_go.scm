@@ -548,3 +548,98 @@
             (if (case-a-error? v)
                 v
                 (loop (cdr fs) v)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 5. Tiered JIT Promotion Bridge: Bytecode VM -> Native W^X Slab (#1031)
+;;; -----------------------------------------------------------------------
+
+(define *cng-tier1-arg-buf* (cons #f '()))
+
+(define (%cng-ensure-tier1-arg-buf!)
+  (or (car *cng-tier1-arg-buf*)
+      (let* ((ptr (sys-mmap-32bit 4096))
+             (addr (%to-fixnum ptr)))
+        (if (<= addr 0)
+            #f
+            (begin
+              (set-car! *cng-tier1-arg-buf* ptr)
+              ptr)))))
+
+(define (cng-free-tier1-arg-buf!)
+  (let ((ptr (car *cng-tier1-arg-buf*)))
+    (if ptr
+        (begin
+          (sys-munmap ptr 4096)
+          (set-car! *cng-tier1-arg-buf* #f)))))
+
+(define (%cng-tier1-sym-append idx)
+  (string->symbol (string-append "__t1_arg" (number->string idx))))
+
+(define (%cng-promote-vm-proto! session proto)
+  (let ((meta (if (and (vector? proto)
+                       (= (vector-length proto) 13)
+                       (eq? (vector-ref proto 0) '%vm-proto))
+                  (vector-ref proto 10)
+                  #f)))
+    (if (not (and (cng-session? session)
+                  (pair? meta)
+                  (pair? (cdr meta))
+                  (pair? (cddr meta))))
+        'tier1-disabled
+        (let ((cur-cache (car (%cng-session-cache-box session)))
+              (cur-bytes (car (%cng-session-bytes-box session))))
+          (if (or (>= (length cur-cache) *cng-max-native-cache-entries*)
+                  (>= cur-bytes *cng-max-code-bytes*))
+              'tier1-disabled
+              (let ((arg-buf-ptr (%cng-ensure-tier1-arg-buf!)))
+                (if (not arg-buf-ptr)
+                    'tier1-disabled
+                    (let* ((fname (car meta))
+                           (params (cadr meta))
+                           (body (caddr meta))
+                           (arg-buf-addr (%to-fixnum arg-buf-ptr))
+                           (tmp-syms
+                            (let loop ((ps params) (i 0) (acc '()))
+                              (if (null? ps)
+                                  (reverse acc)
+                                  (loop (cdr ps) (+ i 1) (cons (%cng-tier1-sym-append i) acc)))))
+                           (load-binds
+                            (let loop ((ts tmp-syms) (i 0) (acc '()))
+                              (if (null? ts)
+                                  (reverse acc)
+                                  (loop (cdr ts)
+                                        (+ i 1)
+                                        (cons (list (car ts)
+                                                    (list '%raw-load
+                                                          (list '%ptr-add 0 arg-buf-addr)
+                                                          (* i 8)))
+                                              acc)))))
+                           (core-expr
+                            (list 'letrec (list (list fname (list 'lambda params body)))
+                                  (cons fname tmp-syms)))
+                           (wrapped-expr
+                            (if (null? load-binds)
+                                core-expr
+                                (list 'let load-binds core-expr)))
+                           (compiled
+                            (guard (ex (else (list '%cng-error ex)))
+                              (%cng-compile-native-slab-with-fenv
+                               wrapped-expr
+                               '()
+                               (%cng-session-fenv session)))))
+                      (if (or (not (pair? compiled))
+                              (not (eq? (car compiled) '%cng-native-compiled)))
+                          'tier1-disabled
+                          (let ((code-len (bytevector-length (list-ref compiled 4))))
+                            (set-car! (%cng-session-misses-box session)
+                                      (+ (car (%cng-session-misses-box session)) 1))
+                            (set-car! (%cng-session-bytes-box session)
+                                      (+ (car (%cng-session-bytes-box session)) code-len))
+                            (%cng-cache-insert! session (list '%tier1-proto proto) compiled)
+                            (lambda (stack arg-base argc)
+                              (let copy ((i 0))
+                                (if (< i argc)
+                                    (begin
+                                      (%raw-store! arg-buf-ptr (* i 8) (vector-ref stack (+ arg-base i)))
+                                      (copy (+ i 1)))))
+                              (%cng-exec-native-slab! session compiled))))))))))))

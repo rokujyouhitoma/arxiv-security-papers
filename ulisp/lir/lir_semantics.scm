@@ -246,7 +246,16 @@
 (define (lir-op-spec-pure-eval-fn s) (vector-ref s 10))
 (define (lir-op-spec-summary s) (vector-ref s 11))
 
+(define *lir-op-registry-initialized* (cons #f '()))
+
+(define (%ensure-lir-op-registry-initialized!)
+  (if (not (car *lir-op-registry-initialized*))
+      (begin
+        (set-car! *lir-op-registry-initialized* #t)
+        (%init-all-lir-op-specs!))))
+
 (define (register-lir-op! spec)
+  (%ensure-lir-op-registry-initialized!)
   (if (not (lir-op-spec? spec))
       (error "register-lir-op!: expected lir-op-spec" spec))
   (let* ((name (lir-op-spec-name spec))
@@ -268,6 +277,7 @@
     spec))
 
 (define (lookup-lir-op op)
+  (%ensure-lir-op-registry-initialized!)
   (let* ((bucket (vector-ref *lir-op-hash-buckets* (%lir-op-bucket-idx op)))
          (entry (assq op bucket)))
     (if entry (cdr entry) #f)))
@@ -276,6 +286,7 @@
   (if (lookup-lir-op op) #t #f))
 
 (define (all-lir-op-specs)
+  (%ensure-lir-op-registry-initialized!)
   (map (lambda (e) (cdr e)) (reverse (car *lir-op-registry*))))
 
 (define (%lir-op-no-writes inst) '())
@@ -692,6 +703,7 @@
 ;;; 7. Canonical LIR Opcode Definitions (`define-lir-op` Registry)
 ;;; -----------------------------------------------------------------------
 
+(define (%init-all-lir-op-specs!)
 ;; --- Control Flow & Debug ---
 (define-lir-op %nop
   (:category 'misc)
@@ -1824,6 +1836,7 @@
   (:clobbers 'none)
   (:mem-effect 'barrier)
   (:summary "多値返却バッファへのストア"))
+  #t)
 
 ;;; -----------------------------------------------------------------------
 ;;; 4. Symbolic Execution Algebra Projection (Issue #1016 / DSN-33-46)

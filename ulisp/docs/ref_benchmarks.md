@@ -42,6 +42,7 @@
   - [#999 (インメモリ直結コンパイルパイプライン・`--emit-obj`・`--batch`・`BOOTSTRAP_IN_MEMORY=1`)](../../docs/issues/closed/999-implement-in-memory-compiler-pipeline-and-batch-test-runner.md)
   - [#1000 (`133_lir_peephole.scm` 分割 ＆ `fuse-window-rules` 律速解消による `-j4` ブートストラップ 23.5× 高速化)](../../docs/issues/closed/1000-split-133-lir-peephole-for-parallel-bootstrap-speedup.md)
   - [#1005 (Lua 5.4.7 全 7 ワークロードにおける GCC -O2 全面撃破 `< 1.000x`)](../../docs/issues/1005-beat-gcc-o2-across-all-lua-547-workloads.md)
+  - [#1031 (真の階層型 JIT：Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブスラブ昇格)](../../docs/issues/closed/1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md)
 
 ---
 
@@ -279,6 +280,21 @@ xychart-beta
 | :--- | :---: | :---: | :---: | :---: |
 | **`loop_10k`** | `49995000` | `21.76 ms` (`22,088 KB`) | `29.01 ms` (`10,264 KB`, **RSS 2.15x 省メモリ**) | **`23.14 ms`** (`15,512 KB`) |
 | **`loop_100k`** | `4999950000` | `TIMEOUT` | **`150.80 ms`** (`58,008 KB`) | **`221.82 ms`** (`110,360 KB`) |
+
+#### True Tiered JIT: Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブスラブ昇格 (Issue #1031)
+
+`vm/bytecode_isa.scm`（`vm-proto` 13 スロット拡張）、`vm/bytecode_compiler.scm`（`%vm-tier1-self-contained-expr?` 保守的昇格適格判定）、`vm/bytecode_vm.scm`（`CALL`/`TAILCALL` ホットスポット検出 ＆ `%vm-try-tier1-call`）、`driver/compile_and_go.scm`（`%cng-promote-vm-proto!` オンデマンド W^X `mprotect` ネイティブスラブ昇格＋CWE-400 上限・`'tier1-disabled` ベイルアウト）、`driver/jit.scm`（`--mode=tiered` / `--tier1-threshold`）、ならびに初期化最適化（`lir/lir_semantics.scm` 遅延登録 ＆ `compiler/nanopass_meta.scm` 初回 O(1) 登録）により、**Cold 起動 `2.87 ms`（`promotions=0` / `code-bytes=0`）と重負荷ワークロードでの CNG 超えネイティブ性能（`fib_30`: `13.25 ms`、`/usr/bin/time -v`: `14.84 ms`、`loop_1m`: `10.25 ms`、`/usr/bin/time -v`: `10.52 ms`）を両立**した（5 回中央値）。さらに R7RS-small 923 件スイートでも `--mode=tiered` は **`854/923 PASS` (`5.95 s`)** を達成し、`bin/ulisp-jit` / `ulisp-jit --no-jit`（`848/923`）を上回った。
+
+| ワークロード | 結果 | Tiered `--mode=tiered` 直計測 | Tiered `/usr/bin/time -v` (Peak RSS) | `[Tiered JIT Stats]` (promotions / dispatches / code-bytes) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`startup` (`42`)** | `42` | **`2.87 ms`** | `3.80 ms` (`3,556 KB`) | `promotions=0 / dispatches=0 / code-bytes=0` |
+| **`arith_let`** *(10, 20 式)* | `250` | `3.43 ms` | `3.75 ms` (`3,556 KB`) | `promotions=0 / dispatches=0 / code-bytes=0` |
+| **`fact_12`** | `479001600` | **`2.74 ms`** | `3.73 ms` (`3,556 KB`) | `promotions=0 / dispatches=0 / code-bytes=0` |
+| **`fib_20`** | `6765` | **`8.21 ms`** | `9.47 ms` (`8,036 KB`) | `promotions=1 / dispatches=16 / code-bytes=2667` |
+| **`fib_25`** | `75025` | **`8.61 ms`** | `9.81 ms` (`8,036 KB`) | `promotions=1 / dispatches=22 / code-bytes=2667` |
+| **`fib_30`** | `832040` | **`13.25 ms`** | **`14.84 ms`** (`8,036 KB`) | `promotions=1 / dispatches=28 / code-bytes=2667` |
+| **`loop_100k`** | `4999950000` | **`10.10 ms`** | `11.47 ms` (`8,036 KB`) | `promotions=1 / dispatches=1 / code-bytes=2660` |
+| **`loop_1m`** | `499999500000` | **`10.25 ms`** | **`10.52 ms`** (`8,036 KB`) | `promotions=1 / dispatches=1 / code-bytes=2660` |
 
 #### AOT (`ulisp-modular` + `ulisp_stdlib.o`) vs `bin/ulisp-cng` セマンティクス・パリティ (Issue #1024)
 

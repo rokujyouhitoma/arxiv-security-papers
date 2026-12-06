@@ -56,7 +56,7 @@
 
 ;; -----------------------------------------------------------------------
 ;; Proto Representation:
-;;   #( %vm-proto name code-vec const-vec arity rest? num-locals max-stack gcache-vec escapes? )
+;;   #( %vm-proto name code-vec const-vec arity rest? num-locals max-stack gcache-vec escapes? tier1-meta call-count tier1-entry )
 ;; -----------------------------------------------------------------------
 (define (%vm-code-has-closure? code-vec)
   (if (not (vector? code-vec))
@@ -73,7 +73,7 @@
                         (loop (+ pc (vm-op-size op)))))))))))
 
 (define (vm-make-proto name code-vec const-vec arity rest? num-locals max-stack)
-  (let ((v (make-vector 10 #f)))
+  (let ((v (make-vector 13 #f)))
     (vector-set! v 0 '%vm-proto)
     (vector-set! v 1 name)
     (vector-set! v 2 code-vec)
@@ -84,11 +84,14 @@
     (vector-set! v 7 max-stack)
     (vector-set! v 8 (make-vector (if (vector? const-vec) (vector-length const-vec) 0) #f))
     (vector-set! v 9 (%vm-code-has-closure? code-vec))
+    (vector-set! v 10 #f)
+    (vector-set! v 11 0)
+    (vector-set! v 12 #f)
     v))
 
 (define (vm-proto? x)
   (and (vector? x)
-       (= (vector-length x) 10)
+       (= (vector-length x) 13)
        (eq? (vector-ref x 0) '%vm-proto)))
 
 (define (vm-proto-name p)       (vector-ref p 1))
@@ -100,6 +103,12 @@
 (define (vm-proto-max-stack p)  (vector-ref p 7))
 (define (vm-proto-gcache p)     (vector-ref p 8))
 (define (vm-proto-escapes? p)   (vector-ref p 9))
+(define (vm-proto-tier1-meta p) (vector-ref p 10))
+(define (vm-proto-set-tier1-meta! p m) (vector-set! p 10 m))
+(define (vm-proto-call-count p) (vector-ref p 11))
+(define (vm-proto-set-call-count! p c) (vector-set! p 11 c))
+(define (vm-proto-tier1-entry p) (vector-ref p 12))
+(define (vm-proto-set-tier1-entry! p e) (vector-set! p 12 e))
 
 ;; -----------------------------------------------------------------------
 ;; Whitelisted Host Primitive Table (CWE-829 Prevention)

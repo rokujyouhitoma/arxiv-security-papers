@@ -433,6 +433,132 @@
            (else #f)))
         (else #f))))
 
+(define *vm-tier1-safe-prims*
+  '(+ - * / quotient modulo remainder abs min max
+    = < <= > >= zero? not null? pair? number? integer? exact? exact-integer?
+    boolean? char? string? symbol? vector?
+    car cdr caar cadr cdar cddr
+    eq? eqv? equal?
+    vector-ref vector-length string-ref string-length
+    char->integer integer->char
+    bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift
+    fx+ fx- fx*))
+
+(define (%vm-tier1-expr-list? exprs bound-vars self-name)
+  (let loop ((es exprs))
+    (cond
+      ((null? es) #t)
+      ((not (pair? es)) #f)
+      ((%vm-tier1-self-contained-expr? (car es) bound-vars self-name)
+       (loop (cdr es)))
+      (else #f))))
+
+(define (%vm-tier1-self-contained-expr? expr bound-vars self-name)
+  (cond
+    ((or (number? expr) (boolean? expr) (char? expr) (string? expr) (null? expr))
+     #t)
+    ((symbol? expr)
+     (if (memq expr bound-vars) #t #f))
+    ((not (pair? expr))
+     #f)
+    (else
+     (let ((head (car expr)))
+       (cond
+         ((eq? head 'quote)
+          (and (pair? (cdr expr)) (null? (cddr expr))))
+         ((eq? head 'if)
+          (and (pair? (cdr expr))
+               (pair? (cddr expr))
+               (%vm-tier1-self-contained-expr? (cadr expr) bound-vars self-name)
+               (%vm-tier1-self-contained-expr? (caddr expr) bound-vars self-name)
+               (or (null? (cdddr expr))
+                   (and (pair? (cdddr expr))
+                        (null? (cddddr expr))
+                        (%vm-tier1-self-contained-expr? (cadddr expr) bound-vars self-name)))))
+         ((memq head '(begin and or))
+          (%vm-tier1-expr-list? (cdr expr) bound-vars self-name))
+         ((memq head '(when unless))
+          (and (pair? (cdr expr))
+               (%vm-tier1-self-contained-expr? (cadr expr) bound-vars self-name)
+               (%vm-tier1-expr-list? (cddr expr) bound-vars self-name)))
+         ((eq? head 'cond)
+          (let loop ((cs (cdr expr)))
+            (cond
+              ((null? cs) #t)
+              ((not (pair? cs)) #f)
+              (else
+               (let ((cl (car cs)))
+                 (cond
+                   ((not (pair? cl)) #f)
+                   ((and (pair? (cdr cl)) (eq? (cadr cl) '=>)) #f)
+                   ((eq? (car cl) 'else)
+                    (and (null? (cdr cs))
+                         (%vm-tier1-expr-list? (cdr cl) bound-vars self-name)))
+                   (else
+                    (and (%vm-tier1-self-contained-expr? (car cl) bound-vars self-name)
+                         (%vm-tier1-expr-list? (cdr cl) bound-vars self-name)
+                         (loop (cdr cs))))))))))
+         ((eq? head 'case)
+          (and (pair? (cdr expr))
+               (%vm-tier1-self-contained-expr? (cadr expr) bound-vars self-name)
+               (let loop ((cs (cddr expr)))
+                 (cond
+                   ((null? cs) #t)
+                   ((not (pair? cs)) #f)
+                   (else
+                    (let ((cl (car cs)))
+                      (cond
+                        ((not (pair? cl)) #f)
+                        ((and (pair? (cdr cl)) (eq? (cadr cl) '=>)) #f)
+                        ((eq? (car cl) 'else)
+                         (and (null? (cdr cs))
+                              (%vm-tier1-expr-list? (cdr cl) bound-vars self-name)))
+                        (else
+                         (and (%vm-tier1-expr-list? (cdr cl) bound-vars self-name)
+                              (loop (cdr cs)))))))))))
+         ((eq? head 'let)
+          (if (and (pair? (cdr expr))
+                   (list? (cadr expr))
+                   (pair? (cddr expr)))
+              (let loop ((bs (cadr expr)) (bvars bound-vars))
+                (if (null? bs)
+                    (%vm-tier1-expr-list? (cddr expr) bvars self-name)
+                    (let ((b (car bs)))
+                      (if (and (pair? b)
+                               (symbol? (car b))
+                               (pair? (cdr b))
+                               (null? (cddr b))
+                               (%vm-tier1-self-contained-expr? (cadr b) bound-vars self-name))
+                          (loop (cdr bs) (cons (car b) bvars))
+                          #f))))
+              #f))
+         ((eq? head 'let*)
+          (if (and (pair? (cdr expr))
+                   (list? (cadr expr))
+                   (pair? (cddr expr)))
+              (let loop ((bs (cadr expr)) (bvars bound-vars))
+                (if (null? bs)
+                    (%vm-tier1-expr-list? (cddr expr) bvars self-name)
+                    (let ((b (car bs)))
+                      (if (and (pair? b)
+                               (symbol? (car b))
+                               (pair? (cdr b))
+                               (null? (cddr b))
+                               (%vm-tier1-self-contained-expr? (cadr b) bvars self-name))
+                          (loop (cdr bs) (cons (car b) bvars))
+                          #f))))
+              #f))
+         ((memq head '(set! define lambda case-lambda letrec letrec* let-values let*-values
+                       define-values do call/cc call-with-current-continuation
+                       dynamic-wind guard raise with-exception-handler delay force
+                       values call-with-values eval apply))
+          #f)
+         ((and (symbol? head)
+               (not (memq head bound-vars))
+               (or (eq? head self-name) (memq head *vm-tier1-safe-prims*)))
+          (%vm-tier1-expr-list? (cdr expr) bound-vars self-name))
+         (else #f))))))
+
 (define (%vm-compile-lambda formals body lex glob-env name)
   (let* ((parsed (%vm-parse-formals formals))
          (fixed (car parsed))
@@ -449,7 +575,18 @@
          (norm-body (%vm-normalize-body body glob-env)))
     (%vm-compile-seq child-cs norm-body child-lex #t glob-env)
     (%vm-cstate-emit! child-cs *vm-op-ret*)
-    (%vm-cstate-finish name child-cs)))
+    (let ((proto (%vm-cstate-finish name child-cs)))
+      (if (and (not rest-sym)
+               (not (vm-proto-escapes? proto))
+               (<= arity 8)
+               (symbol? name)
+               (not (eq? name 'lambda)))
+          (let ((body-expr (if (= (length norm-body) 1)
+                               (car norm-body)
+                               (cons 'begin norm-body))))
+            (if (%vm-tier1-self-contained-expr? body-expr fixed name)
+                (vm-proto-set-tier1-meta! proto (list name fixed body-expr)))))
+      proto)))
 
 (define (%vm-compile-expr cs expr lex tail? glob-env)
   (cond
@@ -620,8 +757,18 @@
                  (new-lex (cons new-top (if (null? lex) '() (cdr lex)))))
             (let ev-loop ((bs bindings) (ss slots))
               (if (pair? bs)
-                  (begin
-                    (%vm-compile-expr cs (cadar bs) new-lex #f glob-env)
+                  (let* ((b (car bs))
+                         (bname (car b))
+                         (rhs (cadr b)))
+                    (if (and (pair? rhs)
+                             (eq? (car rhs) 'lambda)
+                             (pair? (cdr rhs))
+                             (pair? (cddr rhs)))
+                        (let* ((proto (%vm-compile-lambda (cadr rhs) (cddr rhs) new-lex glob-env bname))
+                               (pci (%vm-cstate-add-const! cs proto)))
+                          (%vm-cstate-emit! cs *vm-op-closure*)
+                          (%vm-cstate-emit! cs pci))
+                        (%vm-compile-expr cs rhs new-lex #f glob-env))
                     (%vm-emit-lset! cs 0 (car ss))
                     (%vm-cstate-emit! cs *vm-op-pop*)
                     (ev-loop (cdr bs) (cdr ss)))))

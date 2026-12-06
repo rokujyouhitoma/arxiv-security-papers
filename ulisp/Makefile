@@ -2706,7 +2706,7 @@ demo: build/demo_runner.scm
 
 
 # --- Unified Native Runtime Binary: bin/ulisp-jit & bin/ulisp-cng alias (#1028) ---
-build/ulisp_jit_combined.scm: lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/char.scm lib/string.scm lib/port.scm lib/printer.scm lib/reader.scm lib/equality.scm lib/bytevector.scm lib/vector.scm lib/bignum.scm lib/bitwise.scm lib/ieee754.scm lib/promise.scm lib/exception.scm lib/values.scm lib/continuation.scm lib/parameter.scm lib/hashtable.scm lib/comparator.scm lib/format.scm lib/sort.scm lib/box.scm lib/ephemeron.scm lib/gc.scm lib/eval.scm build/compiler_passes.scm vm/lir_interpreter.scm driver/cng_aot_stubs.scm driver/compile_and_go.scm driver/jit.scm
+build/ulisp_jit_combined.scm: lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/char.scm lib/string.scm lib/port.scm lib/printer.scm lib/reader.scm lib/equality.scm lib/bytevector.scm lib/vector.scm lib/bignum.scm lib/bitwise.scm lib/ieee754.scm lib/promise.scm lib/exception.scm lib/values.scm lib/continuation.scm lib/parameter.scm lib/hashtable.scm lib/comparator.scm lib/format.scm lib/sort.scm lib/box.scm lib/ephemeron.scm lib/gc.scm lib/eval.scm vm/bytecode_isa.scm vm/bytecode_compiler.scm vm/bytecode_vm.scm build/compiler_passes.scm vm/lir_interpreter.scm driver/cng_aot_stubs.scm driver/compile_and_go.scm driver/jit.scm
 	@mkdir -p build
 	cat $^ > $@
 
@@ -2816,7 +2816,7 @@ test_unified_jit_toggle: bin/ulisp-jit bin/ulisp-cng
 	@if ./bin/ulisp-jit --unknown-flag >/dev/null 2>&1; then exit 1; fi
 	@if ./bin/ulisp-jit --mode=invalid -e "1" >/dev/null 2>&1; then exit 1; fi
 	@EXPR="(let loop ((i 0) (s 0)) (if (< i 10) (loop (+ i 1) (+ s i)) s))"; \
-	for FLAGS in "--no-jit -q" "--jit=off -q" "--mode=eval -q" "--jit -q" "--jit=on -q" "--mode=trace -q" "--mode=cng -q"; do \
+	for FLAGS in "--no-jit -q" "--jit=off -q" "--mode=eval -q" "--jit -q" "--jit=on -q" "--mode=trace -q" "--mode=cng -q" "--mode=tiered -q"; do \
 		RES="$$(./bin/ulisp-jit $$FLAGS -e "$$EXPR")"; \
 		test "$$RES" = "45" || { echo "FAIL: $$FLAGS returned $$RES"; exit 1; }; \
 	done; \
@@ -2831,11 +2831,22 @@ test_unified_jit_toggle: bin/ulisp-jit bin/ulisp-cng
 	echo "$$OUT_CNG" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG stats"; exit 1; }; \
 	OUT_CNG_ALIAS="$$(./bin/ulisp-cng -e "$$EXPR")"; \
 	echo "$$OUT_CNG_ALIAS" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG alias stats"; exit 1; }; \
+	OUT_TIERED_STARTUP="$$(./bin/ulisp-jit --mode=tiered -e "42")"; \
+	echo "$$OUT_TIERED_STARTUP" | grep -q "=> Result: 42" || { echo "FAIL: tiered startup did not return 42: $$OUT_TIERED_STARTUP"; exit 1; }; \
+	echo "$$OUT_TIERED_STARTUP" | grep -q "\[Tiered JIT Stats\]" || { echo "FAIL: missing Tiered JIT Stats on startup"; exit 1; }; \
+	echo "$$OUT_TIERED_STARTUP" | grep -q "promotions=0" || { echo "FAIL: expected promotions=0 on startup: $$OUT_TIERED_STARTUP"; exit 1; }; \
+	echo "$$OUT_TIERED_STARTUP" | grep -q "code-bytes=0" || { echo "FAIL: expected code-bytes=0 on startup: $$OUT_TIERED_STARTUP"; exit 1; }; \
+	OUT_TIERED_HOT="$$(./bin/ulisp-jit --mode=tiered --tier1-threshold=8 -e "(letrec ((f (lambda (n) (if (< n 2) n (+ (f (- n 1)) (f (- n 2))))))) (f 20))")"; \
+	echo "$$OUT_TIERED_HOT" | grep -q "=> Result: 6765" || { echo "FAIL: tiered hot fib(20) did not return 6765: $$OUT_TIERED_HOT"; exit 1; }; \
+	echo "$$OUT_TIERED_HOT" | grep -q "\[Tiered JIT Stats\]" || { echo "FAIL: missing Tiered JIT Stats on hot path"; exit 1; }; \
+	echo "$$OUT_TIERED_HOT" | grep -q "promotions=1" || { echo "FAIL: expected promotions=1 on hot fib(20): $$OUT_TIERED_HOT"; exit 1; }; \
 	LOOP100K="(let loop ((i 0) (acc 0)) (if (= i 100000) acc (loop (+ i 1) (+ acc i))))"; \
 	RES_L100K_NJ="$$(./bin/ulisp-jit --no-jit -q -e "$$LOOP100K")"; \
 	test "$$RES_L100K_NJ" = "4999950000" || { echo "FAIL: --no-jit loop_100k returned $$RES_L100K_NJ"; exit 1; }; \
 	RES_L100K_TR="$$(./bin/ulisp-jit --mode=trace -q -e "$$LOOP100K")"; \
 	test "$$RES_L100K_TR" = "4999950000" || { echo "FAIL: --mode=trace loop_100k returned $$RES_L100K_TR"; exit 1; }; \
+	RES_L100K_TIERED="$$(./bin/ulisp-jit --mode=tiered -q -e "$$LOOP100K")"; \
+	test "$$RES_L100K_TIERED" = "4999950000" || { echo "FAIL: --mode=tiered loop_100k returned $$RES_L100K_TIERED"; exit 1; }; \
 	CAP_EXPR="(let loop ((i 0) (fns (quote ()))) (if (= i 5) (map (lambda (f) (f)) fns) (loop (+ i 1) (cons (lambda () i) fns))))"; \
 	RES_CAP_NJ="$$(./bin/ulisp-jit --no-jit -q -e "$$CAP_EXPR")"; \
 	test "$$RES_CAP_NJ" = "(4 3 2 1 0)" || { echo "FAIL: --no-jit closure capture returned $$RES_CAP_NJ"; exit 1; }; \

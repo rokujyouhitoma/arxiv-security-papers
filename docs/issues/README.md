@@ -8,7 +8,6 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1031** | 真の階層型 JIT（Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブ昇格）実装 | Feature | In Progress | [1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md](1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md) |
 | **1032** | ULisp CNG モードの R7RS 適合率向上（666/923 → 830+/923） | Feature | In Progress | [1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md](1032-raise-ulisp-cng-r7rs-conformance-via-stdlib-macros-and-ssot-fallback.md) |
 | **1036** | R7RS Phase R3: 局所マクロ（`let-syntax` / `letrec-syntax`）および動的 `define-record-type` の展開接続 | Feature | In Progress | [1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md](1036-enable-dynamic-let-syntax-letrec-syntax-and-define-record-type.md) |
 | **1037** | R7RS Phase R4: 数値塔述語・例外ハンドラ／型述語・`delay`/`force`・循環 `list?` のエッジケース修正 | Feature | New | [1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md](1037-fix-r7rs-number-tower-exceptions-promises-and-cyclic-list-edge-cases.md) |
@@ -32,6 +31,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1031** | 真の階層型 JIT（Tier-0 バイトコード VM → Tier-1 CNG W^X ネイティブ昇格）実装 | Feature | 2026-12-06 | [1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md](closed/1031-implement-tiered-jit-from-bytecode-vm-to-cng-native.md) |
 | **1033** | `ulisp-jit --no-jit`（`eval-core-anf`）長時間ループ耐性強化と TCO 環境フレーム再利用 | Feature | 2026-12-06 | [1033-eliminate-no-jit-eval-core-anf-loop-timeout-and-add-tco-reuse.md](closed/1033-eliminate-no-jit-eval-core-anf-loop-timeout-and-add-tco-reuse.md) |
 | **1035** | R7RS Phase R2: R7RS Reader（`#true`/`#false` 境界・datum ラベル）＆ Unicode 文字・文字列ケース折りたたみ強化 | Feature | 2026-12-06 | [1035-enhance-r7rs-reader-datum-labels-and-unicode-char-string-folding.md](closed/1035-enhance-r7rs-reader-datum-labels-and-unicode-char-string-folding.md) |
 | **1034** | R7RS Phase R1: 既存 stdlib 手続きの `eval` / `eval-core-anf` 環境バインディング一括補完＆省略可能引数対応 | Feature | 2026-12-06 | [1034-export-r7rs-stdlib-bindings-and-optional-args-to-eval-core-anf.md](closed/1034-export-r7rs-stdlib-bindings-and-optional-args-to-eval-core-anf.md) |
