@@ -2700,6 +2700,23 @@
   init-default-pass-registry!
   run-registered-pass
   run-c99-o2-fixpoint-pipeline
+  expand-macros-in-forms-with-env
+  *frontend-default-macro-fuel*
+  make-frontend-env
+  frontend-env?
+  frontend-env-mode
+  frontend-env-macros
+  frontend-env-set-macros!
+  frontend-env-imports
+  frontend-env-add-import!
+  frontend-env-r7rs-env
+  frontend-env-set-r7rs-env!
+  frontend-env-fuel-limit
+  frontend-env-seed-macros!
+  frontend-validate-import-spec!
+  frontend-validate-forms-imports!
+  r7rs-frontend-compile-to-core-anf
+  compile-forms-to-core-anf
   picopass-split-list
   *sbi-magic-0*
   *sbi-magic-1*

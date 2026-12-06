@@ -242,6 +242,23 @@
   run-registered-pass
   lvn-all
   anf-all
+  expand-macros-in-forms-with-env
+  *frontend-default-macro-fuel*
+  make-frontend-env
+  frontend-env?
+  frontend-env-mode
+  frontend-env-macros
+  frontend-env-set-macros!
+  frontend-env-imports
+  frontend-env-add-import!
+  frontend-env-r7rs-env
+  frontend-env-set-r7rs-env!
+  frontend-env-fuel-limit
+  frontend-env-seed-macros!
+  frontend-validate-import-spec!
+  frontend-validate-forms-imports!
+  r7rs-frontend-compile-to-core-anf
+  compile-forms-to-core-anf
   reset-last-resolved-scope-tree!
   reset-cfa-state!
   cfa-analyze-program

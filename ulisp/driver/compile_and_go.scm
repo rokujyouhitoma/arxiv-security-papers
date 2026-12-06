@@ -45,15 +45,19 @@
 ;;; -----------------------------------------------------------------------
 
 ;; Session record (tagged list with boxed mutable cells for ULisp AOT safety):
-;; (%cng-session r7rs-env cache-box hits-box misses-box bytes-box heap-box)
+;; (%cng-session r7rs-env cache-box hits-box misses-box bytes-box heap-box fenv)
 (define (cng-make-session)
-  (list '%cng-session
-        (case-a-make-r7rs-env '() #t 'cng-repl)
-        (cons '() '())
-        (cons 0 '())
-        (cons 0 '())
-        (cons 0 '())
-        (cons #f '())))
+  (let ((renv (case-a-make-r7rs-env '() #t 'cng-repl))
+        (fenv (make-frontend-env 'dynamic-incremental)))
+    (frontend-env-set-r7rs-env! fenv renv)
+    (list '%cng-session
+          renv
+          (cons '() '())
+          (cons 0 '())
+          (cons 0 '())
+          (cons 0 '())
+          (cons #f '())
+          fenv)))
 
 (define (cng-session? obj)
   (and (pair? obj) (eq? (car obj) '%cng-session)))
@@ -64,6 +68,9 @@
 (define (%cng-session-misses-box s) (car (cddddr s)))
 (define (%cng-session-bytes-box s) (cadr (cddddr s)))
 (define (%cng-session-heap-box s) (caddr (cddddr s)))
+(define (%cng-session-fenv s)
+  (let ((tail (cdddr (cddddr s))))
+    (if (pair? tail) (car tail) #f)))
 
 (define (cng-session-stats s)
   (list (cons 'cache-entries (length (car (%cng-session-cache-box s))))
@@ -139,12 +146,8 @@
 ;;; 2. In-Memory Scheme -> LIR -> x86-64 Machine Code Bytevector Pipeline
 ;;; -----------------------------------------------------------------------
 
-(define (%cng-compile-to-asm-lines wrapped-expr gc-mode)
-  (let* ((ast0 (rewrite-top-level (list wrapped-expr)))
-         (ast1 (desugar-all ast0))
-         (ast1b (scope-resolve-all ast1))
-         (ast2 (cp0-optimize ast1b))
-         (ast3 (anf-all ast2))
+(define (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode fenv)
+  (let* ((ast3 (r7rs-frontend-compile-to-core-anf (list wrapped-expr) fenv))
          (ast4 (closure-convert ast3))
          (scheme-lir (generate-lir ast4))
          (lines-box (vector '()))
@@ -168,13 +171,19 @@
     (set-car! *emit-structured-mode* prev-sm)
     (list scheme-lir (reverse (vector-ref lines-box 0)))))
 
-(define (%cng-compile-to-x86-bytevector wrapped-expr)
-  (let* ((res (%cng-compile-to-asm-lines wrapped-expr 'all))
+(define (%cng-compile-to-asm-lines wrapped-expr gc-mode)
+  (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode #f))
+
+(define (%cng-compile-to-x86-bytevector-with-fenv wrapped-expr fenv)
+  (let* ((res (%cng-compile-to-asm-lines-with-fenv wrapped-expr 'all fenv))
          (scheme-lir (car res))
          (asm-lines (cadr res))
          (assembled (assemble-x86-lines asm-lines))
          (text-bv (car assembled)))
     (list scheme-lir text-bv)))
+
+(define (%cng-compile-to-x86-bytevector wrapped-expr)
+  (%cng-compile-to-x86-bytevector-with-fenv wrapped-expr #f))
 
 (define (%cng-copy-bv-to-raw! dst-ptr dst-off bv)
   (let ((n (bytevector-length bv)))
@@ -239,7 +248,7 @@
                             (or changed? (not (eq? expanded next-needed)))))
                     (loop (cdr bs) next-needed changed?))))))))
 
-(define (%cng-compile-native-slab expr env-alist)
+(define (%cng-compile-native-slab-with-fenv expr env-alist fenv)
   (let* ((filtered-env (%cng-filter-env-alist expr env-alist))
          (wrapped (if (null? filtered-env)
                       expr
@@ -247,7 +256,7 @@
          (flushed (list 'let (list (list '__cng_r wrapped))
                         '(flush-output-port)
                         '__cng_r))
-         (comp (%cng-compile-to-asm-lines flushed 'none))
+         (comp (%cng-compile-to-asm-lines-with-fenv flushed 'none fenv))
          (asm-lines (cadr comp))
          (probe (assemble-x86-lines-at-base asm-lines 'measure))
          (rx-len (list-ref probe 5))
@@ -303,6 +312,9 @@
                                   heap-limit-off
                                   final-r12-off)))))))))))
 
+(define (%cng-compile-native-slab expr env-alist)
+  (%cng-compile-native-slab-with-fenv expr env-alist #f))
+
 (define (%cng-exec-native-slab! session payload)
   (let* ((hooks (car *cng-host-heap-hooks*))
          (slab-ptr (list-ref payload 1))
@@ -351,15 +363,22 @@
                             (set-car! (cdr hs) aligned-r12))))
                   val)))))))
 
-(define (%cng-compile-expr-in-memory expr env-alist pc)
+(define (%cng-compile-expr-in-memory-with-fenv expr env-alist pc fenv)
   (let* ((wrapped (if (null? env-alist)
                       expr
                       (case-a-wrap-env-bindings expr env-alist)))
-         (x86-res (%cng-compile-to-x86-bytevector wrapped))
+         (x86-res (%cng-compile-to-x86-bytevector-with-fenv wrapped fenv))
          (scheme-lir (car x86-res))
          (text-bv (cadr x86-res))
          (jit-buf (install-jit-machine-code! pc scheme-lir text-bv))
-         (residual (stage-poly-lower wrapped '())))
+         (scoped-prog (scope-resolve-all (desugar-all (rewrite-top-level (list wrapped)))))
+         (scoped-expr (if (and (pair? scoped-prog)
+                               (eq? (car scoped-prog) '%program)
+                               (pair? (cdr scoped-prog))
+                               (pair? (cddr scoped-prog)))
+                          (caddr scoped-prog)
+                          scoped-prog))
+         (residual (stage-poly-lower scoped-expr '())))
     (if (stage-csp-error? residual)
         (list '%cng-error
               (make-case-a-error (stage-csp-error-reason residual)
@@ -367,6 +386,9 @@
                                  residual))
         (let ((vm-lir (case-a-lower-residual-to-lir-program residual)))
           (list '%cng-compiled vm-lir text-bv jit-buf pc)))))
+
+(define (%cng-compile-expr-in-memory expr env-alist pc)
+  (%cng-compile-expr-in-memory-with-fenv expr env-alist pc #f))
 
 ;;; -----------------------------------------------------------------------
 ;;; 3. Instant Execution Engine & REPL Session Entrypoints
@@ -386,9 +408,20 @@
               (cons 'wx-status 'none)
               (cons 'lir-prog #f)
               (cons 'machine-code #f))
+        (if (and (pair? expr) (eq? (car expr) 'import))
+            (let ((fenv (%cng-session-fenv session)))
+              (frontend-validate-forms-imports! (list expr))
+              (if fenv
+                  (let iloop ((isets (cdr expr)))
+                    (if (pair? isets)
+                        (begin
+                          (frontend-env-add-import! fenv (car isets))
+                          (iloop (cdr isets))))))
+              (%cng-make-stats #t #f 0 'none #f #f))
         (if (and (pair? expr)
                  (memq (car expr) '(define define-syntax set!)))
-            (let* ((handled-expr
+            (let* ((fenv (%cng-session-fenv session))
+                   (handled-expr
                     (if (and (car *cng-native-exec-enabled*)
                              (eq? (car expr) 'define)
                              (pair? (cdr expr))
@@ -408,12 +441,19 @@
                                         rhs-val
                                         (list 'quote rhs-val)))))
                         expr))
+                   (_seed-syn (if (and fenv
+                                       (not (case-a-error? handled-expr))
+                                       (pair? handled-expr)
+                                       (eq? (car handled-expr) 'define-syntax))
+                                  (frontend-env-seed-macros! fenv (list handled-expr))
+                                  #f))
                    (top-res (if (case-a-error? handled-expr)
                                 handled-expr
                                 (case-a-handle-mutable-top-form
                                  handled-expr r7rs-env 'tier3-vm *ctfe-default-step-limit* *ctfe-default-depth-limit*))))
               (%cng-make-stats top-res #f 0 'none #f #f))
-            (let* ((expanded (case-a-r7rs-env-expand-macros expr r7rs-env))
+            (let* ((fenv (%cng-session-fenv session))
+                   (expanded (case-a-r7rs-env-expand-macros expr r7rs-env))
                    (raw-env-alist (case-a-r7rs-env->alist r7rs-env))
                    (env-alist (if (car *cng-native-exec-enabled*)
                                   (%cng-filter-env-alist expanded raw-env-alist)
@@ -427,7 +467,7 @@
                         (set-car! (%cng-session-hits-box session)
                                   (+ (car (%cng-session-hits-box session)) 1))
                         (%cng-make-stats val #t (bytevector-length text-bv) *JIT-BUFFER-STATUS-EXECUTABLE* #f text-bv))
-                      (let ((compiled (%cng-compile-native-slab expanded env-alist)))
+                      (let ((compiled (%cng-compile-native-slab-with-fenv expanded env-alist fenv)))
                         (if (eq? (car compiled) '%cng-error)
                             (%cng-make-stats (cadr compiled) #f 0 'none #f #f)
                             (let* ((text-bv (list-ref compiled 4))
@@ -448,7 +488,7 @@
                                   (+ (car (%cng-session-hits-box session)) 1))
                         (%cng-make-stats val #t (bytevector-length text-bv) (jit-buffer-status jit-buf) vm-lir text-bv))
                       (let* ((pc (%cng-next-pc!))
-                             (compiled (%cng-compile-expr-in-memory expanded env-alist pc)))
+                             (compiled (%cng-compile-expr-in-memory-with-fenv expanded env-alist pc fenv)))
                         (if (eq? (car compiled) '%cng-error)
                             (%cng-make-stats (cadr compiled) #f 0 'none #f #f)
                             (let* ((vm-lir (cadr compiled))
@@ -461,7 +501,7 @@
                               (set-car! (%cng-session-bytes-box session)
                                         (+ (car (%cng-session-bytes-box session)) code-len))
                               (%cng-cache-insert! session cache-key compiled)
-                              (%cng-make-stats val #f code-len (jit-buffer-status jit-buf) vm-lir text-bv)))))))))))
+                              (%cng-make-stats val #f code-len (jit-buffer-status jit-buf) vm-lir text-bv))))))))))))
 
 (define (cng-eval! session expr . opt-opts)
   (let* ((opts (if (pair? opt-opts) (car opt-opts) '()))

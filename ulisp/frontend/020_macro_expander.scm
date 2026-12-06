@@ -588,10 +588,10 @@
        (safe-macro-expand-list expanded macro-table)))))
 
 
-(define (expand-macros-in-forms forms)
-  (let loop ((fs forms) (macro-table '()) (res '()))
+(define (expand-macros-in-forms-with-env forms init-macro-table)
+  (let loop ((fs forms) (macro-table (if (pair? init-macro-table) init-macro-table '())) (res '()))
     (if (null? fs)
-        (reverse res)
+        (cons (reverse res) macro-table)
         (let ((f (car fs)))
           (cond
             ((ast-has-span? f)
@@ -621,4 +621,7 @@
             (else
              (let ((exp-f (macro-expand-all f macro-table)))
                (loop (cdr fs) macro-table (cons exp-f res)))))))))
+
+(define (expand-macros-in-forms forms)
+  (car (expand-macros-in-forms-with-env forms '())))
 

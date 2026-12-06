@@ -181,7 +181,10 @@
                       m))))))))
 
 (define (cng-seed-r7rs-core! sess)
-  (let ((env (%cng-session-env sess)))
+  (let ((env (%cng-session-env sess))
+        (fenv (%cng-session-fenv sess)))
+    (if fenv
+        (frontend-env-seed-macros! fenv *cng-r7rs-core-prelude*))
     (let loop ((fs *cng-r7rs-core-prelude*))
       (if (pair? fs)
           (begin

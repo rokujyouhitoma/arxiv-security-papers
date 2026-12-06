@@ -128,6 +128,7 @@ FRONTEND_PASSES = frontend/frontend_lang.scm \
                   frontend/050_cp0.scm \
                   frontend/060_lvn.scm \
                   frontend/070_anf.scm \
+                  frontend/072_r7rs_frontend_ssot.scm \
                   frontend/080_annotator.scm \
                   frontend/090_rtyper.scm \
                   frontend/100_contify.scm \

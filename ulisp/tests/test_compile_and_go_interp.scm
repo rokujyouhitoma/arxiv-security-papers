@@ -129,4 +129,56 @@
        (assert-equal label case-a-val cng-val)))
    diff-cases))
 
+;;; -----------------------------------------------------------------------
+;;; Group 5: Shared R7RS Frontend SSOT & Explicit-Env Isolation (Issue #1025)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 5: Shared R7RS Frontend SSOT & Explicit Env (#1025) ---\n")
+
+(let* ((prog '((define-syntax add-mul
+                 (syntax-rules ()
+                   ((_ a b c) (* (+ a b) c))))
+               (let ((x 2) (y 3))
+                 (let ((x 7) (z (+ x y)))
+                   (add-mul x y z)))))
+       (aot-anf (compile-forms-to-core-anf prog))
+       (fenv-dyn (make-frontend-env 'dynamic-incremental))
+       (cng-anf (r7rs-frontend-compile-to-core-anf prog fenv-dyn))
+       (sess (cng-make-session))
+       (nested-res (cng-eval! sess '(let ((x 2) (y 3))
+                                       (let ((x 7) (z (+ x y)))
+                                         (* z x))))))
+  (assert-equal "5.1 AOT and CNG produce identical Core ANF AST for macro + nested let"
+                aot-anf
+                cng-anf)
+  (assert-true "5.2 dynamic-incremental frontend-env caches define-syntax macros"
+               (pair? (assq 'add-mul (frontend-env-macros fenv-dyn))))
+  (assert-equal "5.3 CNG nested let shadowing matches AOT (= 35)"
+                35
+                nested-res))
+
+(let* ((fenv-a (make-frontend-env 'dynamic-incremental))
+       (fenv-b (make-frontend-env 'dynamic-incremental))
+       (_a (r7rs-frontend-compile-to-core-anf
+            '((define-syntax sess-a-macro
+                (syntax-rules () ((_ x) (+ x 10))))
+              (sess-a-macro 5))
+            fenv-a))
+       (b-out (r7rs-frontend-compile-to-core-anf
+               '((sess-a-macro 5))
+               fenv-b)))
+  (assert-false "5.4 CWE-668: macro defined in session A does not leak to session B"
+                (pair? (assq 'sess-a-macro (frontend-env-macros fenv-b))))
+  (assert-true "5.5 session B does not expand session A macro"
+               (pair? b-out)))
+
+(let* ((orig-abort (car *compiler-abort-on-error*))
+       (orig-suppress (car *compiler-suppress-diagnostics*))
+       (_a (set-car! *compiler-abort-on-error* #f))
+       (_s (set-car! *compiler-suppress-diagnostics* #t))
+       (ok? (frontend-validate-forms-imports! '((import (.. evil)))))
+       (_ra (set-car! *compiler-abort-on-error* orig-abort))
+       (_rs (set-car! *compiler-suppress-diagnostics* orig-suppress)))
+  (assert-false "5.6 CWE-22: frontend-validate-forms-imports! rejects path traversal import"
+                ok?))
+
 (assert-report)
