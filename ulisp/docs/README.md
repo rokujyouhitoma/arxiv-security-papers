@@ -46,20 +46,24 @@ ulisp/docs/
    - 末尾呼出最適化（TCO: Tail-Call Optimization）と直接ジャンプ変換
    - ベアメタル・システムコール直発行（`%syscall`）と libc 依存ゼロ設計
 
-### 2. 開発・検証・ビルド手順書 (`guide_*.md`)
+### 2. 開発・検証・ビルド手順書 (`guide_*.md` / クイックリファレンス)
 
-1. **[クロスプラットフォーム・コンパイル＆ビルド手順書 (macOS / Linux / BSD)](guide_portable_build.md)** (`guide_portable_build.md`)
+1. **[AI・開発者クイックリファレンス](dev_cheatsheet.md)** (`dev_cheatsheet.md`)
+   - `RUN_SCHEME` 実行コマンド・`MODULAR_MODULES` ビルド依存・`musl`/Lua 環境変数
+   - C99 最適化ゲーティング・セルフホスト制約チェックリスト
+   - `check_scheme_no_diff` / `test_fast` / `--dump-after` / `--fn` / `--disable-pass` 診断ゲート一覧
+2. **[クロスプラットフォーム・コンパイル＆ビルド手順書 (macOS / Linux / BSD)](guide_portable_build.md)** (`guide_portable_build.md`)
    - Portable C バックエンド (`backend/160_backend_c.scm`) の利用方法
    - macOS (Apple Silicon / Intel Mac) および Linux/BSD でのビルド・実行手順
    - `(!target c)` ディレクティブによる C99 生成と Clang/GCC ネイティブバイナリ作成
-2. **[テストおよび検証ガイド](guide_testing.md)** (`guide_testing.md`)
+3. **[テストおよび検証ガイド](guide_testing.md)** (`guide_testing.md`)
    - パス別単体テスト（`tests/test_passes.scm`, `tests/passes/`）
    - インクリメンタル E2E テスト（Phase 1〜7 / `test.sh`）
    - 3 段階ブートストラップ不動点検証（`diff stage2.s stage3.s == 0` / `bootstrap.sh`）
    - ファーストクラス継続 & dynamic-wind テスト（`test_call_cc.scm`）
    - Mytkowicz バイアス排除 差分テスト（`tools/differential_test_ulisp.py`）
    - 階層化 LIR 単体テスト（`test_lir.sh` & `test_backend.sh`）
-3. **[3-Stage Bootstrap & 不動点自動検証プロトコル仕様書](guide_bootstrap.md)** (`guide_bootstrap.md`)
+4. **[3-Stage Bootstrap & 不動点自動検証プロトコル仕様書](guide_bootstrap.md)** (`guide_bootstrap.md`)
    - META II および不動点理論に基づくコンパイラ自己ホスト性（Self-Hosting）の数学的証明
    - Stage 0（シード）→ Stage 1 → Stage 2 → Stage 3 パイプライン
    - `make -C ulisp bootstrap_verify` ワンコマンド自動検証と bit-for-bit 完全一致判定

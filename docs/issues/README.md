@@ -10,13 +10,13 @@
 | **975** | 継続化（Contification）の相互再帰・複数束縛 letrec 拡張および Flonum 関数間アンボックス化強化 | Feature | New | [975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md](975-extend-contification-for-mutual-recursion-and-interprocedural-flonum-unboxing.md) |
 | **977** | 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 | Feature | New | [977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md](977-implement-speculative-loop-unswitching-and-bounds-tag-check-elimination.md) |
 | **978** | 高水準リスト・ストリーム融合（Loop Fusion / Deforestation）パスの導入 | Feature | New | [978-implement-list-and-stream-loop-fusion-deforestation-pass.md](978-implement-list-and-stream-loop-fusion-deforestation-pass.md) |
-| **1004** | AI 向け ULisp 開発クイックリファレンス（ulisp/docs/dev_cheatsheet.md）の整備 | Docs | New | [1004-create-ulisp-ai-developer-cheatsheet.md](1004-create-ulisp-ai-developer-cheatsheet.md) |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1004** | AI 向け ULisp 開発クイックリファレンス（ulisp/docs/dev_cheatsheet.md）の整備 | Docs | 2026-12-06 | [1004-create-ulisp-ai-developer-cheatsheet.md](closed/1004-create-ulisp-ai-developer-cheatsheet.md) |
 | **1003** | コンパイラ標準診断・バイセクトオプション（--dump-after / --fn / --disable-pass）の実装 | Feature | 2026-12-06 | [1003-add-compiler-pass-dump-and-disable-bisect-flags.md](closed/1003-add-compiler-pass-dump-and-disable-bisect-flags.md) |
 | **1002** | 10秒「Scheme モード無影響（Zero-Diff）ゲート」（check_scheme_no_diff）の新設 | Feature | 2026-12-06 | [1002-add-scheme-mode-zero-diff-fast-gate.md](closed/1002-add-scheme-mode-zero-diff-fast-gate.md) |
 | **1001** | make -C ulisp test の階層化（test_fast 1〜2分 Fail-Fast スイート新設 ＆ -j4 並列実行化） | Feature | 2026-12-06 | [1001-add-tiered-test-fast-and-parallel-test-execution.md](closed/1001-add-tiered-test-fast-and-parallel-test-execution.md) |
