@@ -1178,6 +1178,7 @@
     (pass-030-desugar . "pass-030-desugar")
     (pass-035-scope-resolve . "pass-035-scope-resolve")
     (pass-048-inline . "pass-048-inline")
+    (pass-049-loop-fusion . "pass-049-loop-fusion")
     (pass-050-cp0 . "pass-050-cp0")
     (pass-060-lvn . "pass-060-lvn")
     (pass-070-anf . "pass-070-anf")
@@ -1189,6 +1190,7 @@
     (pass-120-alias-escape . "pass-120-alias-escape")
     (pass-121-sra . "pass-121-sra")
     (pass-130-lir . "pass-130-lir")
+    (pass-132a5-mir-loop-unswitch-bce . "pass-132a5-mir-loop-unswitch-bce")
     (pass-128-lir-branch-fusion . "pass-128-lir-branch-fusion")
     (pass-133-lir-peephole . "pass-133-lir-peephole")
     (pass-140-backend-x86-64 . "pass-140-backend-x86-64")
@@ -2021,6 +2023,7 @@
 
 (define (frontend-fixpoint-pass-id? id)
   (or (eq? id 'pass-048-inline)
+      (eq? id 'pass-049-loop-fusion)
       (eq? id 'pass-050-cp0)
       (eq? id 'pass-060-lvn)))
 
@@ -2038,7 +2041,7 @@
             (cand-ids (cond
                         ((<= opt 0) '())
                         ((= opt 1) '(pass-048-inline pass-050-cp0))
-                        (else '(pass-048-inline pass-050-cp0 pass-060-lvn))))
+                        (else '(pass-048-inline pass-049-loop-fusion pass-050-cp0 pass-060-lvn))))
             (active-ids (filter (lambda (id)
                                   (and (pass-registered? id)
                                        (not (memq id disabled))))
@@ -2098,6 +2101,7 @@
     pass-035-scope-resolve
     pass-040-analysis
     pass-048-inline
+    pass-049-loop-fusion
     pass-050-cp0
     pass-060-lvn
     pass-070-anf
@@ -2114,6 +2118,7 @@
     pass-132a-mir-sccp
     pass-132a2-mir-gvn
     pass-132a4-mir-licm
+    pass-132a5-mir-loop-unswitch-bce
     pass-132a3-mir-adce
     pass-132b-lower-mir-to-mach
     pass-128-lir-branch-fusion
@@ -2134,6 +2139,7 @@
     pass-132a-mir-sccp
     pass-132a2-mir-gvn
     pass-132a4-mir-licm
+    pass-132a5-mir-loop-unswitch-bce
     pass-132a3-mir-adce
     pass-132b-lower-mir-to-mach))
 
@@ -2216,6 +2222,9 @@
     (make-pass-descriptor 'pass-048-inline "General Inliner and Beta-Reduction" 'frontend 1
       (lambda (forms) (frontend-inline-pass forms)) #f 'L_core 'L_core '(pass-030-desugar) #f))
   (register-pass!
+    (make-pass-descriptor 'pass-049-loop-fusion "List and Stream Loop Fusion / Deforestation" 'frontend 2
+      (lambda (forms) (loop-fusion-optimize forms)) #f 'L_core 'L_core '(pass-030-desugar) #f))
+  (register-pass!
     (make-pass-descriptor 'pass-050-cp0 "CP0 Source Optimization" 'frontend 1
       (lambda (forms) (cp0-optimize forms)) #f 'L_core 'L_core '(pass-030-desugar) #f))
   (register-pass!
@@ -2281,6 +2290,11 @@
       (list ':requires '(cfg-dominators loop-info)
             ':preserves '(cfg-dominators)
             ':invalidates '(loop-info variable-liveness reaching-defs alias-sets))))
+  (register-pass!
+    (make-pass-descriptor-with-opts 'pass-132a5-mir-loop-unswitch-bce "MIR SSA Loop Unswitching and Bounds Check Elimination" 'middle 2
+      (lambda (mir) (mir-ssa-loop-unswitch-bce-optimize mir)) 'mir-ssa 'L_mir_ssa 'L_mir_ssa '(pass-132-mir-ssa) #f
+      (list ':requires '(cfg-dominators loop-info)
+            ':invalidates '(cfg-dominators loop-info variable-liveness))))
   (register-pass!
     (make-pass-descriptor-with-opts 'pass-132a3-mir-adce "MIR SSA Aggressive Dead Code Elimination" 'middle 2
       (lambda (mir) (mir-ssa-adce-optimize mir)) 'mir-ssa 'L_mir_ssa 'L_mir_ssa '(pass-132-mir-ssa) #f

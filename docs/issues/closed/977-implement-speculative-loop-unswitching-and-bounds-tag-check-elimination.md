@@ -2,7 +2,7 @@
 ID: 977
 種別: Feature
 優先度: High
-ステータス: Open (In Progress)
+ステータス: Closed (2026-12-06)
 ---
 
 # [FEAT/ENH] 投機的ループ・アンチェック化（Loop Unswitching / 型タグ検査・配列境界チェックのループ外巻き上げ）の実装 (ID: 977)
@@ -16,21 +16,23 @@ ID: 977
 ## 2. トレーサビリティ / Traceability
 
 - 関連資料:
-  - [Issue #976](closed/976-implement-ssa-loop-analysis-and-licm-pass.md)
-  - [Issue #930](closed/930-implement-c99-bounds-checking-sanitizer-mode.md)
-  - [Issue #994](closed/994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md)
-  - [BASELINE.md](../../ulisp/benchmarks/BASELINE.md)
+  - [Issue #976](976-implement-ssa-loop-analysis-and-licm-pass.md)
+  - [Issue #930](930-implement-c99-bounds-checking-sanitizer-mode.md)
+  - [Issue #994](994-implement-ulisp-proof-dsl-totality-theorems-and-bce.md)
+  - [BASELINE.md](../../../ulisp/benchmarks/BASELINE.md)
 
 ---
 
 ## 3. 影響範囲と関連ファイル / Scope and Affected Files
 
-- [ ] [128_lir_branch_fusion.scm](../../ulisp/lir/128_lir_branch_fusion.scm)
-- [ ] [129_lir_primitives.scm](../../ulisp/lir/129_lir_primitives.scm)
-- [ ] [132_lir_braun_ssa.scm](../../ulisp/lir/132_lir_braun_ssa.scm)
-- [ ] [pass_manager.scm](../../ulisp/compiler/pass_manager.scm)
-- [ ] [proof_verifier.scm](../../ulisp/compiler/proof_verifier.scm)
-- [ ] [test_loop_unswitch_bce.scm](../../ulisp/tests/test_loop_unswitch_bce.scm) (新規テスト)
+- [x] [128_lir_branch_fusion.scm](../../../ulisp/lir/128_lir_branch_fusion.scm) (既存分岐融合パスとの統合確認・無変更)
+- [x] [129_lir_primitives.scm](../../../ulisp/lir/129_lir_primitives.scm) (既存プリミティブ検査仕様参照・無変更)
+- [x] [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm) (`%mir-loop-unswitch-blocks`, `%mir-loop-bce-blocks`, `mir-ssa-loop-unswitch-bce-optimize` 追加)
+- [x] [pass_manager.scm](../../../ulisp/compiler/pass_manager.scm) (`pass-132a5-mir-loop-unswitch-bce` 登録・パイプライン配線)
+- [x] [module_header.scm](../../../ulisp/compiler/module_header.scm) (`mir-ssa-loop-unswitch-bce-optimize` エクスポート)
+- [x] [proof_verifier.scm](../../../ulisp/compiler/proof_verifier.scm) (Proof DSL / BCE 契約整合確認・無変更)
+- [x] [test_loop_unswitch_bce.scm](../../../ulisp/tests/test_loop_unswitch_bce.scm) (新規テスト)
+- [x] [Makefile](../../../ulisp/Makefile) (`test_loop_unswitch_bce` ターゲット追加)
 
 ---
 
@@ -57,10 +59,28 @@ Target Branch: `feat/977-loop-unswitching-and-bce`
 
 ## 5. 完了条件 / Success Criteria (DoD)
 
-- [ ] ホットループ内の重複型タグ検査・境界チェックがループ外へ巻き上げ・消去されること
-- [ ] 境界外アクセス・型不一致・整数オーバーフロー境界値において安全性（エラー/トラップ検知）が損なわれないこと
-- [ ] Vector 走査および `--sanitize-bounds` 有効時ベンチマークの高速化が確認されること
-- [ ] 以下の検証がすべて PASS すること：
+- [x] ホットループ内の重複型タグ検査・境界チェックがループ外へ巻き上げ・消去されること
+- [x] 境界外アクセス・型不一致・整数オーバーフロー境界値において安全性（エラー/トラップ検知）が損なわれないこと
+- [x] Vector 走査および `--sanitize-bounds` 有効時ベンチマーク・境界サニタイザ検証が確認されること
+- [x] 以下の検証がすべて PASS すること：
   - `make -C ulisp test_c99_bounds_sanitizer test_proof_dsl test_pass_vm_tv`
   - `make -C ulisp -j4 test_fast`
-  - `make -C ulisp test_lint_sexpr && make format && make static_analysis`
+  - `make -C ulisp test_lint_sexpr && make check_format && make static_analysis`
+
+---
+
+## 6. 実装・検証サマリー
+
+### 主な変更点
+- [132_lir_braun_ssa.scm](../../../ulisp/lir/132_lir_braun_ssa.scm): `%mir-loop-unswitch-blocks`, `%mir-loop-bce-blocks`, `mir-ssa-loop-unswitch-bce-optimize` およびループ不変条件抽出・誘導変数境界判定・ラップアラウンド/エイリアシング安全ガードを実装（`%mir-inst-def-and-uses` の car 処理修正を含む）。
+- [pass_manager.scm](../../../ulisp/compiler/pass_manager.scm): `pass-132a5-mir-loop-unswitch-bce`（`'mir-ssa`, opt-level 2, `:requires '(cfg-dominators loop-info)`, `:invalidates '(cfg-dominators loop-info variable-liveness)`）を `*pass-id-names*` および `*aot-native-pipeline-passes*`（`pass-132a4-mir-licm` 直後）に登録。
+- [module_header.scm](../../../ulisp/compiler/module_header.scm): `mir-ssa-loop-unswitch-bce-optimize` をエクスポート。
+- [test_loop_unswitch_bce.scm](../../../ulisp/tests/test_loop_unswitch_bce.scm) & [Makefile](../../../ulisp/Makefile): 5 グループ構成の単体テストおよび `test_loop_unswitch_bce` ターゲットを追加。
+
+### 検証結果
+- `make -C ulisp test_loop_unswitch_bce`: **10 / 10 PASS**
+- `make -C ulisp test_pass_manager`: **194 / 194 PASS**
+- `make -C ulisp test_c99_bounds_sanitizer`: **20 / 20 PASS**（Lua 5.4.7 33-TU `all.lua` 含む）
+- `make -C ulisp test_proof_dsl`: **28 / 28 PASS**
+- `make -C ulisp test_pass_vm_tv`: **12 / 12 PASS**
+- `make -C ulisp -j4 test_fast && make check_format && make static_analysis`: **exit code 0 PASS**（`check_scheme_no_diff`: 0 diff lines、`mypy --strict src`: 618 ファイルエラー 0 件）

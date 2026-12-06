@@ -15,9 +15,9 @@
   (assert-equal "initial count is 0" 0 (gfd-slot-count gfd))
   (assert-true "empty descriptor is guest-frame-descriptor" (guest-frame-descriptor? gfd))
 
-  (let ((idx-x (gfd-add-slot! gfd 'x 'fixnum))
-        (idx-y (gfd-add-slot! gfd 'y 'any))
-        (idx-z (gfd-add-slot! gfd 'z 'fixnum)))
+  (let* ((idx-x (gfd-add-slot! gfd 'x 'fixnum))
+         (idx-y (gfd-add-slot! gfd 'y 'any))
+         (idx-z (gfd-add-slot! gfd 'z 'fixnum)))
     (assert-equal "idx x is 0" 0 idx-x)
     (assert-equal "idx y is 1" 1 idx-y)
     (assert-equal "idx z is 2" 2 idx-z)
@@ -168,6 +168,15 @@
          (else
           (error "Unknown opcode" op)))))))
 
+;; Verification helper
+(define (contains-symbol? tree sym)
+  (cond
+    ((eq? tree sym) #t)
+    ((pair? tree)
+     (or (contains-symbol? (car tree) sym)
+         (contains-symbol? (cdr tree) sym)))
+    (else #f)))
+
 ;; Ground-truth evaluation
 (let* ((bytecode '((LOAD-VAR x) (LOAD-VAR y) (ADD) (PUSH-CONST 5) (MUL) (HALT)))
        (test-env '((x . 10) (y . 20)))
@@ -192,14 +201,6 @@
       (newline)
 
       ;; Verification 1: assq must NOT appear anywhere in residual code!
-      (define (contains-symbol? tree sym)
-        (cond
-          ((eq? tree sym) #t)
-          ((pair? tree)
-           (or (contains-symbol? (car tree) sym)
-               (contains-symbol? (cdr tree) sym)))
-          (else #f)))
-
       (assert-false "residual code does NOT contain assq" (contains-symbol? residual-anf 'assq))
       (assert-false "residual code does NOT contain cons" (contains-symbol? residual-anf 'cons))
       (assert-false "residual code does NOT contain pair?" (contains-symbol? residual-anf 'pair?))

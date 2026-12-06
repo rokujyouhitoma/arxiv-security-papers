@@ -1,0 +1,52 @@
+# ULisp Scheme S-Expression PEG Grammar Specification
+# Conforms to DSN-33-43 Phase I4-1 (§5.4) & CPython PEG (PEP 617)
+# Used with: ulisp --cogen --grammar=tools/grammars/scheme_s_expr.peg
+
+grammar SchemeSExpr
+
+program:
+    | ws items=datum* ws !.
+
+datum:
+    | abbrev
+    | list
+    | vector
+    | boolean
+    | number
+    | string
+    | symbol
+
+abbrev:
+    | prefix=(",@" | "'" | "`" | ",") ws body=datum
+
+list:
+    | "(" ws ")" ws
+    | "(" ws head=datum+ "." ws tail=datum ")" ws
+    | "(" ws elts=datum+ ")" ws
+
+vector:
+    | "#(" ws elts=datum* ")" ws
+
+boolean:
+    | ("#t" | "#f") !sym_subseq ws
+
+number:
+    | [+-]? [0-9]+ ("." [0-9]+)? !sym_subseq ws
+
+string:
+    | "\"" (escape_char | [^"\\])* "\"" ws
+
+escape_char:
+    | "\\" ["\\ntr]
+
+symbol:
+    | (sym_init sym_subseq* | "+" !sym_subseq | "-" !sym_subseq | "...") ws
+
+sym_init:
+    | [a-zA-Z!$%&*/:<=>?^_~]
+
+sym_subseq:
+    | [a-zA-Z0-9!$%&*/:<=>?^_~+.-]
+
+ws:
+    | ([ \t\r\n] | ";" [^\r\n]*)*

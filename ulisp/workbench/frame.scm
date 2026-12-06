@@ -74,13 +74,13 @@
 (define (gfd-mark-escape! gfd slot-idx)
   (let ((mask (gfd-escape-mask gfd)))
     ;; Set bit at slot-idx: mask | (1 << slot-idx)
-    (let ((bit (bitwise-arithmetic-shift 1 slot-idx)))
+    (let ((bit (arithmetic-shift 1 slot-idx)))
       (gfd-escape-mask-set! gfd (bitwise-ior mask bit)))))
 
 ;;; Checks if a slot escapes
 (define (gfd-escapes? gfd slot-idx)
   (let ((mask (gfd-escape-mask gfd)))
-    (let ((bit (bitwise-arithmetic-shift 1 slot-idx)))
+    (let ((bit (arithmetic-shift 1 slot-idx)))
       (not (zero? (bitwise-and mask bit))))))
 
 ;;; Returns the variable name at slot-idx

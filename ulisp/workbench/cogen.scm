@@ -298,9 +298,14 @@
 
 ;; Generates static bytecode / metadata byte representation for ELF .rodata embedding
 (define (cogen-rodata-metadata-bytes text)
-  (let* ((bytes (string->utf8 text))
-         (len (bytevector-length bytes)))
-    bytes))
+  (let* ((len (string-length text))
+         (bv (make-bytevector len 0)))
+    (let loop ((i 0))
+      (if (< i len)
+          (begin
+            (bytevector-u8-set! bv i (bitwise-and (char->integer (string-ref text i)) 255))
+            (loop (+ i 1)))
+          bv))))
 
 ;; Synthesizes complete Scheme source code for the standalone compiler CLI
 (define (synthesize-compiler-cli-source grammar-text interp-rules runtime-model)

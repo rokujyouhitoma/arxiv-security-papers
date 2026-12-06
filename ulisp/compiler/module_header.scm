@@ -225,6 +225,7 @@
   cp0-alpha-rename-expr
   cp0-beta-reduce
   frontend-inline-pass
+  loop-fusion-optimize
   cp0-optimize
   frontend-fixpoint-max-iterations
   set-frontend-fixpoint-max-iterations!
@@ -329,6 +330,7 @@
   braun-ensure-loop-preheader
   mir-ssa-licm-optimize
   braun-ssa-licm
+  mir-ssa-loop-unswitch-bce-optimize
   mir-ssa-sccp-optimize
   braun-ssa-sccp
   mir-ssa-gvn-optimize

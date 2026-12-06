@@ -8,6 +8,8 @@
 (use srfi-9)
 (use file.util)
 (use gauche.process)
+(use gauche.uvector)
+(use scheme.bitwise)
 
 ;; Resolve paths relative to ulisp root robustly
 (define *ulisp-root*
@@ -23,7 +25,10 @@
 ;; Add ulisp-root to load-path dynamically
 (set! *load-path* (cons *ulisp-root* *load-path*))
 
-;; Load workbench modules
+;; Load compiler & workbench modules
+(load "compiler/helpers.scm")
+(load "compiler/eval_in_language.scm")
+(load "compiler/value_repr.scm")
 (load "workbench/frame.scm")
 (load "workbench/value_tagging.scm")
 (load "workbench/nan_boxing.scm")
