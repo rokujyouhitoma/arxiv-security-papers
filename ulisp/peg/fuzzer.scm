@@ -551,7 +551,7 @@
 ;;; -----------------------------------------------------------------------
 
 (define (peg-fuzz-metamorphic-scheme expr rng)
-  (let ((k (peg-rng-range! rng 0 4)))
+  (let ((k (peg-rng-range! rng 0 6)))
     (cond
       ((= k 0)
        (list '+ expr 0))
@@ -561,15 +561,23 @@
        (list 'if #f 99999 expr))
       ((= k 3)
        (list 'let (list (list '_meta_tmp 0)) (list '+ expr '_meta_tmp)))
+      ((= k 4)
+       (list 'if '(stage-now (< 1 2)) expr '(+ 1 2)))
+      ((= k 5)
+       (list 'begin '(stage-now (+ 10 20)) expr))
       (else
        (list 'stage-now (list '+ expr (list 'stage-now 0)))))))
 
 (define (peg-fuzz-metamorphic-c99 body-stmt ret-expr rng)
-  (let ((k (peg-rng-range! rng 0 2)))
+  (let ((k (peg-rng-range! rng 0 4)))
     (cond
       ((= k 0)
        (string-append "  if (0) { return 999; }\n" body-stmt "  return (" ret-expr ") + 0;\n"))
       ((= k 1)
        (string-append body-stmt "  return ((" ret-expr ") * 1);\n"))
+      ((= k 2)
+       (string-append "  int _meta_z = 0;\n" body-stmt "  return (" ret-expr ") + _meta_z;\n"))
+      ((= k 3)
+       (string-append "  if (2 < 1) { return -1; }\n" body-stmt "  return ((" ret-expr ") ^ 0);\n"))
       (else
-       (string-append "  int _meta_z = 0;\n" body-stmt "  return (" ret-expr ") + _meta_z;\n")))))
+       (string-append "  { int _dead = 7; (void)_dead; }\n" body-stmt "  return (" ret-expr ");\n")))))

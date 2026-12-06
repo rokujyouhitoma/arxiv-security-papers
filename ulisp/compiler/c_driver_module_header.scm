@@ -2194,6 +2194,11 @@
   *diagnostic-collected-list*
   *diagnostic-sarif-emitted*
   *sast-rule-catalog*
+  *diagnostic-meta-table*
+  diagnostic-set-ast-path!
+  diagnostic-ast-path
+  diagnostic-set-fix-hint!
+  diagnostic-fix-hint
   *attopass-visit-counter*
   attopass-reset-visit-counter!
   attopass-visit-counter
@@ -2227,6 +2232,19 @@
   sast-audit-scheme-expr
   sast-audit-scheme-forms
   sast-audit-scheme-file
+  sast-report-violation-with-patch!
+  sast-needs-instrumentation?
+  sast-audit-c99-ast
+  *taint-untainted*
+  *taint-tainted*
+  *taint-top*
+  taint-leq?
+  taint-join
+  taint-meet
+  taint-tainted?
+  make-taint-lattice
+  *taint-default-lattice*
+  sast-analyze-mir-taint
   ;; Issue #994: Proof DSL, Difference Logic, Tactics & Seal Verifier
   *proof-max-vars*
   *proof-max-edges*
@@ -3118,6 +3136,14 @@
   c99-flatten-data-chunks
   c99-emit-c-byte-array!
   emit-c
+  *c-backend-hardened-mode*
+  *c-backend-libfuzzer-mode*
+  enable-c-hardened-mode!
+  disable-c-hardened-mode!
+  c-hardened-mode?
+  enable-c-libfuzzer-mode!
+  disable-c-libfuzzer-mode!
+  c-libfuzzer-mode?
   make-braun-cfg
   braun-rep-bot
   braun-rep-raw-i64

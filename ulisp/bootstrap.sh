@@ -21,6 +21,7 @@ BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}"
 BOOTSTRAP_PURE_ELF="${BOOTSTRAP_PURE_ELF:-0}"
 BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}"
 BOOTSTRAP_SKIP_STAGE0="${BOOTSTRAP_SKIP_STAGE0:-0}"
+BOOTSTRAP_SKIP_DAST="${BOOTSTRAP_SKIP_DAST:-0}"
 if [ "${BOOTSTRAP_HOST_TOOLS}" = "1" ]; then
     USE_BUILTIN_TOOLS=0
 else
@@ -103,6 +104,10 @@ while [ $# -gt 0 ]; do
             ;;
         --skip-stage0)
             BOOTSTRAP_SKIP_STAGE0=1
+            shift
+            ;;
+        --skip-dast)
+            BOOTSTRAP_SKIP_DAST=1
             shift
             ;;
         --help|-h)
@@ -566,7 +571,7 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     fi
     echo "=== [MODULAR PARALLEL BOOTSTRAP] Running 5-Module Parallel Compilation (make -j$JOBS; CPU=$CPU_JOBS; pure=${BOOTSTRAP_PURE:-0}; builtin_tools=${USE_BUILTIN_TOOLS:-0}) ==="
     if [ "${BOOTSTRAP_SKIP_STAGE0:-0}" != "1" ]; then
-        make -C "$ULISP_DIR" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" stage0_gate
+        make -C "$ULISP_DIR" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" BOOTSTRAP_SKIP_DAST="${BOOTSTRAP_SKIP_DAST:-0}" stage0_gate
     fi
     make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/meta/compiler_env.sbi build/stdlib_input.scm
 

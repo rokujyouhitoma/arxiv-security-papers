@@ -531,3 +531,141 @@
      '()    ; boundary-val: entry environment is empty
      '()    ; init-val: empty
      const-transfer-fn)))
+
+;;; =======================================================================
+;;; 7. Cross-Language MIR SSA Taint Lattice & Sparse Propagator (Issue #1015)
+;;; Lattice Order: untainted < tainted < taint-top
+;;; =======================================================================
+
+(define *taint-untainted* 'untainted)
+(define *taint-tainted*   'tainted)
+(define *taint-top*       'taint-top)
+
+(define (%taint-rank v)
+  (cond
+    ((eq? v *taint-untainted*) 0)
+    ((eq? v *taint-tainted*)   1)
+    ((eq? v *taint-top*)       2)
+    (else 2)))
+
+(define (taint-leq? a b)
+  (<= (%taint-rank a) (%taint-rank b)))
+
+(define (taint-join a b)
+  (if (>= (%taint-rank a) (%taint-rank b)) a b))
+
+(define (taint-meet a b)
+  (if (<= (%taint-rank a) (%taint-rank b)) a b))
+
+(define (taint-tainted? v)
+  (>= (%taint-rank v) 1))
+
+(define (make-taint-lattice name)
+  (make-lattice name *taint-untainted* *taint-top* taint-leq? taint-join taint-meet))
+
+(define *taint-default-lattice* (make-taint-lattice 'mir-taint))
+
+(define *taint-source-c-calls*
+  '("gets" "fgets" "scanf" "fscanf" "sscanf" "recv" "recvfrom" "read" "getenv"))
+
+(define *taint-sink-c-calls*
+  '("printf" "fprintf" "sprintf" "snprintf" "system" "strcpy" "strcat" "popen"))
+
+(define (%taint-reg-key opnd)
+  (cond
+    ((symbol? opnd) opnd)
+    ((and (pair? opnd) (or (eq? (car opnd) '%reg) (eq? (car opnd) '%freg))) opnd)
+    (else #f)))
+
+(define (%taint-opnd-tainted? opnd tainted-list)
+  (let ((k (%taint-reg-key opnd)))
+    (and k
+         (let loop ((xs tainted-list))
+           (and (pair? xs)
+                (or (equal? k (car xs))
+                    (loop (cdr xs))))))))
+
+(define (%taint-add-reg reg tainted-list)
+  (let ((k (%taint-reg-key reg)))
+    (if (and k (not (%taint-opnd-tainted? k tainted-list)))
+        (cons k tainted-list)
+        tainted-list)))
+
+(define (%taint-del-reg reg tainted-list)
+  (let ((k (%taint-reg-key reg)))
+    (if (not k)
+        tainted-list
+        (let loop ((xs tainted-list) (acc '()))
+          (if (null? xs)
+              (reverse acc)
+              (if (equal? k (car xs))
+                  (loop (cdr xs) acc)
+                  (loop (cdr xs) (cons (car xs) acc))))))))
+
+(define (sast-analyze-mir-taint insts)
+  (let pass-loop ((tainted '()) (iter 0))
+    (let step ((xs insts) (cur-tainted tainted) (sinks '()))
+      (if (null? xs)
+          (if (or (equal? cur-tainted tainted) (>= iter 8))
+              (list cur-tainted (reverse sinks))
+              (pass-loop cur-tainted (+ iter 1)))
+          (let ((inst (car xs)))
+            (if (not (pair? inst))
+                (step (cdr xs) cur-tainted sinks)
+                (let ((op (car inst)))
+                  (cond
+                    ((eq? op '%label)
+                     (step (cdr xs) cur-tainted sinks))
+                    ((eq? op '%block)
+                     ;; (%block lbl (params...) body...)
+                     (if (and (pair? (cdr inst)) (pair? (cddr inst)))
+                         (step (append (cdddr inst) (cdr xs)) cur-tainted sinks)
+                         (step (cdr xs) cur-tainted sinks)))
+                    ((or (eq? op '%taint-source) (eq? op '%ffi-entry-taint))
+                     (if (pair? (cdr inst))
+                         (step (cdr xs) (%taint-add-reg (cadr inst) cur-tainted) sinks)
+                         (step (cdr xs) cur-tainted sinks)))
+                    ((eq? op '%c-call)
+                     (let* ((fn-name (if (pair? (cdr inst)) (cadr inst) ""))
+                            (s-name (cond
+                                      ((string? fn-name) fn-name)
+                                      ((symbol? fn-name) (symbol->string fn-name))
+                                      (else "")))
+                            (new-sinks
+                             (if (and (member s-name *taint-sink-c-calls*)
+                                      (or (%taint-opnd-tainted? '%rdi cur-tainted)
+                                          (%taint-opnd-tainted? '%rsi cur-tainted)))
+                                 (cons inst sinks)
+                                 sinks))
+                            (next-tainted
+                             (if (member s-name *taint-source-c-calls*)
+                                 (%taint-add-reg '%rax cur-tainted)
+                                 (%taint-del-reg '%rax cur-tainted))))
+                       (step (cdr xs) next-tainted new-sinks)))
+                    ((memq op '(%mov %add %sub %mul %shl %shr %sar %and %or %xor
+                                %load %load-typed %load-byte-zx))
+                     (if (and (pair? (cdr inst)) (pair? (cddr inst)))
+                         (let* ((dst (cadr inst))
+                                (src1 (caddr inst))
+                                (src2 (if (pair? (cdddr inst)) (cadddr inst) #f))
+                                (any-t? (or (%taint-opnd-tainted? src1 cur-tainted)
+                                            (and src2 (%taint-opnd-tainted? src2 cur-tainted))))
+                                (mem-sink? (and (memq op '(%load %load-typed %load-byte-zx))
+                                                any-t?))
+                                (new-sinks (if mem-sink? (cons inst sinks) sinks))
+                                (next-tainted
+                                 (if any-t?
+                                     (%taint-add-reg dst cur-tainted)
+                                     (%taint-del-reg dst cur-tainted))))
+                           (step (cdr xs) next-tainted new-sinks))
+                         (step (cdr xs) cur-tainted sinks)))
+                    ((memq op '(%store %store-byte %store-typed))
+                     (let* ((p1 (if (pair? (cdr inst)) (cadr inst) #f))
+                            (p2 (if (pair? (cddr inst)) (caddr inst) #f))
+                            (p3 (if (and (pair? (cddr inst)) (pair? (cdddr inst))) (cadddr inst) #f))
+                            (hit? (or (%taint-opnd-tainted? p1 cur-tainted)
+                                      (%taint-opnd-tainted? p2 cur-tainted)
+                                      (%taint-opnd-tainted? p3 cur-tainted))))
+                       (step (cdr xs) cur-tainted (if hit? (cons inst sinks) sinks))))
+                    (else
+                     (step (cdr xs) cur-tainted sinks))))))))))

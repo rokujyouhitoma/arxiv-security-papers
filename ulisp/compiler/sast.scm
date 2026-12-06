@@ -22,6 +22,11 @@
 (register-sast-rule! 'SAST-SELFHOST-005 "CWE-843" "Mutable Local set! Prohibited in Self-Host Compiler" "")
 (register-sast-rule! 'SAST-SELFHOST-006 "CWE-843" "procedure? Checked Before pair?/list? Under Shared Tag 0x1" "")
 (register-sast-rule! 'SAST-CSP-001      "CWE-704" "Cross-Stage Lift of Closure/Box/Continuation Across CSP" "")
+(register-sast-rule! 'SAST-CWE-134      "CWE-134" "Non-Literal Format String in C99 Call" "")
+(register-sast-rule! 'SAST-CWE-190      "CWE-190" "Implicit Narrowing or Unchecked Integer Overflow" "")
+(register-sast-rule! 'SAST-CWE-195      "CWE-195" "Signed-to-Unsigned Implicit Conversion" "")
+(register-sast-rule! 'SAST-CWE-20       "CWE-20"  "Cross-Language FFI Tainted Sink Without Proof Seal" "")
+(register-sast-rule! 'SAST-MACRO-001    "CWE-676" "Dangerous Unsafe C99 Function or Macro Expansion" "")
 
 (define *self-sast-enabled* (cons #f '()))
 (define *sast-violation-count* (cons 0 '()))
@@ -67,6 +72,26 @@
                                                  "?"))))
     (if (and (string? help-str) (> (string-length help-str) 0))
         (diagnostic-add-help! diag help-str))
+    (report-diagnostic diag)
+    #f))
+
+(define (sast-report-violation-with-patch! code level form message help-str ast-path patch-sexpr)
+  (if (or (eq? level 'error) (eq? level 'warning))
+      (set-car! *sast-violation-count* (+ (car *sast-violation-count*) 1)))
+  (let* ((sp (%sast-make-span form))
+         (diag (make-diagnostic level code sp message)))
+    (if (not (eq? (car *sast-current-fn*) '%main))
+        (diagnostic-add-note! diag
+                              (string-append "function: "
+                                             (if (symbol? (car *sast-current-fn*))
+                                                 (symbol->string (car *sast-current-fn*))
+                                                 "?"))))
+    (if (and (string? help-str) (> (string-length help-str) 0))
+        (diagnostic-add-help! diag help-str))
+    (if ast-path
+        (diagnostic-set-ast-path! diag ast-path))
+    (if patch-sexpr
+        (diagnostic-set-fix-hint! diag patch-sexpr))
     (report-diagnostic diag)
     #f))
 
@@ -314,19 +339,53 @@
             (for-each
              (lambda (fn)
                (if (and (pair? fn) (eq? (car fn) '%lir-function) (pair? (cdr fn)))
-                   (let ((fn-name (cadr fn))
-                         (rest (if (pair? (cdddr fn)) (cdddr fn) (cdr fn))))
+                   (let* ((fn-name (cadr fn))
+                          (rest (if (pair? (cdddr fn)) (cdddr fn) (cdr fn)))
+                          (body-clause (%sast-extract-body rest))
+                          (insts (if (and body-clause (pair? (cdr body-clause)))
+                                     (cdr body-clause)
+                                     '())))
                      (set-car! *sast-current-fn* fn-name)
                      (set-car! *sast-current-frame-size* (%sast-extract-frame-size rest))
                      (if (not (run-fused-attopass-suite sast-lir-suite fn))
-                         (set-car! ok-box #f)))))
+                         (set-car! ok-box #f))
+                     (let* ((taint-res (sast-analyze-mir-taint insts))
+                            (tainted-regs (car taint-res))
+                            (taint-sinks (cadr taint-res)))
+                       (for-each
+                        (lambda (sink)
+                          (if (sast-needs-instrumentation? sink fn-name tainted-regs)
+                              (begin
+                                (set-car! ok-box #f)
+                                (sast-report-violation-with-patch!
+                                 'SAST-CWE-20 'error sink
+                                 "Tainted value reaches memory or C-call sink without proof seal"
+                                 "Validate bounds/sanitize FFI input or compile with --emit-hardened-c99."
+                                 (list '%lir-function fn-name (car sink))
+                                 (list 'patch 'wrap-bounds-check (car sink))))))
+                        taint-sinks)))))
              (cdr fns-clause)))
         (if (and main-clause (pair? (cdr main-clause)))
             (begin
               (set-car! *sast-current-fn* '%main)
               (set-car! *sast-current-frame-size* (%sast-extract-frame-size (cdr main-clause)))
               (if (not (run-fused-attopass-suite sast-lir-suite main-clause))
-                  (set-car! ok-box #f))))
+                  (set-car! ok-box #f))
+              (let* ((taint-res (sast-analyze-mir-taint (cdr main-clause)))
+                     (tainted-regs (car taint-res))
+                     (taint-sinks (cadr taint-res)))
+                (for-each
+                 (lambda (sink)
+                   (if (sast-needs-instrumentation? sink '%main tainted-regs)
+                       (begin
+                         (set-car! ok-box #f)
+                         (sast-report-violation-with-patch!
+                          'SAST-CWE-20 'error sink
+                          "Tainted value reaches memory or C-call sink in main without proof seal"
+                          "Validate bounds/sanitize FFI input or compile with --emit-hardened-c99."
+                          (list '%lir-main (car sink))
+                          (list 'patch 'wrap-bounds-check (car sink))))))
+                 taint-sinks))))
         (set-car! *sast-current-fn* prev-fn)
         (set-car! *sast-current-frame-size* prev-fs)
         (car ok-box))))
@@ -755,3 +814,152 @@
                         (loop (cons x acc)))))))
     (close-input-port p)
     (sast-audit-scheme-forms forms path)))
+
+;;; =======================================================================
+;;; 5. Proof-Guided Selective Instrumentation & C99 Surface CST Attopass
+;;;    Conforms to DSN-33-45 §2.2/§2.3 & Issue #1015
+;;; =======================================================================
+
+(define (%sast-form-uses-tainted? form tainted-regs)
+  (if (null? tainted-regs)
+      #f
+      (let walk ((node form))
+        (cond
+          ((%taint-opnd-tainted? node tainted-regs) #t)
+          ((pair? node) (or (walk (car node)) (walk (cdr node))))
+          (else #f)))))
+
+(define (sast-needs-instrumentation? form fn-name tainted-regs)
+  ;; Check forged capability seal unconditionally (CWE-345 / CWE-807 defense, fail-closed)
+  (if (not (proof-scan-for-forged-seal! (list form)))
+      #t
+      (let ((tainted-hit? (%sast-form-uses-tainted? form tainted-regs)))
+        (if tainted-hit?
+            #t
+            (let ((sealed? (or (proof-valid-seal? form)
+                               (and (symbol? fn-name) (proof-fn-terminating-sealed? fn-name)))))
+              (not sealed?))))))
+
+(define (%sast-c99-var-name node)
+  (cond
+    ((not (pair? node)) #f)
+    ((and (eq? (car node) 'c-var-ref) (pair? (cdr node)) (symbol? (cadr node)))
+     (cadr node))
+    ((and (eq? (car node) 'c-typed) (pair? (cdr node)) (pair? (cddr node)))
+     (%sast-c99-var-name (caddr node)))
+    (else #f)))
+
+(define (%sast-c99-str-literal? node)
+  (and (pair? node)
+       (or (eq? (car node) 'c-str)
+           (and (eq? (car node) 'c-typed)
+                (pair? (cddr node))
+                (%sast-c99-str-literal? (caddr node))))))
+
+(define (%sast-c99-negative-expr? node)
+  (and (pair? node)
+       (or (and (eq? (car node) 'c-unop)
+                (pair? (cdr node))
+                (eq? (cadr node) '-))
+           (and (eq? (car node) 'c-typed)
+                (pair? (cddr node))
+                (%sast-c99-negative-expr? (caddr node))))))
+
+(define (%sast-c99-unsigned-type? ty)
+  (or (memq ty '(u8 u16 u32 u64 bool))
+      (and (pair? ty)
+           (or (memq 'unsigned ty)
+               (memq 'size_t ty)
+               (memq 'uint8_t ty)
+               (memq 'uint16_t ty)
+               (memq 'uint32_t ty)
+               (memq 'uint64_t ty)))))
+
+(define (%sast-c99-fmt-arg-index sym)
+  (cond
+    ((memq sym '(printf)) 0)
+    ((memq sym '(fprintf sprintf syslog)) 1)
+    ((memq sym '(snprintf)) 2)
+    (else #f)))
+
+(define (sast-audit-c99-ast ast filename)
+  (let ((prev-file (car *sast-current-file*))
+        (ok-box (cons #t '())))
+    (if (string? filename)
+        (set-car! *sast-current-file* filename))
+    (let walk ((node ast) (path '(tu)))
+      (if (pair? node)
+          (let ((head (car node)))
+            (cond
+              ((eq? head 'c-fn-def)
+               (let ((fname (if (pair? (cdr node)) (cadr node) 'fn))
+                     (sub (cddr node)))
+                 (walk sub (append path (list (list 'c-fn-def fname))))))
+              ((eq? head 'c-call)
+               (let* ((fn-expr (if (pair? (cdr node)) (cadr node) #f))
+                      (args (if (pair? (cddr node)) (cddr node) '()))
+                      (callee (%sast-c99-var-name fn-expr))
+                      (fmt-idx (and callee (%sast-c99-fmt-arg-index callee))))
+                 ;; Rule 1: CWE-134 Non-literal format string
+                 (if (and fmt-idx (< fmt-idx (length args)))
+                     (let ((fmt-arg (list-ref args fmt-idx)))
+                       (if (not (%sast-c99-str-literal? fmt-arg))
+                           (begin
+                             (set-car! ok-box #f)
+                             (sast-report-violation-with-patch!
+                              'SAST-CWE-134 'error node
+                              (string-append "Non-literal format string passed to " (symbol->string callee))
+                              "Pass a constant string literal format such as \"%s\"."
+                              (append path (list (list 'c-call callee 'format-arg)))
+                              (list 'patch 'replace (list 'c-call callee fmt-arg)
+                                    (list 'c-call callee '(c-str "%s") fmt-arg)))))))
+                 ;; Rule 2: CWE-676 Dangerous unsafe C library calls
+                 (if (memq callee '(gets strcpy strcat sprintf))
+                     (begin
+                       (set-car! ok-box #f)
+                       (sast-report-violation-with-patch!
+                        'SAST-MACRO-001 'error node
+                        (string-append "Dangerous unsafe C function call: " (symbol->string callee))
+                        "Replace gets/strcpy/strcat/sprintf with bounds-checked fgets/snprintf."
+                        (append path (list (list 'c-call callee)))
+                        (list 'patch 'replace callee 'snprintf))))
+                 (let loop ((xs args) (idx 0))
+                   (if (pair? xs)
+                       (begin
+                         (walk (car xs) (append path (list (list 'arg idx))))
+                         (loop (cdr xs) (+ idx 1)))))))
+              ((or (eq? head 'c-cast) (eq? head 'c-implicit-cast))
+               (let* ((ty (if (pair? (cdr node)) (cadr node) #f))
+                      (inner (if (pair? (cddr node)) (caddr node) #f)))
+                 (if (and (%sast-c99-unsigned-type? ty)
+                          (%sast-c99-negative-expr? inner))
+                     (begin
+                       (set-car! ok-box #f)
+                       (sast-report-violation-with-patch!
+                        'SAST-CWE-195 'error node
+                        "Signed negative expression converted implicitly or explicitly to unsigned type"
+                        "Check signed value >= 0 before casting to unsigned/size_t."
+                        (append path (list head))
+                        (list 'patch 'guard-nonneg inner ty))))
+                 (if (and (memq ty '(i8 u8 i16 u16 i32 u32))
+                          (pair? inner)
+                          (eq? (car inner) 'c-binop)
+                          (pair? (cdr inner))
+                          (memq (cadr inner) '(* + <<)))
+                     (begin
+                       (set-car! ok-box #f)
+                       (sast-report-violation-with-patch!
+                        'SAST-CWE-190 'warning node
+                        "Potential integer overflow or narrowing cast on arithmetic expression"
+                        "Use checked arithmetic (__builtin_add_overflow / --emit-hardened-c99)."
+                        (append path (list head 'c-binop))
+                        (list 'patch 'wrap-checked-arith inner ty))))
+                 (walk inner (append path (list head)))))
+              (else
+               (let loop ((xs node) (idx 0))
+                 (if (pair? xs)
+                     (begin
+                       (walk (car xs) (if (= idx 0) path path))
+                       (loop (cdr xs) (+ idx 1))))))))))
+    (set-car! *sast-current-file* prev-file)
+    (car ok-box)))

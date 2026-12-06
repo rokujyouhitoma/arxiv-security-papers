@@ -20,18 +20,47 @@
 (define *diagnostic-max-line-len* 256)
 
 ;; Issue #993: Dual Output Format & SARIF 2.1.0 State
+;; Issue #1015: Structured ast-path & fix-hint (patch ...) Metadata Table
 (define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sarif
 (define *diagnostic-sarif-out-path* (cons #f '()))
 (define *diagnostic-collected-list* (cons '() '()))
 (define *diagnostic-sarif-emitted* (cons #f '()))
 (define *sast-rule-catalog* (cons '() '())) ; ((code cwe-id short-name help-uri) ...)
+(define *diagnostic-meta-table* (cons '() '())) ; ((diag . (ast-path . fix-hint)) ...)
 
 (define (reset-diagnostic-state!)
   (set-car! *diagnostic-error-count* 0)
   (set-car! *diagnostic-warning-count* 0)
   (set-car! *diagnostic-source-cache* '())
   (set-car! *diagnostic-collected-list* '())
-  (set-car! *diagnostic-sarif-emitted* #f))
+  (set-car! *diagnostic-sarif-emitted* #f)
+  (set-car! *diagnostic-meta-table* '()))
+
+(define (%diag-meta-entry diag)
+  (let ((hit (assq diag (car *diagnostic-meta-table*))))
+    (if hit
+        hit
+        (let ((e (cons diag (cons #f #f))))
+          (set-car! *diagnostic-meta-table* (cons e (car *diagnostic-meta-table*)))
+          e))))
+
+(define (diagnostic-set-ast-path! diag path)
+  (let ((e (%diag-meta-entry diag)))
+    (set-car! (cdr e) path)
+    diag))
+
+(define (diagnostic-ast-path diag)
+  (let ((hit (assq diag (car *diagnostic-meta-table*))))
+    (if hit (cadr hit) #f)))
+
+(define (diagnostic-set-fix-hint! diag patch-sexpr)
+  (let ((e (%diag-meta-entry diag)))
+    (set-cdr! (cdr e) patch-sexpr)
+    diag))
+
+(define (diagnostic-fix-hint diag)
+  (let ((hit (assq diag (car *diagnostic-meta-table*))))
+    (if hit (cddr hit) #f)))
 
 (define (diagnostic-collected-list)
   (car *diagnostic-collected-list*))
@@ -621,17 +650,25 @@
                          (else "")))
                      (diagnostic-notes diag)))
          (helps (diagnostic-help diag))
-         (sexpr (list 'diagnostic
-                      (list 'code (if (symbol? code) code (string->symbol (%diag-code-str code))))
-                      (list 'cwe cwe)
-                      (list 'level lvl)
-                      (list 'location
-                            (list 'file file)
-                            (list 'line line)
-                            (list 'col col))
-                      (list 'message (diagnostic-message diag))
-                      (list 'notes notes)
-                      (list 'help helps)))
+         (ast-path (diagnostic-ast-path diag))
+         (fix-hint (diagnostic-fix-hint diag))
+         (base-fields (list 'diagnostic
+                            (list 'code (if (symbol? code) code (string->symbol (%diag-code-str code))))
+                            (list 'cwe cwe)
+                            (list 'level lvl)
+                            (list 'location
+                                  (list 'file file)
+                                  (list 'line line)
+                                  (list 'col col))
+                            (list 'message (diagnostic-message diag))
+                            (list 'notes notes)
+                            (list 'help helps)))
+         (extra-fields (let* ((e1 (if fix-hint (list (list 'fix-hint fix-hint)) '()))
+                              (e2 (if ast-path (cons (list 'ast-path ast-path) e1) e1)))
+                         e2))
+         (sexpr (if (null? extra-fields)
+                    base-fields
+                    (append base-fields extra-fields)))
          (p (open-output-string)))
     (write sexpr p)
     (get-output-string p)))
