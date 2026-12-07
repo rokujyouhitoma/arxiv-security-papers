@@ -1436,6 +1436,12 @@ test_peephole_exhaustive: build/compiler_passes.scm $(PASS_COMMON) tests/test_pe
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_peephole_exhaustive.scm > build/test_peephole_exhaustive_runner.scm
 	@$(RUN_SCHEME) build/test_peephole_exhaustive_runner.scm
 
+test_mix_equation_property: build/compiler_passes.scm lib/box.scm lib/test.scm lib/property.scm $(PASS_COMMON) tests/test_mix_equation_property.scm
+	@mkdir -p build
+	@$(PYTHON) scripts/lint_sexpr.py compiler/eval_in_language.scm lib/property.scm tests/test_mix_equation_property.scm
+	cat build/compiler_passes.scm lib/box.scm lib/test.scm lib/property.scm $(PASS_COMMON) tests/test_mix_equation_property.scm > build/test_mix_equation_property_runner.scm
+	@$(RUN_SCHEME) build/test_mix_equation_property_runner.scm
+
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build
 	@echo "=== Running Native Proof Contract & 0-Byte Theorem Erasure Verification (Issue #994) ==="

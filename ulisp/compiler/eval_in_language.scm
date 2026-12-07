@@ -4793,3 +4793,19 @@
             (if (and (pair? ssot-res) (eq? (car ssot-res) '%core-anf-ok))
                 (cadr ssot-res)
                 (fallback-proc expr env)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 10.6 Futamura Mix Equation Property Harness (Issue #1049 / Phase T2)
+;;; -----------------------------------------------------------------------
+
+(define (mix-eval-direct prog static-env dyn-env)
+  (let* ((full-env (append static-env dyn-env))
+         (res (eval-in-stage (make-now-dict) full-env prog
+                             *ctfe-default-step-limit* *ctfe-default-depth-limit*)))
+    (stage-val-payload res)))
+
+(define (mix-specialize-and-eval prog static-env dyn-env)
+  (let* ((residual (stage-poly-lower prog static-env))
+         (conformed? (verify-residual-anf-conformance residual))
+         (val (eval-residual-anf-expr residual dyn-env)))
+    (list residual conformed? val)))

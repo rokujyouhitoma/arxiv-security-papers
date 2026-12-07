@@ -918,6 +918,8 @@
   *ctfe-fuel-elided-active*
   *ctfe-elided-steps*
   ctfe-step-fuel
+  mix-eval-direct
+  mix-specialize-and-eval
   ;; Cross-LIR-Unit Exports (#1000 Split)
   %lir-copy-prefix
   %lir-make-filled-vector
