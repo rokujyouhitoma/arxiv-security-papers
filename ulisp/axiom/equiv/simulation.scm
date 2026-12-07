@@ -409,6 +409,8 @@
        (list 'rejected 'forged-seal 'PROOF-CWE-807))
       ((not parsed)
        (list 'rejected 'malformed-equiv-proof proof-form))
+      ((not (car (axiom-check-precondition-sat (list-ref parsed 2))))
+       (list 'rejected 'vacuous-precondition (list-ref parsed 2)))
       (else
        (let* ((mps (list-ref parsed 3))
               (lemmas (list-ref parsed 4))

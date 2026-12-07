@@ -1047,13 +1047,56 @@
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " * " (%equiv-expr->lean4 (caddr e)) ")"))
     ((and (pair? e) (eq? (car e) 'sym-shl) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " <<< " (%equiv-expr->lean4 (caddr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-shr) (= (length e) 3))
+     (string-append "(" (%equiv-expr->lean4 (cadr e)) " >>> " (%equiv-expr->lean4 (caddr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-sar) (= (length e) 3))
+     (string-append "(BitVec.sshiftRight " (%equiv-expr->lean4 (cadr e)) " (" (%equiv-expr->lean4 (caddr e)) ").toNat)"))
     ((and (pair? e) (eq? (car e) 'sym-xor) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " ^^^ " (%equiv-expr->lean4 (caddr e)) ")"))
     ((and (pair? e) (eq? (car e) 'sym-and) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " &&& " (%equiv-expr->lean4 (caddr e)) ")"))
     ((and (pair? e) (eq? (car e) 'sym-or) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " ||| " (%equiv-expr->lean4 (caddr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-not) (= (length e) 2))
+     (string-append "(~~~" (%equiv-expr->lean4 (cadr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-neg) (= (length e) 2))
+     (string-append "(-" (%equiv-expr->lean4 (cadr e)) ")"))
     (else "sorry")))
+
+(define (%equiv-collect-lean4-vars e1 e2)
+  (let ((vars-box (cons '() '())))
+    (let walk ((node (list e1 e2)))
+      (if (pair? node)
+          (if (and (eq? (car node) 'sym-in) (pair? (cdr node)) (symbol? (cadr node)))
+              (let* ((raw (symbol->string (cadr node)))
+                     (clean (if (and (> (string-length raw) 0) (char=? (string-ref raw 0) #\%))
+                                (substring raw 1 (string-length raw))
+                                raw))
+                     (vname (string-append "in_" clean)))
+                (if (not (member vname (car vars-box)))
+                    (set-car! vars-box (cons vname (car vars-box)))))
+              (begin
+                (walk (car node))
+                (walk (cdr node))))))
+    (let ((vs (reverse (car vars-box))))
+      (if (null? vs)
+          "in_rdi in_rsi in_rax"
+          (let join ((xs (cdr vs)) (acc (car vs)))
+            (if (null? xs)
+                acc
+                (join (cdr xs) (string-append acc " " (car xs)))))))))
+
+(define (proof-lean4-contains-sorry? s)
+  (if (not (string? s))
+      #t
+      (let ((n (string-length s))
+            (needle "sorry")
+            (k 5))
+        (let loop ((i 0))
+          (cond
+            ((> (+ i k) n) #f)
+            ((string=? (substring s i (+ i k)) needle) #t)
+            (else (loop (+ i 1))))))))
 
 (define (proof-export-lean4-obligation thm-name orig-insts opt-insts obs-regs)
   (let* ((fuel1 (cons *proof-equiv-max-steps* '()))
@@ -1061,13 +1104,16 @@
          (st1 (proof-sym-exec-block orig-insts (proof-sym-init-state) '() '() fuel1))
          (st2 (proof-sym-exec-block opt-insts (proof-sym-init-state) '() '() fuel2))
          (r0 (if (pair? obs-regs) (car obs-regs) '%ret))
-         (e1 (%equiv-expr->lean4 (%sym-reg-ref st1 r0 #f)))
-         (e2 (%equiv-expr->lean4 (%sym-reg-ref st2 r0 #f)))
+         (raw1 (%sym-reg-ref st1 r0 #f))
+         (raw2 (%sym-reg-ref st2 r0 #f))
+         (e1 (%equiv-expr->lean4 raw1))
+         (e2 (%equiv-expr->lean4 raw2))
+         (params (%equiv-collect-lean4-vars raw1 raw2))
          (nm (if (symbol? thm-name) (symbol->string thm-name) "ulisp_equiv")))
-    (string-append "theorem " nm " (in_rdi in_rsi in_rax : BitVec 64) : "
+    (string-append "theorem " nm " (" params " : BitVec 64) : "
                    e1 " = " e2 " := by decide_or_bv_decide\n")))
 
-(define (proof-verify-equiv-file path export-lean4?)
+(define (proof-verify-equiv-file-audited path export-lean4? audit-axioms? fresh? dump-theorem? model-boundary?)
   (if (not (diagnostic-safe-output-path? path))
       (begin
         (display-stderr (string-append "ulisp: unsafe --verify-equiv path rejected (CWE-22): " path "\n"))
@@ -1095,21 +1141,54 @@
                          (opt (if opt-f (cadr opt-f) '()))
                          (obs (if obs-f (cadr obs-f) '(%ret)))
                          (cert (if cert-f (cadr cert-f) #f))
-                         (facts (if facts-f (cadr facts-f) '())))
-                    (if export-lean4?
+                         (facts (if facts-f (cadr facts-f) '()))
+                         (audit-target (if cert cert bundle))
+                         (audit-ok? (if audit-axioms?
+                                        (let ((rep (axiom-audit-dependencies audit-target orig opt)))
+                                          (if (axiom-audit-passed? rep)
+                                              #t
+                                              (begin
+                                                (display "REJECTED AuditAxioms: ")
+                                                (write rep)
+                                                (newline)
+                                                #f)))
+                                        #t)))
+                    (if dump-theorem?
                         (begin
-                          (display (proof-export-lean4-obligation fn-name orig opt obs))
-                          #t)
-                        (let ((res (proof-verify-superopt-candidate fn-name orig opt obs cert facts)))
-                          (if (and (pair? res) (eq? (car res) 'accepted))
-                              (begin
-                                (display "VERIFIED TotalEquiv: candidate sealed\n")
-                                #t)
-                              (begin
-                                (display "REJECTED TotalEquiv: ")
-                                (write res)
-                                (newline)
-                                #f)))))))))))
+                          (write (axiom-dump-expanded-theorem fn-name audit-target orig opt obs))
+                          (newline)))
+                    (if model-boundary?
+                        (begin
+                          (write (axiom-model-boundary-report))
+                          (newline)))
+                    (if (not audit-ok?)
+                        #f
+                        (if export-lean4?
+                            (let ((lean-out (proof-export-lean4-obligation fn-name orig opt obs)))
+                              (if (and audit-axioms? (proof-lean4-contains-sorry? lean-out))
+                                  (begin
+                                    (display-stderr "ulisp: rejected Lean4 export containing sorry under --audit-axioms\n")
+                                    #f)
+                                  (begin
+                                    (display lean-out)
+                                    #t)))
+                            (let ((res (if fresh?
+                                           (axiom-with-fresh-audit-state
+                                            (lambda ()
+                                              (proof-verify-superopt-candidate fn-name orig opt obs cert facts)))
+                                           (proof-verify-superopt-candidate fn-name orig opt obs cert facts))))
+                              (if (and (pair? res) (eq? (car res) 'accepted))
+                                  (begin
+                                    (display "VERIFIED TotalEquiv: candidate sealed\n")
+                                    #t)
+                                  (begin
+                                    (display "REJECTED TotalEquiv: ")
+                                    (write res)
+                                    (newline)
+                                    #f))))))))))))
+
+(define (proof-verify-equiv-file path export-lean4?)
+  (proof-verify-equiv-file-audited path export-lean4? #f #f #f #f))
 
 ;; -----------------------------------------------------------------------
 ;; 6.6 Verified LIR Patch Bundle Loader & Hot Function Exporter (#1043)

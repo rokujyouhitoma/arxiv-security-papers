@@ -1031,7 +1031,16 @@
   axiom-bv-set-search-proc!
   axiom-bv-reset-search-proc!
   axiom-bv-check-formula
-  axiom-bv-prove-implication)
+  axiom-bv-prove-implication
+  axiom-audit-dependencies
+  axiom-audit-passed?
+  axiom-with-fresh-audit-state
+  axiom-verify-fresh
+  axiom-check-precondition-sat
+  axiom-dump-expanded-theorem
+  axiom-model-boundary-report
+  proof-lean4-contains-sorry?
+  proof-verify-equiv-file-audited)
 
 (define-syntax number?
   (syntax-rules ()

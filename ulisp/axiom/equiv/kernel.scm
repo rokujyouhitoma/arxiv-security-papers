@@ -275,22 +275,25 @@
         (let ((mr (axiom-check-lir-meets fn-name opt-insts contract-R '())))
           (if (not (car mr))
               (list 'rejected 'meets-right-failed (cadr mr))
-              (let ((imp (%axiom-check-pre-implication
-                          (lir-contract-pre contract-L)
-                          (lir-contract-pre contract-R))))
-                (if (not (and (pair? imp) (eq? (car imp) 'valid)))
-                    (list 'rejected 'precondition-strengthened imp)
-                    (let* ((cap-facts (append (axiom-contract->unary-facts contract-L)
-                                              (axiom-contract->unary-facts contract-R)))
-                           (eq-res (axiom-equiv-verify-total
-                                    fn-name orig-insts opt-insts obs-spec frame-bytes cert cap-facts)))
-                      (if (and (pair? eq-res)
-                               (eq? (car eq-res) 'proved)
-                               (axiom-seal-cap-valid? (cadr eq-res)))
-                          (list 'proved
-                                *proof-seal-cap*
-                                'EquivOfMeets
-                                (axiom-equiv-seal! *proof-seal-cap*
-                                                   '(:total-equiv :equiv-of-meets :equiv-verified)
-                                                   opt-insts))
-                          eq-res)))))))))
+              (let ((pre-sat (axiom-check-precondition-sat (lir-contract-pre contract-L))))
+                (if (not (car pre-sat))
+                    (list 'rejected 'vacuous-precondition (lir-contract-pre contract-L))
+                    (let ((imp (%axiom-check-pre-implication
+                                (lir-contract-pre contract-L)
+                                (lir-contract-pre contract-R))))
+                      (if (not (and (pair? imp) (eq? (car imp) 'valid)))
+                          (list 'rejected 'precondition-strengthened imp)
+                          (let* ((cap-facts (append (axiom-contract->unary-facts contract-L)
+                                                    (axiom-contract->unary-facts contract-R)))
+                                 (eq-res (axiom-equiv-verify-total
+                                          fn-name orig-insts opt-insts obs-spec frame-bytes cert cap-facts)))
+                            (if (and (pair? eq-res)
+                                     (eq? (car eq-res) 'proved)
+                                     (axiom-seal-cap-valid? (cadr eq-res)))
+                                (list 'proved
+                                      *proof-seal-cap*
+                                      'EquivOfMeets
+                                      (axiom-equiv-seal! *proof-seal-cap*
+                                                         '(:total-equiv :equiv-of-meets :equiv-verified)
+                                                         opt-insts))
+                                eq-res)))))))))))
