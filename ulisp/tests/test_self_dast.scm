@@ -19,7 +19,10 @@
   (let ((v (get-environment-variable "ULISP_DAST_DEEP")))
     (and v (string=? v "1"))))
 
-(define *dast-tmp-dir* "build/dast_tmp")
+(define *dast-tmp-dir*
+  (cond-expand
+    (gauche (string-append "build/dast_tmp_" (number->string (sys-getpid))))
+    (else "build/dast_tmp")))
 
 ;; CWE-22 / THREAT-996-2 sandbox path guard
 (define (%dast-safe-leaf-name? name)

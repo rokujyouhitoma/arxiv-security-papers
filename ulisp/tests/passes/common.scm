@@ -186,8 +186,11 @@
 (cond-expand
   (gauche
    (define (process-exec argv)
-     (let ((p (run-process argv :wait #t)))
-       (sys-wait-exit-status (process-exit-status p)))))
+     (let* ((p (run-process argv :wait #t))
+            (st (process-exit-status p)))
+       (if (sys-wait-exited? st)
+           (sys-wait-exit-status st)
+           (+ 128 (sys-wait-termsig st))))))
   (else))
 
 ;; SRFI 64 aliases

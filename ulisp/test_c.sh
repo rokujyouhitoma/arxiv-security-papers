@@ -20,9 +20,23 @@ else
 fi
 CFLAGS="-Wall -Wextra -Werror -Wno-unused-label -O2"
 
-TMP_C="build/tmp_c_test.c"
-TMP_BIN="build/tmp_c_bin"
+TMP_C="build/tmp_c_test_$$.c"
+TMP_BIN="build/tmp_c_bin_$$"
+TMP_C_IN="build/tmp_c_in_$$.scm"
+TMP_FILE_C_IN="build/tmp_file_c_in_$$.scm"
+TMP_FILE_C="build/tmp_file_c_$$.c"
+TMP_FILE_C_BIN="build/tmp_file_c_bin_$$"
+TMP_COMPILE_ERR="build/test_c_compile_err_$$.log"
+TMP_GCC_ERR="build/test_c_gcc_err_$$.log"
+TMP_RUN_ERR="build/test_c_run_err_$$.log"
 COMPILER="compiler.scm"
+
+cleanup_c() {
+    rm -f "$TMP_C" "$TMP_BIN" "$TMP_C_IN" \
+          "$TMP_FILE_C_IN" "$TMP_FILE_C" "$TMP_FILE_C_BIN" \
+          "$TMP_COMPILE_ERR" "$TMP_GCC_ERR" "$TMP_RUN_ERR"
+}
+trap cleanup_c EXIT
 
 mkdir -p build
 make compiler
@@ -66,26 +80,26 @@ assert_c() {
 
 
     if [ -x "bin/ulisp-boot" ]; then
-        printf '%s\n' "$code" > build/tmp_c_in.scm
-        env ULISP_GC_PROFILE=compiler bin/ulisp-boot build/tmp_c_in.scm > "$TMP_C" 2>build/compile_err.log || {
+        printf '%s\n' "$code" > "$TMP_C_IN"
+        env ULISP_GC_PROFILE=compiler bin/ulisp-boot "$TMP_C_IN" > "$TMP_C" 2>"$TMP_COMPILE_ERR" || {
             printf "\033[31m[COMPILE FAIL]\033[0m %s\n" "$expr"
-            cat build/compile_err.log
+            cat "$TMP_COMPILE_ERR"
             FAIL_COUNT=$((FAIL_COUNT + 1))
             exit 1
         }
     else
-        printf '%s\n' "$code" | $ILISP "$COMPILER" > "$TMP_C" 2>build/compile_err.log || {
+        printf '%s\n' "$code" | $ILISP "$COMPILER" > "$TMP_C" 2>"$TMP_COMPILE_ERR" || {
             printf "\033[31m[COMPILE FAIL]\033[0m %s\n" "$expr"
-            cat build/compile_err.log
+            cat "$TMP_COMPILE_ERR"
             FAIL_COUNT=$((FAIL_COUNT + 1))
             exit 1
         }
     fi
 
     rm -f "$TMP_BIN"
-    $CC $CFLAGS "$TMP_C" -o "$TMP_BIN" 2>build/gcc_err.log || {
+    $CC $CFLAGS "$TMP_C" -o "$TMP_BIN" 2>"$TMP_GCC_ERR" || {
         printf "\033[31m[GCC BUILD FAIL]\033[0m %s\n" "$expr"
-        cat build/gcc_err.log
+        cat "$TMP_GCC_ERR"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         exit 1
     }
@@ -112,9 +126,9 @@ run_test_file_c() {
     local stdlib="$2"
     local desc="$3"
 
-    local in_file="build/tmp_file_c_in.scm"
-    local out_c="build/tmp_file_c.c"
-    local out_bin="build/tmp_file_c_bin"
+    local in_file="$TMP_FILE_C_IN"
+    local out_c="$TMP_FILE_C"
+    local out_bin="$TMP_FILE_C_BIN"
 
     echo "(!target c)" > "$in_file"
     echo "(define (exit code) (/ 1 0))" >> "$in_file"
@@ -147,30 +161,30 @@ EOF
         cat "$f" >> "$in_file"
     done
     if [ -x "bin/ulisp-boot" ]; then
-        env ULISP_GC_PROFILE=compiler bin/ulisp-boot "$in_file" > "$out_c" 2>build/compile_err.log || {
+        env ULISP_GC_PROFILE=compiler bin/ulisp-boot "$in_file" > "$out_c" 2>"$TMP_COMPILE_ERR" || {
             printf "\033[31m[COMPILE FAIL]\033[0m %s\n" "$test_file"
-            cat build/compile_err.log
+            cat "$TMP_COMPILE_ERR"
             FAIL_COUNT=$((FAIL_COUNT + 1))
             exit 1
         }
     else
-        printf '%s\n' "$(cat "$in_file")" | $ILISP "$COMPILER" > "$out_c" 2>build/compile_err.log || {
+        printf '%s\n' "$(cat "$in_file")" | $ILISP "$COMPILER" > "$out_c" 2>"$TMP_COMPILE_ERR" || {
             printf "\033[31m[COMPILE FAIL]\033[0m %s\n" "$test_file"
-            cat build/compile_err.log
+            cat "$TMP_COMPILE_ERR"
             FAIL_COUNT=$((FAIL_COUNT + 1))
             exit 1
         }
     fi
 
-    $CC $CFLAGS "$out_c" -o "$out_bin" 2>build/gcc_err.log || {
+    $CC $CFLAGS "$out_c" -o "$out_bin" 2>"$TMP_GCC_ERR" || {
         printf "\033[31m[GCC BUILD FAIL]\033[0m %s\n" "$test_file"
-        cat build/gcc_err.log
+        cat "$TMP_GCC_ERR"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         exit 1
     }
 
     local actual
-    actual=$(env ULISP_PRINT_RESULT=1 "./$out_bin" 2>build/run_err.log | tail -n 1)
+    actual=$(env ULISP_PRINT_RESULT=1 "./$out_bin" 2>"$TMP_RUN_ERR" | tail -n 1)
     if [ "$actual" = "#t" ]; then
         printf "  \033[32m[PASS]\033[0m %s (%s) => #t\n" "$desc" "$test_file"
         PASS_COUNT=$((PASS_COUNT + 1))

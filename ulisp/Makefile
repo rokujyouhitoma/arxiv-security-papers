@@ -3004,7 +3004,18 @@ test_sh_elf_static_linker: test_scheme_shard_4
 
 test_c99_e2e_shells: test_sh_c99_gnu_ext test_sh_c99_struct_union_layout test_sh_c99_pointers_and_escape test_sh_c99_funcptr_and_switch_cfg test_sh_c99_stdarg test_sh_c99_setjmp_longjmp test_sh_c99_bounds_sanitizer test_sh_c99_floating_point test_sh_sse2_xmm_abi test_sh_c99_e2e test_sh_c99_pch_opt test_sh_elf_static_linker
 
-test: verify_zero_gauche test_lint_sexpr test_r7rs_traceability test_cli_diagnostics test_reader_eof test_peg test_fuzz_xmm_float test_c99_stdlib_headers test_scheme_shards test_c99_e2e_shells test_parallel_move_resolver test_profiler test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_fuzz_lir test_lir_interpreter test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot test_in_memory_pipeline
+TEST_MEM_PER_JOB_MB ?= 512
+TEST_JOBS ?= $(shell cpu=$$(nproc 2>/dev/null || echo 4); mem_kb=$$(awk '/^MemAvailable:/ {print $$2; exit}' /proc/meminfo 2>/dev/null || echo 0); if [ "$${mem_kb:-0}" -gt 0 ]; then mj=$$(( mem_kb / ($(TEST_MEM_PER_JOB_MB) * 1024) )); [ "$$mj" -lt 1 ] && mj=1; [ "$$mj" -lt "$$cpu" ] && echo "$$mj" || echo "$$cpu"; else echo "$$cpu"; fi)
+TEST_JFLAG = $(if $(filter -j% --jobserver%,$(MAKEFLAGS)),,-j$(TEST_JOBS))
+
+TEST_PREBUILD_TARGETS = verify_zero_gauche test_lint_sexpr test_r7rs_traceability build/compiler_passes.scm build/ulisp_stdlib.o build/c_driver_runner.scm compiler core
+TEST_PARALLEL_TARGETS = test_cli_diagnostics test_reader_eof test_peg test_fuzz_xmm_float test_c99_stdlib_headers test_scheme_shards test_c99_e2e_shells test_parallel_move_resolver test_profiler test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_fuzz_lir test_lir_interpreter test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot test_in_memory_pipeline
+
+test:
+	@echo "=== [ulisp test Phase 1/2] Prebuilding shared artifacts & static gates ==="
+	@$(MAKE) --no-print-directory $(TEST_PREBUILD_TARGETS)
+	@echo "=== [ulisp test Phase 2/2] Running parallel test suites (TEST_JOBS=$(TEST_JOBS), flag='$(TEST_JFLAG)') ==="
+	@$(MAKE) --no-print-directory $(TEST_JFLAG) $(TEST_PARALLEL_TARGETS)
 
 clean:
 	rm -f tmp tmp_bin *.s *.o *.log

@@ -22,6 +22,9 @@ mkdir -p build
 TMP_S="build/tmp_$$.s"
 TMP_O="build/tmp_$$.o"
 TMP_BIN="build/tmp_$$.bin"
+TMP_COMPILE_ERR="build/test_aot_compile_err_$$.log"
+TMP_ASM_ERR="build/test_aot_asm_err_$$.log"
+TMP_RUN_ERR="build/test_aot_run_err_$$.log"
 COMPILER="compiler.scm"
 ULISP_STAGE1="build/scheme-stage1"
 ULISP_BOOT="bin/ulisp-boot"
@@ -29,7 +32,9 @@ ULISP_BOOT="bin/ulisp-boot"
 if [ "${ULISP_TEST_SKIP_UNIT:-0}" != "1" ]; then
     make compiler
 fi
-cp entry_core.scm build/ulisp_core.scm
+if [ "${ULISP_TEST_SKIP_UNIT:-0}" != "1" ] || [ ! -f build/ulisp_core.scm ]; then
+    cp entry_core.scm build/ulisp_core.scm
+fi
 
 if [ "${ULISP_TEST_SKIP_UNIT:-0}" != "1" ]; then
     echo "=== Step 0: Running Isolated Nanopass Unit Tests (Pass 1-7) ==="
@@ -82,7 +87,7 @@ else
 fi
 
 cleanup() {
-    rm -f "$TMP_S" "$TMP_O" "$TMP_BIN"
+    rm -f "$TMP_S" "$TMP_O" "$TMP_BIN" "$TMP_COMPILE_ERR" "$TMP_ASM_ERR" "$TMP_RUN_ERR"
 }
 trap cleanup EXIT
 
@@ -116,23 +121,23 @@ assert() {
     mkdir -p build
 
     # 1. Compile S-expression to x86-64 assembly
-    if ! compile_scheme "$full_input" "$TMP_S" 2>build/compile_err.log; then
+    if ! compile_scheme "$full_input" "$TMP_S" 2>"$TMP_COMPILE_ERR"; then
         printf "\033[31m[COMPILE FAIL]\033[0m %s\n" "$input"
-        cat build/compile_err.log
+        cat "$TMP_COMPILE_ERR"
         exit 1
     fi
 
     # 2. Assemble and link freestanding zero-libc binary
-    if ! ($AS $ASFLAGS "$TMP_S" -o "$TMP_O" 2>build/asm_err.log && $LD $LDFLAGS "$TMP_O" -o "$TMP_BIN" 2>>build/asm_err.log); then
+    if ! ($AS $ASFLAGS "$TMP_S" -o "$TMP_O" 2>"$TMP_ASM_ERR" && $LD $LDFLAGS "$TMP_O" -o "$TMP_BIN" 2>>"$TMP_ASM_ERR"); then
         printf "\033[31m[ASSEMBLE FAIL]\033[0m %s\n" "$input"
-        cat build/asm_err.log
+        cat "$TMP_ASM_ERR"
         exit 1
     fi
 
     # 3. Execute and compare output
-    if ! actual=$(ULISP_PRINT_RESULT=1 "./$TMP_BIN" 2>build/run_err.log); then
+    if ! actual=$(ULISP_PRINT_RESULT=1 "./$TMP_BIN" 2>"$TMP_RUN_ERR"); then
         printf "\033[31m[EXEC FAIL]\033[0m %s (exit code $?)\n" "$input"
-        cat build/run_err.log
+        cat "$TMP_RUN_ERR"
         exit 1
     fi
 
