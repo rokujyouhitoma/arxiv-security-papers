@@ -226,3 +226,71 @@
                              (list 'proved *proof-seal-cap* 'TotalEquiv
                                    (axiom-equiv-seal! *proof-seal-cap* '(:total-equiv :equiv-verified) opt-insts))
                              eq-res)))))))))))
+
+
+;;; -----------------------------------------------------------------------
+;;; Strict equiv_of_meets Composition (Phase N2 / Issue #1045)
+;;; Meets(c_L) /\ Meets(c_R) /\ PartialEquiv(c_L, c_R) /\ (P_L => P_R) => TotalEquiv
+;;; -----------------------------------------------------------------------
+
+(define (%axiom-reg-sym? s)
+  (and (symbol? s)
+       (or (memq s '(x0 x1 x2 x3 x4 x5 x6 x7 sp lr fp))
+           (let ((str (symbol->string s)))
+             (and (> (string-length str) 1)
+                  (char=? (string-ref str 0) #\%))))))
+
+(define (%axiom-norm-pre-formula f)
+  (cond
+    ((%axiom-reg-sym? f) (list 'sym-in f))
+    ((not (pair? f)) f)
+    ((eq? (car f) 'sym-in) f)
+    (else (cons (car f) (map %axiom-norm-pre-formula (cdr f))))))
+
+(define (%axiom-flatten-assumptions pre)
+  (cond
+    ((or (eq? pre #t) (null? pre)) '())
+    ((and (pair? pre) (eq? (car pre) 'and))
+     (let loop ((xs (cdr pre)) (acc '()))
+       (if (null? xs)
+           acc
+           (loop (cdr xs) (append acc (%axiom-flatten-assumptions (car xs)))))))
+    (else (list (%axiom-norm-pre-formula pre)))))
+
+(define (%axiom-check-pre-implication pre-L pre-R)
+  (cond
+    ((or (eq? pre-R #t) (null? pre-R))
+     (list 'valid 'trivial-pre-r))
+    ((equal? pre-L pre-R)
+     (list 'valid 'identical-pre))
+    (else
+     (let* ((assumps (%axiom-flatten-assumptions pre-L))
+            (goal (%axiom-norm-pre-formula pre-R)))
+       (axiom-bv-check-formula assumps goal)))))
+
+(define (axiom-equiv-of-meets-verify fn-name orig-insts opt-insts contract-L contract-R obs-spec frame-bytes cert)
+  (let ((ml (axiom-check-lir-meets fn-name orig-insts contract-L '())))
+    (if (not (car ml))
+        (list 'rejected 'meets-left-failed (cadr ml))
+        (let ((mr (axiom-check-lir-meets fn-name opt-insts contract-R '())))
+          (if (not (car mr))
+              (list 'rejected 'meets-right-failed (cadr mr))
+              (let ((imp (%axiom-check-pre-implication
+                          (lir-contract-pre contract-L)
+                          (lir-contract-pre contract-R))))
+                (if (not (and (pair? imp) (eq? (car imp) 'valid)))
+                    (list 'rejected 'precondition-strengthened imp)
+                    (let* ((cap-facts (append (axiom-contract->unary-facts contract-L)
+                                              (axiom-contract->unary-facts contract-R)))
+                           (eq-res (axiom-equiv-verify-total
+                                    fn-name orig-insts opt-insts obs-spec frame-bytes cert cap-facts)))
+                      (if (and (pair? eq-res)
+                               (eq? (car eq-res) 'proved)
+                               (axiom-seal-cap-valid? (cadr eq-res)))
+                          (list 'proved
+                                *proof-seal-cap*
+                                'EquivOfMeets
+                                (axiom-equiv-seal! *proof-seal-cap*
+                                                   '(:total-equiv :equiv-of-meets :equiv-verified)
+                                                   opt-insts))
+                          eq-res)))))))))

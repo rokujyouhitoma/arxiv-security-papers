@@ -731,3 +731,8 @@
                                  new-facts)))))
                   (else
                    (loop (cdr xs) mem-locs facts)))))))))
+
+(define (dataflow-export-unary-facts-with-contract insts contract)
+  (let ((df-facts (dataflow-export-unary-facts insts))
+        (cap-facts (if contract (axiom-contract->unary-facts contract) '())))
+    (append df-facts cap-facts)))

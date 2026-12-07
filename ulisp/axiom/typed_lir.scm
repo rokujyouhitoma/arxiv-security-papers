@@ -381,3 +381,36 @@
              (if (car res)
                  #t
                  (cadr res))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Capability-to-Unary-Facts Derivation (Phase N2 / Issue #1045)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-contract->unary-facts contract)
+  (if (not (axiom-valid-lir-contract? contract))
+      '()
+      (let* ((borrows (lir-contract-borrows contract))
+             (ex-chk (%tl-check-borrow-exclusivity borrows)))
+        (if (not (car ex-chk))
+            '()
+            (let outer ((xs borrows) (acc '()))
+              (if (null? xs)
+                  (reverse acc)
+                  (let* ((b1 (car xs))
+                         (r1 (car b1))
+                         (l1 (cadr b1))
+                         (m1 (caddr b1))
+                         (acc2 (let inner ((ys (cdr xs)) (cur acc))
+                                 (if (null? ys)
+                                     cur
+                                     (let* ((b2 (car ys))
+                                            (r2 (car b2))
+                                            (l2 (cadr b2))
+                                            (m2 (caddr b2)))
+                                       (if (and (not (eq? r1 r2))
+                                                (or (eq? m1 'rw) (eq? m2 'rw)))
+                                           (inner (cdr ys)
+                                                  (cons (list 'disjoint-range r1 0 l1 r2 0 l2)
+                                                        (cons (list 'disjoint-base r1 r2) cur)))
+                                           (inner (cdr ys) cur)))))))
+                    (outer (cdr xs) acc2))))))))

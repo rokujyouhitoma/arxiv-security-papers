@@ -94,6 +94,13 @@
        (else (%equiv-addr-root-base (cadr addr)))))
     (else addr)))
 
+(define (%equiv-base-matches? root fact-base)
+  (or (equal? root fact-base)
+      (and (pair? root) (eq? (car root) 'sym-in) (pair? (cdr root))
+           (equal? (cadr root) fact-base))
+      (and (pair? fact-base) (eq? (car fact-base) 'sym-in) (pair? (cdr fact-base))
+           (equal? root (cadr fact-base)))))
+
 (define (%equiv-mem-non-alias? a1 a2 unary-facts)
   (cond
     ((equal? a1 a2) #f)
@@ -123,9 +130,21 @@
                                 (equal? (list-ref f 3) b1) (equal? (list-ref f 4) o1))))
                   #t)
                  ((and (pair? f) (eq? (car f) 'disjoint-base) (= (length f) 3)
-                       (or (and (equal? (cadr f) r1) (equal? (caddr f) r2))
-                           (and (equal? (cadr f) r2) (equal? (caddr f) r1))))
+                       (or (and (%equiv-base-matches? r1 (cadr f))
+                                (%equiv-base-matches? r2 (caddr f)))
+                           (and (%equiv-base-matches? r2 (cadr f))
+                                (%equiv-base-matches? r1 (caddr f)))))
                   #t)
+                 ((and (pair? f) (eq? (car f) 'disjoint-range) (= (length f) 7)
+                       (integer? o1) (integer? o2))
+                  (let ((fb1 (list-ref f 1)) (lo1 (list-ref f 2)) (hi1 (list-ref f 3))
+                        (fb2 (list-ref f 4)) (lo2 (list-ref f 5)) (hi2 (list-ref f 6)))
+                    (if (or (and (%equiv-base-matches? r1 fb1) (>= o1 lo1) (< o1 hi1)
+                                 (%equiv-base-matches? r2 fb2) (>= o2 lo2) (< o2 hi2))
+                            (and (%equiv-base-matches? r2 fb1) (>= o2 lo1) (< o2 hi1)
+                                 (%equiv-base-matches? r1 fb2) (>= o1 lo2) (< o1 hi2)))
+                        #t
+                        (loop (cdr fs)))))
                  (else (loop (cdr fs)))))))))
     (else #f)))
 
