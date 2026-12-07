@@ -4720,6 +4720,65 @@
                   (vm-step-count vm)))
           (list 'ok (vm-get-reg vm '%rax) #f (vm-step-count vm))))))
 
+;;; Collect all %block / %label identifiers in an LIR program as ((lbl . 0) ...)
+(define (lir-collect-block-labels prog)
+  (let ((acc-box (cons '() '())))
+    (define (record-lbl! lbl)
+      (if (and (symbol? lbl) (not (assq lbl (car acc-box))))
+          (set-car! acc-box (cons (cons lbl 0) (car acc-box)))))
+    (define (walk form)
+      (if (pair? form)
+          (let ((head (car form)))
+            (cond
+              ((and (or (eq? head '%block) (eq? head '%label))
+                    (pair? (cdr form))
+                    (symbol? (cadr form)))
+               (record-lbl! (cadr form))
+               (if (and (eq? head '%block) (pair? (cddr form)) (pair? (cdddr form)))
+                   (for-each walk (cdddr form))))
+              (else
+               (walk head)
+               (walk (cdr form)))))))
+    (walk prog)
+    (reverse (car acc-box))))
+
+;;; Execute LIR program with fuel bound while profiling %block / %label execution counts (Issue #1051)
+;;; Returns: (list status val-or-false trap-or-false step-count block-counts)
+(define (eval-lir-program-with-block-profile prog fuel)
+  (let* ((vm (make-lir-vm))
+         (counts-box (cons (lir-collect-block-labels prog) '()))
+         (effective-fuel (if (and (integer? fuel) (> fuel 0)) fuel 200000)))
+    (vm-set-strict-ub! vm #t)
+    (vm-set-sandbox-extern! vm #t)
+    (vm-set-fuel! vm effective-fuel)
+    (set-lir-vm-tracer!
+     vm
+     (lambda (_vm inst)
+       (if (and (pair? inst)
+                (or (eq? (car inst) '%block) (eq? (car inst) '%label))
+                (pair? (cdr inst))
+                (symbol? (cadr inst)))
+           (let* ((lbl (cadr inst))
+                  (entry (assq lbl (car counts-box))))
+             (if entry
+                 (set-cdr! entry (+ (cdr entry) 1))
+                 (set-car! counts-box (cons (cons lbl 1) (car counts-box))))))))
+    (lir-vm-load! vm prog)
+    (let ((res (lir-vm-run! vm)))
+      (if (eq? res 'trapped)
+          (let* ((t (vm-last-trap vm))
+                 (tt (if t (vm-trap-type t) 'unknown-trap)))
+            (list (if (eq? tt 'out-of-fuel) 'out-of-fuel 'trap)
+                  #f
+                  tt
+                  (vm-step-count vm)
+                  (car counts-box)))
+          (list 'ok
+                (vm-get-reg vm '%rax)
+                #f
+                (vm-step-count vm)
+                (car counts-box))))))
+
 ;;; Decode ULisp tagged immediate in %rax into a Scheme value (DSN-33-43 Phase I4-2)
 (define (lir-vm-decode-scheme-val raw)
   (if (not (integer? raw))
