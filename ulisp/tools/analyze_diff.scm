@@ -339,7 +339,7 @@
     (else (cons (car lst) (%ad-insert-sorted-uniq-int x (cdr lst))))))
 
 (define (%ad-inst-offsets insts)
-  (map car insts))
+  (map (lambda (x) (car x)) insts))
 
 (define (%ad-collect-leaders insts)
   (if (null? insts)

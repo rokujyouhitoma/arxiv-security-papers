@@ -418,8 +418,8 @@
               (frame-bytes (obs-spec-scratch-frame-bytes spec))
               (fuel-box (cons *proof-equiv-max-steps* '()))
               (norm-fn (lambda (e) (equiv-norm-expr e lemmas all-facts fuel-box)))
-              (L-stops (map car mps))
-              (R-stops (map cadr mps)))
+              (L-stops (map (lambda (x) (car x)) mps))
+              (R-stops (map (lambda (x) (cadr x)) mps)))
          ;; Every backedge must be cut by declared Matching Points on entry
          (let loop-mps ((cur-mps mps) (idx 0))
            (if (null? cur-mps)
