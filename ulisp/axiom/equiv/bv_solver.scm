@@ -1,14 +1,15 @@
 ;;; =======================================================================
-;;; ULisp Axiom TCB Kernel: Pure-Scheme Bitvector Bit-Blaster & CDCL SAT
-;;; Conforms to DSN-33-46 §3.5, §5.1 & Issue #1040 (Phase F3)
+;;; ULisp Axiom TCB Kernel: Bitvector Bit-Blaster & LRAT-Verified Bridge
+;;; Conforms to DSN-33-46 §3.5, §5.1, Issue #1040 (F3) & Issue #1058 (V4-1)
 ;;; =======================================================================
 ;;; Provides:
-;;;   - Zero-dependency CDCL SAT solver (2-Watched Literals, 1-UIP learning,
-;;;     non-chronological backjumping, VSIDS + phase saving, conflict budget)
 ;;;   - Bitvector bit-blaster & Tseitin CSE encoder (constant propagation)
+;;;   - Untrusted SAT search delegation (bv-search-solve in bv_search.scm)
+;;;   - Mandatory minimal-TCB LRAT verification (lrat-verify-unsat-detailed
+;;;     in lrat_checker.scm) for EVERY UNSAT claim (never trusts solver)
 ;;;   - Staged refutation (8-bit fast CEX verified at 64-bit) + exact 64-bit
-;;;     UNSAT proof (CWE-681 sound, never trusts small width UNSAT)
-;;;   - Fail-closed 'unknown on conflict budget exhaustion (CWE-400/CWE-835)
+;;;     LRAT-checked UNSAT proof (CWE-681 & CWE-345 sound)
+;;;   - Fail-closed 'unknown on conflict budget or LRAT rejection (CWE-400)
 ;;;
 ;;; TCB & Self-hosting constraints:
 ;;;   - ZERO external Lean4/Z3/process/file/CLI/stats dependencies
@@ -16,6 +17,7 @@
 ;;; =======================================================================
 
 (define *axiom-bv-max-conflicts* (cons 4096 '()))
+(define *axiom-bv-search-proc* (cons bv-search-solve '()))
 
 (define (axiom-bv-max-conflicts)
   (car *axiom-bv-max-conflicts*))
@@ -27,329 +29,20 @@
         #t)
       #f))
 
-;;; -----------------------------------------------------------------------
-;;; 1. Pure-Scheme CDCL SAT Engine (2WL + 1-UIP + Backjump + VSIDS)
-;;; -----------------------------------------------------------------------
+(define (axiom-bv-set-search-proc! proc)
+  (if (procedure? proc)
+      (begin
+        (set-car! *axiom-bv-search-proc* proc)
+        #t)
+      #f))
 
-;; Literal encoding for var v >= 1:
-;;   pos(v) = 2 * v, neg(v) = 2 * v + 1
-;; Watch list for literal p stores clause IDs containing (~p) in slot 0 or 1.
-
-(define (%cdcl-lit-var l)  (quotient l 2))
-(define (%cdcl-lit-sign l) (remainder l 2))
-(define (%cdcl-lit-neg l)
-  (if (= (remainder l 2) 0)
-      (+ l 1)
-      (- l 1)))
-
-(define (%cdcl-lit-val assign l)
-  (let ((a (vector-ref assign (%cdcl-lit-var l))))
-    (cond
-      ((= a 0) 0)
-      ((= (remainder l 2) 0) a)
-      (else (- 0 a)))))
-
-(define (%cdcl-vec-push! vec-box count-box val)
-  (let* ((v (car vec-box))
-         (n (car count-box))
-         (cap (vector-length v)))
-    (if (< n cap)
-        (begin
-          (vector-set! v n val)
-          (set-car! count-box (+ n 1))
-          n)
-        (let* ((new-cap (+ cap cap))
-               (nv (make-vector new-cap #f)))
-          (let cp ((i 0))
-            (if (< i n)
-                (begin
-                  (vector-set! nv i (vector-ref v i))
-                  (cp (+ i 1)))))
-          (vector-set! nv n val)
-          (set-car! vec-box nv)
-          (set-car! count-box (+ n 1))
-          n))))
-
-(define (%cdcl-enqueue! assign level reason phase trail trail-pos-box dlevel lit reason-cid)
-  (let* ((v (%cdcl-lit-var lit))
-         (cur (vector-ref assign v))
-         (want (if (= (%cdcl-lit-sign lit) 0) 1 -1)))
-    (cond
-      ((not (= cur 0))
-       (= cur want))
-      (else
-       (vector-set! assign v want)
-       (vector-set! level v dlevel)
-       (vector-set! reason v reason-cid)
-       (vector-set! phase v want)
-       (let ((tp (car trail-pos-box)))
-         (vector-set! trail tp lit)
-         (set-car! trail-pos-box (+ tp 1)))
-       #t))))
-
-(define (%cdcl-attach-clause! watches clauses-box nclauses-box c-vec)
-  (let ((cid (%cdcl-vec-push! clauses-box nclauses-box c-vec))
-        (l0 (vector-ref c-vec 0))
-        (l1 (vector-ref c-vec 1)))
-    (let ((w0 (%cdcl-lit-neg l0))
-          (w1 (%cdcl-lit-neg l1)))
-      (vector-set! watches w0 (cons cid (vector-ref watches w0)))
-      (vector-set! watches w1 (cons cid (vector-ref watches w1))))
-    cid))
-
-(define (%cdcl-propagate! assign level reason phase trail trail-pos-box qhead-box dlevel watches clauses-box)
-  (let loop ()
-    (let ((qh (car qhead-box))
-          (tp (car trail-pos-box)))
-      (if (>= qh tp)
-          -1
-          (let ((p (vector-ref trail qh)))
-            (set-car! qhead-box (+ qh 1))
-            (let* ((false-lit (%cdcl-lit-neg p))
-                   (ws (vector-ref watches p))
-                   (kept-box (cons '() '()))
-                   (cls (car clauses-box))
-                   (confl-box (cons -1 '())))
-              (let wloop ((cur ws))
-                (if (pair? cur)
-                    (let* ((cid (car cur))
-                           (c (vector-ref cls cid))
-                           (c0 (vector-ref c 0))
-                           (c1 (vector-ref c 1))
-                           (c-len (vector-length c)))
-                      ;; Ensure false-lit sits at slot 1
-                      (if (= c0 false-lit)
-                          (begin
-                            (vector-set! c 0 c1)
-                            (vector-set! c 1 false-lit)))
-                      (let ((first (vector-ref c 0)))
-                        (if (= (%cdcl-lit-val assign first) 1)
-                            ;; Clause already satisfied
-                            (begin
-                              (set-car! kept-box (cons cid (car kept-box)))
-                              (wloop (cdr cur)))
-                            ;; Look for replacement literal at j >= 2
-                            (let ((rep-j
-                                   (let jloop ((j 2))
-                                     (if (>= j c-len)
-                                         -1
-                                         (if (not (= (%cdcl-lit-val assign (vector-ref c j)) -1))
-                                             j
-                                             (jloop (+ j 1)))))))
-                              (if (>= rep-j 0)
-                                  (let ((rlit (vector-ref c rep-j)))
-                                    (vector-set! c 1 rlit)
-                                    (vector-set! c rep-j false-lit)
-                                    (let ((nw (%cdcl-lit-neg rlit)))
-                                      (vector-set! watches nw (cons cid (vector-ref watches nw))))
-                                    (wloop (cdr cur)))
-                                  ;; Cannot replace watch: keep in watches[p] and check unit/conflict
-                                  (begin
-                                    (set-car! kept-box (cons cid (car kept-box)))
-                                    (if (not (%cdcl-enqueue! assign level reason phase trail trail-pos-box dlevel first cid))
-                                        (begin
-                                          (set-car! confl-box cid)
-                                          ;; Preserve remaining unvisited watches
-                                          (let tail-keep ((rest (cdr cur)))
-                                            (if (pair? rest)
-                                                (begin
-                                                  (set-car! kept-box (cons (car rest) (car kept-box)))
-                                                  (tail-keep (cdr rest))))))
-                                        (wloop (cdr cur)))))))))
-                    #f))
-              (vector-set! watches p (reverse (car kept-box)))
-              (if (>= (car confl-box) 0)
-                  (car confl-box)
-                  (loop))))))))
-
-(define (%cdcl-bump-var! activity var inc-box)
-  (let ((nact (+ (vector-ref activity var) (car inc-box))))
-    (vector-set! activity var nact)
-    (if (> nact 1000000000)
-        (let ((n (vector-length activity)))
-          (let rescale ((i 1))
-            (if (< i n)
-                (begin
-                  (vector-set! activity i (quotient (vector-ref activity i) 1000000))
-                  (rescale (+ i 1)))))
-          (set-car! inc-box (quotient (car inc-box) 1000000))))))
-
-(define (%cdcl-analyze! assign level reason trail trail-pos-box dlevel clauses-box activity var-inc-box seen start-cid)
-  (let ((cls (car clauses-box))
-        (learnt-box (cons '() '()))
-        (path-c-box (cons 0 '()))
-        (p-box (cons -1 '()))
-        (cid-box (cons start-cid '()))
-        (idx-box (cons (- (car trail-pos-box) 1) '()))
-        (seen-clear-box (cons '() '())))
-    (let cloop ()
-      (let* ((c (vector-ref cls (car cid-box)))
-             (clen (vector-length c))
-             (j0 (if (= (car p-box) -1) 0 1)))
-        (let jloop ((j j0))
-          (if (< j clen)
-              (let* ((q (vector-ref c j))
-                     (qv (%cdcl-lit-var q))
-                     (qlvl (vector-ref level qv)))
-                (if (and (not (vector-ref seen qv)) (> qlvl 0))
-                    (begin
-                      (vector-set! seen qv #t)
-                      (set-car! seen-clear-box (cons qv (car seen-clear-box)))
-                      (%cdcl-bump-var! activity qv var-inc-box)
-                      (if (= qlvl dlevel)
-                          (set-car! path-c-box (+ (car path-c-box) 1))
-                          (set-car! learnt-box (cons q (car learnt-box))))))
-                (jloop (+ j 1)))))
-        ;; Find next seen variable on trail
-        (let tloop ()
-          (let* ((ti (car idx-box))
-                 (tl (vector-ref trail ti))
-                 (tv (%cdcl-lit-var tl)))
-            (set-car! idx-box (- ti 1))
-            (if (vector-ref seen tv)
-                (begin
-                  (set-car! p-box tl)
-                  (vector-set! seen tv #f)
-                  (set-car! path-c-box (- (car path-c-box) 1))
-                  (set-car! cid-box (vector-ref reason tv)))
-                (tloop))))
-        (if (> (car path-c-box) 0)
-            (cloop))))
-    ;; Clear remaining seen markers
-    (let clr ((xs (car seen-clear-box)))
-      (if (pair? xs)
-          (begin
-            (vector-set! seen (car xs) #f)
-            (clr (cdr xs)))))
-    (let* ((uip-lit (%cdcl-lit-neg (car p-box)))
-           (rest (reverse (car learnt-box)))
-           (all-lits (cons uip-lit rest))
-           (lvec (list->vector all-lits))
-           (llen (vector-length lvec)))
-      (if (= llen 1)
-          (cons lvec 0)
-          ;; Place highest decision level literal in slot 1 for 2WL invariant
-          (let ((best-i-box (cons 1 '()))
-                (best-lvl-box (cons (vector-ref level (%cdcl-lit-var (vector-ref lvec 1))) '())))
-            (let bloop ((k 2))
-              (if (< k llen)
-                  (let ((kl (vector-ref level (%cdcl-lit-var (vector-ref lvec k)))))
-                    (if (> kl (car best-lvl-box))
-                        (begin
-                          (set-car! best-lvl-box kl)
-                          (set-car! best-i-box k)))
-                    (bloop (+ k 1)))))
-            (let ((bi (car best-i-box)))
-              (if (not (= bi 1))
-                  (let ((tmp (vector-ref lvec 1)))
-                    (vector-set! lvec 1 (vector-ref lvec bi))
-                    (vector-set! lvec bi tmp))))
-            (cons lvec (car best-lvl-box)))))))
-
-(define (%cdcl-backtrack! assign level reason trail trail-pos-box qhead-box dlevel-box trail-lim target-lvl)
-  (if (> (car dlevel-box) target-lvl)
-      (let* ((lim (vector-ref trail-lim target-lvl))
-             (tp (car trail-pos-box)))
-        (let uloop ((c (- tp 1)))
-          (if (>= c lim)
-              (let ((v (%cdcl-lit-var (vector-ref trail c))))
-                (vector-set! assign v 0)
-                (vector-set! level v -1)
-                (vector-set! reason v -1)
-                (uloop (- c 1)))))
-        (set-car! trail-pos-box lim)
-        (set-car! qhead-box lim)
-        (set-car! dlevel-box target-lvl))))
-
-(define (%cdcl-pick-branch-lit assign activity phase num-vars)
-  (let ((best-v-box (cons 0 '()))
-        (best-s-box (cons -1 '())))
-    (let loop ((v 1))
-      (if (<= v num-vars)
-          (begin
-            (if (= (vector-ref assign v) 0)
-                (let ((sc (vector-ref activity v)))
-                  (if (> sc (car best-s-box))
-                      (begin
-                        (set-car! best-s-box sc)
-                        (set-car! best-v-box v)))))
-            (loop (+ v 1)))))
-    (let ((bv (car best-v-box)))
-      (if (= bv 0)
-          0
-          (let ((ph (vector-ref phase bv)))
-            (if (= ph 1)
-                (* 2 bv)
-                (+ (* 2 bv) 1)))))))
-
-(define (%cdcl-solve num-vars clauses max-conflicts)
-  (let* ((n-lits (* 2 (+ num-vars 1)))
-         (assign (make-vector (+ num-vars 1) 0))
-         (level (make-vector (+ num-vars 1) -1))
-         (reason (make-vector (+ num-vars 1) -1))
-         (activity (make-vector (+ num-vars 1) 1))
-         (phase (make-vector (+ num-vars 1) -1))
-         (seen (make-vector (+ num-vars 1) #f))
-         (trail (make-vector (+ num-vars 1) 0))
-         (trail-lim (make-vector (+ num-vars 2) 0))
-         (trail-pos-box (cons 0 '()))
-         (qhead-box (cons 0 '()))
-         (dlevel-box (cons 0 '()))
-         (watches (make-vector n-lits '()))
-         (clauses-box (cons (make-vector 256 #f) '()))
-         (nclauses-box (cons 0 '()))
-         (conflicts-box (cons 0 '()))
-         (var-inc-box (cons 100 '()))
-         (top-unsat-box (cons #f '())))
-    ;; Load initial clauses
-    (let load ((cs clauses))
-      (if (and (pair? cs) (not (car top-unsat-box)))
-          (let* ((cl (car cs))
-                 (len (length cl)))
-            (cond
-              ((= len 0)
-               (set-car! top-unsat-box #t))
-              ((= len 1)
-               (if (not (%cdcl-enqueue! assign level reason phase trail trail-pos-box 0 (car cl) -1))
-                   (set-car! top-unsat-box #t)))
-              (else
-               (%cdcl-attach-clause! watches clauses-box nclauses-box (list->vector cl))))
-            (load (cdr cs)))))
-    (if (car top-unsat-box)
-        (list 'unsat)
-        (let search ()
-          (let ((confl (%cdcl-propagate! assign level reason phase trail trail-pos-box qhead-box (car dlevel-box) watches clauses-box)))
-            (cond
-              ((>= confl 0)
-               (set-car! conflicts-box (+ (car conflicts-box) 1))
-               (cond
-                 ((= (car dlevel-box) 0)
-                  (list 'unsat))
-                 ((>= (car conflicts-box) max-conflicts)
-                  (list 'unknown 'conflict-budget-exceeded))
-                 (else
-                  (let* ((ana (%cdcl-analyze! assign level reason trail trail-pos-box (car dlevel-box) clauses-box activity var-inc-box seen confl))
-                         (lvec (car ana))
-                         (bt-lvl (cdr ana)))
-                    (%cdcl-backtrack! assign level reason trail trail-pos-box qhead-box dlevel-box trail-lim bt-lvl)
-                    (if (= (vector-length lvec) 1)
-                        (%cdcl-enqueue! assign level reason phase trail trail-pos-box 0 (vector-ref lvec 0) -1)
-                        (let ((new-cid (%cdcl-attach-clause! watches clauses-box nclauses-box lvec)))
-                          (%cdcl-enqueue! assign level reason phase trail trail-pos-box bt-lvl (vector-ref lvec 0) new-cid)))
-                    (set-car! var-inc-box (+ (quotient (* (car var-inc-box) 105) 100) 1))
-                    (search)))))
-              (else
-               (let ((dec-lit (%cdcl-pick-branch-lit assign activity phase num-vars)))
-                 (if (= dec-lit 0)
-                     (list 'sat assign)
-                     (begin
-                       (vector-set! trail-lim (car dlevel-box) (car trail-pos-box))
-                       (set-car! dlevel-box (+ (car dlevel-box) 1))
-                       (%cdcl-enqueue! assign level reason phase trail trail-pos-box (car dlevel-box) dec-lit -1)
-                       (search)))))))))))
+(define (axiom-bv-reset-search-proc!)
+  (set-car! *axiom-bv-search-proc* bv-search-solve)
+  #t)
 
 ;;; -----------------------------------------------------------------------
-;;; 2. Tseitin Gate Encoder with Constant Propagation & Hash-Consed CSE
+;;; 1. Tseitin Gate Encoder with Constant Propagation & Hash-Consed CSE
+;;;    (CDCL solver extracted to untrusted bv_search.scm; checked by lrat_checker.scm)
 ;;; -----------------------------------------------------------------------
 
 ;; Constant boolean literals for bit-blaster (never passed into CDCL directly):
@@ -389,7 +82,10 @@
         #t
         (if (null? xs)
             (if (null? acc)
-                (%bv-ctx-set-unsat! ctx)
+                (begin
+                  (%bv-ctx-set-unsat! ctx)
+                  (let ((cbox (%bv-ctx-clauses ctx)))
+                    (set-car! cbox (cons '() (car cbox)))))
                 (let ((cbox (%bv-ctx-clauses ctx)))
                   (set-car! cbox (cons (reverse acc) (car cbox)))))
             (let ((l (car xs)))
@@ -977,6 +673,26 @@
     (else (or (%bv-has-64bit-literal-shift? (car expr))
               (%bv-has-64bit-literal-shift? (cdr expr))))))
 
+(define (%bv-verify-search-result num-vars clauses res)
+  (if (and (pair? res) (eq? (car res) 'unsat))
+      (let* ((proof (if (and (pair? (cdr res)) (list? (cadr res)))
+                        (cadr res)
+                        '()))
+             (chk (lrat-verify-unsat-detailed num-vars clauses proof)))
+        (if (and (pair? chk) (eq? (car chk) #t))
+            (list 'unsat 'lrat-verified)
+            (list 'unknown (list 'lrat-verification-failed
+                                 (if (pair? chk) (cadr chk) 'invalid-result)
+                                 (if (and (pair? chk) (pair? (cdr chk)) (pair? (cddr chk)))
+                                     (caddr chk)
+                                     '())))))
+      res))
+
+(define (%bv-run-verified-search num-vars clauses max-conflicts)
+  (let* ((search-fn (car *axiom-bv-search-proc*))
+         (raw-res (search-fn num-vars clauses max-conflicts)))
+    (%bv-verify-search-result num-vars clauses raw-res)))
+
 (define (%bv-solve-eq-inductive width assumptions lhs rhs)
   (let* ((ctx (%bv-make-ctx width))
          (vl (%bv-encode-expr ctx lhs))
@@ -987,29 +703,34 @@
             (%bv-emit! ctx (list (%bv-encode-pred ctx (car as))))
             (aloop (cdr as)))))
     (if (%bv-ctx-unsat? ctx)
-        (list 'unsat '())
+        (let ((nv (- (car (%bv-ctx-next-box ctx)) 1))
+              (cls (car (%bv-ctx-clauses ctx)))
+              (max-c (car *axiom-bv-max-conflicts*)))
+          (%bv-run-verified-search nv cls max-c))
         (let* ((base-clauses (car (%bv-ctx-clauses ctx)))
                (num-vars (- (car (%bv-ctx-next-box ctx)) 1))
                (max-c (car *axiom-bv-max-conflicts*)))
           (let bloop ((k 0) (acc-units '()))
             (if (>= k width)
-                (list 'unsat '())
+                ;; Every bit k in 0..width-1 was either literal identity (*bv-true-lit*)
+                ;; in TCB Tseitin DAG or verified UNSAT via LRAT checker.
+                (list 'unsat 'lrat-inductive-verified)
                 (let ((eqk (%bv-gate-eq ctx (vector-ref vl k) (vector-ref vr k))))
                   (cond
                     ((= eqk *bv-true-lit*)
                      (bloop (+ k 1) acc-units))
                     ((= eqk *bv-false-lit*)
-                     ;; Bit k differs unconditionally -> run base-clauses to get witness matching assumptions
-                     (let ((res (%cdcl-solve num-vars base-clauses max-c)))
+                     ;; Bit k differs unconditionally -> run base-clauses through verified search
+                     (let ((res (%bv-run-verified-search num-vars base-clauses max-c)))
                        (cond
-                         ((eq? (car res) 'unsat) (list 'unsat '()))
+                         ((eq? (car res) 'unsat) res)
                          ((eq? (car res) 'sat) (list 'sat (%bv-decode-model ctx (cadr res))))
                          (else res))))
                     (else
                      (let* ((cur-nv (- (car (%bv-ctx-next-box ctx)) 1))
                             (cur-clauses (car (%bv-ctx-clauses ctx)))
                             (q-clauses (cons (list (%bv-lit-not eqk)) (append acc-units cur-clauses)))
-                            (res (%cdcl-solve cur-nv q-clauses max-c)))
+                            (res (%bv-run-verified-search cur-nv q-clauses max-c)))
                        (cond
                          ((eq? (car res) 'unsat)
                           (bloop (+ k 1) (cons (list eqk) acc-units)))
@@ -1027,17 +748,15 @@
                 (%bv-emit! ctx (list (%bv-encode-pred ctx (car as))))
                 (aloop (cdr as)))))
         (%bv-emit! ctx (list (%bv-lit-not (%bv-encode-pred ctx goal-pred))))
-        (if (%bv-ctx-unsat? ctx)
-            (list 'unsat '())
-            (let* ((num-vars (- (car (%bv-ctx-next-box ctx)) 1))
-                   (clauses (car (%bv-ctx-clauses ctx)))
-                   (res (%cdcl-solve num-vars clauses (car *axiom-bv-max-conflicts*))))
-              (cond
-                ((eq? (car res) 'unsat)
-                 (list 'unsat '()))
-                ((eq? (car res) 'sat)
-                 (list 'sat (%bv-decode-model ctx (cadr res))))
-                (else res)))))))
+        (let* ((num-vars (- (car (%bv-ctx-next-box ctx)) 1))
+               (clauses (car (%bv-ctx-clauses ctx)))
+               (res (%bv-run-verified-search num-vars clauses (car *axiom-bv-max-conflicts*))))
+          (cond
+            ((eq? (car res) 'unsat)
+             res)
+            ((eq? (car res) 'sat)
+             (list 'sat (%bv-decode-model ctx (cadr res))))
+            (else res))))))
 
 (define (%bv-model-refutes-at-64? assumptions goal-pred model)
   (and (let aloop ((as assumptions))

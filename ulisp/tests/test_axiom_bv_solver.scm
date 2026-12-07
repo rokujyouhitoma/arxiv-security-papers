@@ -150,4 +150,97 @@
   (axiom-bv-set-max-conflicts! saved)
   (assert-equal "4.2 default max conflicts restored" saved (axiom-bv-max-conflicts)))
 
+;;; -----------------------------------------------------------------------
+;;; Group 5: Minimal-TCB LRAT Verification, Tamper Rejection & Fake UNSAT Guard
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 5: LRAT Proof Checking & Tampered Certificate Rejection (#1058) ---\n")
+
+;; 5.1 Positive LRAT proofs: unit chain, RUP resolution, valid RAT, and bv-search-solve UNSAT
+;; Variables: v1 -> pos=2, neg=3; v2 -> pos=4, neg=5; v3 -> pos=6, neg=7
+(let* ((cnf-pigeon '((2 4) (3 4) (2 5) (3 5)))
+       (proof-rup '((add 5 (4) (1 2))
+                    (add 6 (5) (3 4))
+                    (add 7 ()  (5 6)))))
+  (assert-true "5.1a valid multi-step RUP LRAT proof accepted"
+               (lrat-verify-unsat 2 cnf-pigeon proof-rup)))
+
+;; RAT step check: formula ((2 4) (3 4) (5)), add (2) via RAT witness (-2 1), then derive () via (3 4 2)
+(let* ((cnf-rat '((2 4) (3 4) (5)))
+       (proof-rat '((add 4 (2) (-2 1))
+                    (add 5 ()  (3 4 2)))))
+  (assert-true "5.1b valid RAT LRAT step with negative hint ID accepted"
+               (lrat-verify-unsat 2 cnf-rat proof-rat)))
+
+;; Direct bv-search-solve -> UNSAT certificate must pass lrat-verify-unsat
+(let* ((cnf-unsat '((2 4) (3 4) (2 5) (3 5)))
+       (sres (bv-search-solve 2 cnf-unsat 1024)))
+  (assert-equal "5.1c bv-search-solve returns unsat with certificate" 'unsat (car sres))
+  (assert-true  "5.1d emitted certificate is non-empty LRAT trace" (pair? (cadr sres)))
+  (assert-true  "5.1e lrat-verify-unsat verifies bv-search-solve certificate"
+                (lrat-verify-unsat 2 cnf-unsat (cadr sres))))
+
+;; Harder UNSAT needing level-1 branching & 1-UIP learned clauses (v1..v3):
+;; (v1 v2), (~v1 v2), (v1 ~v2), (~v1 ~v2 v3), (~v1 ~v2 ~v3) ->Wait: use 3-var pure conflict at dlevel >= 1
+(let* ((cnf-3 '((2 4 6) (2 4 7) (2 5 6) (2 5 7)
+                (3 4 6) (3 4 7) (3 5 6) (3 5 7)))
+       (sres (bv-search-solve 3 cnf-3 1024)))
+  (assert-equal "5.1f 3-var full unsatisfiable CNF solved as unsat" 'unsat (car sres))
+  (assert-true  "5.1g multi-branch 1-UIP LRAT trace passes lrat-verify-unsat"
+                (lrat-verify-unsat 3 cnf-3 (cadr sres))))
+
+;; 5.2 Tampered / Forged LRAT Certificate 100% Rejection
+(let ((cnf '((2 4) (3 4) (2 5) (3 5))))
+  (assert-false "5.2a empty LRAT proof rejected"
+                (lrat-verify-unsat 2 cnf '()))
+  (assert-false "5.2b valid add step missing empty clause rejected"
+                (lrat-verify-unsat 2 cnf '((add 5 (4) (1 2)))))
+  (assert-false "5.2c wrong hint clause ID rejected"
+                (lrat-verify-unsat 2 cnf '((add 5 (4) (1 3))
+                                           (add 6 () (5)))))
+  (assert-false "5.2d deleted clause ID referenced in hint rejected"
+                (lrat-verify-unsat 2 cnf '((del (1))
+                                           (add 5 (4) (1 2))
+                                           (add 6 () (5)))))
+  (assert-false "5.2e non-unit hint (2+ unassigned lits) rejected"
+                (lrat-verify-unsat 2 cnf '((add 5 () (1 4)))))
+  (assert-false "5.2f non-monotonic / overwrite clause ID rejected"
+                (lrat-verify-unsat 2 cnf '((add 4 () (1 2 3 4)))))
+  (assert-false "5.2g out-of-range variable literal rejected"
+                (lrat-verify-unsat 2 cnf '((add 5 (99) (1))
+                                           (add 6 () (5)))))
+  (let ((saved-steps (lrat-max-steps)))
+    (lrat-set-max-steps! 1)
+    (assert-false "5.2h LRAT step budget exceeded rejected (CWE-400)"
+                  (lrat-verify-unsat 2 cnf '((add 5 (4) (1 2))
+                                             (add 6 (5) (3 4))
+                                             (add 7 () (5 6)))))
+    (lrat-set-max-steps! saved-steps))
+  ;; Missing active RAT witness for ~pivot (neg(2) = 3 appears in clauses 2 & 4, only -2 provided)
+  (assert-false "5.2i RAT step missing active ~pivot witness rejected"
+                (lrat-verify-unsat 2 cnf '((add 5 (2) (-2 1))
+                                           (add 6 () (5))))))
+
+;; 5.3 Simulated Buggy Solver (Fake UNSAT) Must Fail-Closed in bv_solver TCB Bridge
+(let ((orig-fn (car *axiom-bv-search-proc*)))
+  (axiom-bv-set-search-proc!
+   (lambda (nv cls max-c)
+     ;; Buggy / adversarial untrusted solver claims UNSAT with a forged empty proof!
+     (list 'unsat '((add 99999 () (1))))))
+  (let ((res (axiom-bv-check-formula
+              '()
+              '(= (sym-xor (sym-in %rdi) (sym-in %rsi))
+                  (sym-add (sym-in %rdi) (sym-in %rsi))))))
+    (assert-equal "5.3a fake UNSAT from buggy search proc MUST NOT return valid" 'unknown (car res))
+    (assert-equal "5.3b failure reason identifies lrat-verification-failed"
+                  'lrat-verification-failed (car (cadr res))))
+  (axiom-bv-reset-search-proc!)
+  (assert-true "5.3c original bv-search-solve restored" (eq? (car *axiom-bv-search-proc*) orig-fn))
+  ;; Confirm restored verifier still proves real 64-bit theorem
+  (let ((res-ok (axiom-bv-check-formula
+                 '()
+                 '(= (sym-add (sym-in %rdi) (sym-in %rsi))
+                     (sym-add (sym-xor (sym-in %rdi) (sym-in %rsi))
+                              (sym-shl (sym-and (sym-in %rdi) (sym-in %rsi)) 1))))))
+    (assert-equal "5.3d restored LRAT-verified solver proves 64-bit theorem as valid" 'valid (car res-ok))))
+
 (test-end)

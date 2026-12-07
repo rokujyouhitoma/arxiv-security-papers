@@ -101,6 +101,8 @@ COMPILER_BASE = compiler/helpers.scm \
                 lib/ulisp/proof/tactics.scm \
                 axiom/equiv/obs_spec.scm \
                 axiom/equiv/normalize.scm \
+                axiom/equiv/lrat_checker.scm \
+                axiom/equiv/bv_search.scm \
                 axiom/equiv/bv_solver.scm \
                 axiom/equiv/symexec.scm \
                 axiom/equiv/simulation.scm \
@@ -1390,25 +1392,25 @@ test_proof_equiv_v2: build/compiler_passes.scm $(PASS_COMMON) tests/test_proof_e
 
 test_axiom_kernel: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_kernel.scm
 	@mkdir -p build
-	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_kernel.scm)
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/lrat_checker.scm axiom/equiv/bv_search.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_kernel.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_kernel.scm > build/test_axiom_kernel_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_kernel_runner.scm
 
 test_axiom_simulation: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_simulation.scm
 	@mkdir -p build
-	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_simulation.scm)
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/lrat_checker.scm axiom/equiv/bv_search.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_simulation.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_simulation.scm > build/test_axiom_simulation_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_simulation_runner.scm
 
 test_axiom_bv_solver: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_bv_solver.scm
 	@mkdir -p build
-	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_bv_solver.scm)
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/lrat_checker.scm axiom/equiv/bv_search.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_bv_solver.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_bv_solver.scm > build/test_axiom_bv_solver_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_bv_solver_runner.scm
 
 test_axiom_security_check: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_security_check.scm
 	@mkdir -p build
-	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_security_check.scm)
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/lrat_checker.scm axiom/equiv/bv_search.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_security_check.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_security_check.scm > build/test_axiom_security_check_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_security_check_runner.scm
 
@@ -1432,7 +1434,7 @@ test_axiom_typed_lir: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_
 
 test_axiom_equiv_of_meets: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_equiv_of_meets.scm
 	@mkdir -p build
-	$(call LINT_SEXPR_CHECK,axiom/equiv/normalize.scm axiom/equiv/kernel.scm axiom/typed_lir.scm compiler/dataflow.scm compiler/proof_verifier.scm tests/test_axiom_equiv_of_meets.scm)
+	$(call LINT_SEXPR_CHECK,axiom/equiv/normalize.scm axiom/equiv/lrat_checker.scm axiom/equiv/bv_search.scm axiom/equiv/bv_solver.scm axiom/equiv/kernel.scm axiom/typed_lir.scm compiler/dataflow.scm compiler/proof_verifier.scm tests/test_axiom_equiv_of_meets.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_equiv_of_meets.scm > build/test_axiom_equiv_of_meets_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_equiv_of_meets_runner.scm
 

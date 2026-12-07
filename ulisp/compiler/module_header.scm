@@ -1020,7 +1020,18 @@
   verify-ssa-dominance-and-phis
   verify-regalloc-equivalence
   verify-safepoint-stackmaps
-  verify-post-pass-invariants)
+  verify-post-pass-invariants
+  lrat-max-steps
+  lrat-set-max-steps!
+  lrat-verify-unsat
+  lrat-verify-unsat-detailed
+  bv-search-solve
+  axiom-bv-max-conflicts
+  axiom-bv-set-max-conflicts!
+  axiom-bv-set-search-proc!
+  axiom-bv-reset-search-proc!
+  axiom-bv-check-formula
+  axiom-bv-prove-implication)
 
 (define-syntax number?
   (syntax-rules ()
