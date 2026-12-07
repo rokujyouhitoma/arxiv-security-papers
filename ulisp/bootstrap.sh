@@ -591,6 +591,16 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     echo "[3/3] Stage 3 (Modular): Parallel compiling stdlib + 5 compiler modules with Stage 2 modular compiler..."
     make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/stage3-modular
 
+    run_analyze_diff_diag() {
+        local f1="$1"
+        local f2="$2"
+        if [ -x "$BUILD_DIR/stage2-modular" ]; then
+            "$BUILD_DIR/stage2-modular" --analyze-diff "$f1" "$f2" || true
+        elif [ -n "${BOOT_BIN:-}" ] && [ -x "$BOOT_BIN" ]; then
+            "$BOOT_BIN" --analyze-diff "$f1" "$f2" || true
+        fi
+    }
+
     echo "=== Verifying Modular Fixed Point (stage2 == stage3 across .s, .o, ulisp_stdlib.o, ELF) ==="
     for f in ulisp_stdlib.s ulisp_stdlib.o; do
         if [ "$f" = "ulisp_stdlib.o" ] && [ "${BOOTSTRAP_HOST_TOOLS:-0}" = "1" ]; then
@@ -598,6 +608,9 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
         fi
         if ! cmp -s "$BUILD_DIR/stage2_${f}" "$BUILD_DIR/stage3_${f}"; then
             echo -e "\033[1;31mFAILURE: Discrepancy in $f\033[0m" >&2
+            if [ "${f##*.}" = "o" ]; then
+                run_analyze_diff_diag "$BUILD_DIR/stage2_${f}" "$BUILD_DIR/stage3_${f}"
+            fi
             exit 1
         fi
         f_sha="$(sha256sum "$BUILD_DIR/stage3_${f}" | cut -d' ' -f1)"
@@ -614,6 +627,7 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
         if [ "${BOOTSTRAP_HOST_TOOLS:-0}" != "1" ]; then
             if ! cmp -s "$BUILD_DIR/stage2_${mod}.o" "$BUILD_DIR/stage3_${mod}.o"; then
                 echo -e "\033[1;31mFAILURE: Discrepancy in module .o: $mod\033[0m" >&2
+                run_analyze_diff_diag "$BUILD_DIR/stage2_${mod}.o" "$BUILD_DIR/stage3_${mod}.o"
                 exit 1
             fi
         fi
@@ -625,6 +639,7 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     if [ "${BOOTSTRAP_HOST_TOOLS:-0}" != "1" ]; then
         if ! cmp -s "$BUILD_DIR/stage2-modular" "$BUILD_DIR/stage3-modular"; then
             echo -e "\033[1;31mFAILURE: Discrepancy between stage2-modular and stage3-modular ELF binaries!\033[0m" >&2
+            run_analyze_diff_diag "$BUILD_DIR/stage2-modular" "$BUILD_DIR/stage3-modular"
             exit 1
         fi
         elf_sha="$(sha256sum "$BUILD_DIR/stage3-modular" | cut -d' ' -f1)"
