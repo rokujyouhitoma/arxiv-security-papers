@@ -1914,3 +1914,972 @@
         #t
         (let ((res (axiom-check-lir-meets fn-name body-insts c '())))
           (if (car res) #t #f)))))
+
+;;; =======================================================================
+;;; O(V+E) Post-Pass Result Checkers (Issue #1052 / DSN-33-42 §7)
+;;; Checkers:
+;;;   1. verify-ssa-dominance-and-phis (Cooper-Harvey-Kennedy dominators + SSA defs + block args)
+;;;   2. verify-regalloc-equivalence    (Rideau & Leroy symbolic location-map check)
+;;;   3. verify-safepoint-stackmaps     (Backward stack-slot liveness vs bitmap coverage)
+;;; All helpers maintain Zero Local `set!` and bounded O(V+E) complexity (CWE-400).
+;;; =======================================================================
+
+(define (ppc-function-list prog)
+  (cond
+    ((not (pair? prog)) '())
+    ((eq? (car prog) '%lir-program)
+     (let* ((fc (assq '%lir-functions (cdr prog)))
+            (fns (if fc (cdr fc) '()))
+            (mc (assq '%lir-main (cdr prog))))
+       (if mc (append fns (list mc)) fns)))
+    ((memq (car prog) '(%lir-function %lir-main %func))
+     (list prog))
+    (else '())))
+
+(define (ppc-fn-name fn)
+  (if (and (pair? fn) (eq? (car fn) '%lir-main))
+      '%lir-main
+      (if (and (pair? fn) (pair? (cdr fn))) (cadr fn) '%unnamed)))
+
+(define (ppc-fn-params fn)
+  (if (and (pair? fn) (eq? (car fn) '%lir-function))
+      (let ((pc (assq 'params (cddr fn))))
+        (if pc (cadr pc) '()))
+      '()))
+
+(define (ppc-fn-body fn)
+  (let ((bc (assq 'body (if (eq? (car fn) '%lir-main) (cdr fn) (cddr fn)))))
+    (if bc (cdr bc) '())))
+
+(define (ppc-normalize-phys-reg s)
+  (case s
+    ((rax eax ax al ah %ret %ret8) '%ret)
+    ((rbx ebx bx bl bh %tmp2) '%tmp2)
+    ((rcx ecx cx cl ch %arg3) '%arg3)
+    ((rdx edx dx dl dh %arg2) '%arg2)
+    ((rsi esi si sil %arg1) '%arg1)
+    ((rdi edi di dil %arg0) '%arg0)
+    ((rbp ebp bp bpl %fp) '%fp)
+    ((rsp esp sp spl %sp) '%sp)
+    ((r8 r8d r8w r8b %arg4) '%arg4)
+    ((r9 r9d r9w r9b %arg5) '%arg5)
+    ((r10 r10d r10w r10b %tmp0) '%tmp0)
+    ((r11 r11d r11w r11b %tmp1) '%tmp1)
+    ((r12 r12d r12w r12b %hp) '%hp)
+    ((r13 r13d r13w r13b %env) '%env)
+    ((r14 r14d r14w r14b %hlim) '%hlim)
+    ((r15 r15d r15w r15b %tmp3) '%tmp3)
+    ((xmm0 %f0) '%f0) ((xmm1 %f1) '%f1) ((xmm2 %f2) '%f2) ((xmm3 %f3) '%f3)
+    ((xmm4 %f4) '%f4) ((xmm5 %f5) '%f5) ((xmm6 %f6) '%f6) ((xmm7 %f7) '%f7)
+    ((xmm8 %f8) '%f8) ((xmm9 %f9) '%f9) ((xmm10 %f10) '%f10) ((xmm11 %f11) '%f11)
+    ((xmm12 %f12) '%f12) ((xmm13 %f13) '%f13) ((xmm14 %f14) '%f14) ((xmm15 %f15) '%f15)
+    (else #f)))
+
+(define (ppc-caller-saved-phys? reg)
+  (memq (ppc-normalize-phys-reg reg)
+        '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 %tmp0 %tmp1)))
+
+;;; --- Virtual Register Extraction (SSA Dominance & Phis) ---
+
+(define (ppc-operand-vreg opnd)
+  (cond
+    ((and (pair? opnd) (memq (car opnd) '(%reg %vreg %freg)) (pair? (cdr opnd)))
+     (let ((inner (if (pair? (cddr opnd)) (caddr opnd) (cadr opnd))))
+       (if (and (symbol? inner) (not (ppc-normalize-phys-reg inner)))
+           inner
+           #f)))
+    ((and (symbol? opnd)
+          (not (memq opnd '(%ret %ret8 %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+                            %tmp0 %tmp1 %tmp2 %tmp3 %hp %hlim %env %fp %sp %flags
+                            %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+                            %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
+                            i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 ptr raw-bits scheme-val)))
+          (not (ppc-normalize-phys-reg opnd)))
+     ;; Symbols with %v* / v* / t* in %block params or (%reg sym) forms are handled explicitly;
+     ;; bare symbols inside (%reg v0) are extracted by the pair branch above.
+     #f)
+    (else #f)))
+
+(define (ppc-param-vreg p)
+  (let ((v (ppc-operand-vreg p)))
+    (if v v (if (and (symbol? p) (not (ppc-normalize-phys-reg p))) p #f))))
+
+(define (ppc-collect-vregs-in-expr x acc)
+  (cond
+    ((null? x) acc)
+    ((pair? x)
+     (let ((v (ppc-operand-vreg x)))
+       (if v
+           (if (memq v acc) acc (cons v acc))
+           (ppc-collect-vregs-in-expr (car x) (ppc-collect-vregs-in-expr (cdr x) acc)))))
+    (else acc)))
+
+(define (ppc-inst-ssa-def-vreg inst)
+  ;; Returns defined vreg symbol or #f (supporting both (op dst ...) and (op ty dst ...))
+  (if (not (and (pair? inst) (pair? (cdr inst))))
+      #f
+      (let ((op (car inst)))
+        (cond
+          ((memq op '(%mov %fmov %add %sub %imul %div %idiv %udiv %urem
+                      %bit-and %bit-or %bit-xor %shl %shr %sar
+                      %load %load-byte-zx %alloc %alloc-stack
+                      %managed-alloc %managed-alloc-stack
+                      %box-fixnum %unbox-fixnum %box-flonum %unbox-flonum
+                      %managed-box %managed-unbox %phi %copy
+                      %set-boolean %setb %setbe %seta %setae %code-ref %str-ref
+                      %global-ref %global-addr %sitofp %uitofp %fptosi %fptoui
+                      %bitcast-f64-to-i64 %bitcast-i64-to-f64))
+           (ppc-operand-vreg (cadr inst)))
+          ((memq op '(%sext %zext %trunc %load-typed %fadd %fsub %fmul %fdiv))
+           (if (and (>= (length inst) 4) (symbol? (cadr inst)) (not (ppc-operand-vreg (cadr inst))))
+               (ppc-operand-vreg (caddr inst))
+               (ppc-operand-vreg (cadr inst))))
+          (else #f)))))
+
+(define (ppc-inst-ssa-use-vregs inst)
+  (if (not (pair? inst))
+      '()
+      (let ((op (car inst))
+            (def (ppc-inst-ssa-def-vreg inst)))
+        (cond
+          ((memq op '(%block %label %loc %nop)) '())
+          ((memq op '(%jump %jmp))
+           (if (and (>= (length inst) 3) (list? (caddr inst)))
+               (ppc-collect-vregs-in-expr (caddr inst) '())
+               '()))
+          ((eq? op '%jump-if-false)
+           (ppc-collect-vregs-in-expr
+            (list (cadr inst) (if (and (>= (length inst) 4) (list? (cadddr inst))) (cadddr inst) '()))
+            '()))
+          ((eq? op '%jump-if)
+           (ppc-collect-vregs-in-expr
+            (list (cadr inst) (cadddr inst)
+                  (if (>= (length inst) 6) (cadr (cddddr inst)) '()))
+            '()))
+          ((eq? op '%switch)
+           (ppc-collect-vregs-in-expr (cdr inst) '()))
+          (else
+           (let* ((rest (if def
+                            (if (and (memq op '(%sext %zext %trunc %load-typed %fadd %fsub %fmul %fdiv))
+                                     (>= (length inst) 4)
+                                     (symbol? (cadr inst))
+                                     (not (ppc-operand-vreg (cadr inst))))
+                                (cdddr inst)
+                                (cddr inst))
+                            (cdr inst))))
+             (ppc-collect-vregs-in-expr rest '())))))))
+
+;;; Extract jump edges for a block: list of (target-lbl arg-count-or-#f raw-inst)
+(define (ppc-inst-jump-edges inst)
+  (if (not (pair? inst))
+      '()
+      (let ((op (car inst)))
+        (cond
+          ((or (eq? op '%jump) (eq? op '%jmp))
+           (list (list (cadr inst)
+                       (if (and (>= (length inst) 3) (list? (caddr inst))) (length (caddr inst)) 0)
+                       inst)))
+          ((eq? op '%direct-jump)
+           (list (list (cadr inst) #f inst)))
+          ((or (eq? op '%jump-cond) (eq? op '%jump-if-zero))
+           (list (list (if (eq? op '%jump-cond) (caddr inst) (cadr inst)) #f inst)))
+          ((eq? op '%jump-if-false)
+           (list (list (caddr inst)
+                       (if (and (>= (length inst) 4) (list? (cadddr inst))) (length (cadddr inst)) #f)
+                       inst)))
+          ((eq? op '%jump-if)
+           (list (list (caddr inst) (length (cadddr inst)) inst)
+                 (list (car (cddddr inst)) (length (cadr (cddddr inst))) inst)))
+          ((eq? op '%br)
+           (cond
+             ((>= (length inst) 6)
+              (list (list (caddr inst) (if (list? (cadddr inst)) (length (cadddr inst)) #f) inst)
+                    (list (car (cddddr inst))
+                          (if (list? (cadr (cddddr inst))) (length (cadr (cddddr inst))) #f)
+                          inst)))
+             ((>= (length inst) 4)
+              (list (list (caddr inst) #f inst)
+                    (list (cadddr inst) #f inst)))
+             (else '())))
+          ((eq? op '%switch)
+           (let* ((def-lbl (caddr inst))
+                  (def-args (if (and (= (length inst) 5) (list? (cadddr inst))) (cadddr inst) #f))
+                  (cases (if (= (length inst) 5) (car (cddddr inst)) (cadddr inst))))
+             (cons (list def-lbl (if def-args (length def-args) #f) inst)
+                   (map (lambda (c)
+                          (list (cadr c)
+                                (if (and (= (length c) 3) (list? (caddr c))) (length (caddr c)) #f)
+                                inst))
+                        cases))))
+          (else '())))))
+
+(define (ppc-inst-unconditional-term? inst)
+  (and (pair? inst)
+       (memq (car inst) '(%jump %jmp %direct-jump %jump-if %br %return %ret %raise %switch))))
+
+(define (ppc-chk-intersect idom-vec rpo-num-vec b1 b2)
+  (let loop ((f1 b1) (f2 b2))
+    (if (= f1 f2)
+        f1
+        (cond
+          ((> (vector-ref rpo-num-vec f1) (vector-ref rpo-num-vec f2))
+           (let ((nxt (vector-ref idom-vec f1)))
+             (if nxt (loop nxt f2) f2)))
+          ((> (vector-ref rpo-num-vec f2) (vector-ref rpo-num-vec f1))
+           (let ((nxt (vector-ref idom-vec f2)))
+             (if nxt (loop f1 nxt) f1)))
+          (else f1)))))
+
+(define (ppc-dominates? idom-vec d u max-steps)
+  (let loop ((cur u) (steps 0))
+    (cond
+      ((= cur d) #t)
+      ((or (= cur 0) (> steps max-steps)) #f)
+      (else
+       (let ((nxt (vector-ref idom-vec cur)))
+         (if (and nxt (not (= nxt cur)))
+             (loop nxt (+ steps 1))
+             #f))))))
+
+(define (ppc-verify-fn-ssa fn total-blocks-box total-defs-box)
+  (let* ((fname (ppc-fn-name fn))
+         (body (ppc-fn-body fn))
+         (blocks
+          (let collect ((xs body) (acc '()))
+            (if (null? xs)
+                (reverse acc)
+                (let ((inst (car xs)))
+                  (if (and (pair? inst) (eq? (car inst) '%block) (>= (length inst) 3))
+                      (collect (cdr xs) (cons (list (cadr inst) (caddr inst) (cdddr inst)) acc))
+                      (collect (cdr xs) acc)))))))
+    (if (null? blocks)
+        #t
+        (let* ((n (length blocks))
+               (blk-vec (list->vector blocks))
+               (lbl->idx (make-symbol-hash-table (lir-max2 16 (* 2 n))))
+               (arity-vec (make-vector n 0))
+               (preds-vec (make-vector n '()))
+               (succs-vec (make-vector n '()))
+               (err-box (cons #f '())))
+          (set-car! total-blocks-box (+ (car total-blocks-box) n))
+          ;; Step 1: O(V) index table
+          (let init-i ((i 0))
+            (if (< i n)
+                (let ((blk (vector-ref blk-vec i)))
+                  (symbol-hash-table-put! lbl->idx (car blk) i)
+                  (vector-set! arity-vec i (length (cadr blk)))
+                  (init-i (+ i 1)))))
+          ;; Step 2: O(V+E) CFG edges + block-arg arity parity
+          (let edge-loop ((i 0))
+            (if (and (< i n) (not (car err-box)))
+                (let* ((insts (caddr (vector-ref blk-vec i)))
+                       (has-term-box (cons #f '())))
+                  (let scan-insts ((is insts))
+                    (if (and (pair? is) (not (car err-box)))
+                        (let ((inst (car is)))
+                          (if (ppc-inst-unconditional-term? inst)
+                              (set-car! has-term-box #t))
+                          (for-each
+                           (lambda (edge)
+                             (if (not (car err-box))
+                                 (let* ((tlbl (car edge))
+                                        (argc (cadr edge))
+                                        (tidx (symbol-hash-table-ref lbl->idx tlbl #f)))
+                                   (if tidx
+                                       (begin
+                                         (if (and argc (not (= argc (vector-ref arity-vec tidx))))
+                                             (set-car! err-box
+                                                       (list 'ssa-phi-arity-mismatch
+                                                             (list fname (car (vector-ref blk-vec i)) tlbl
+                                                                   'expected (vector-ref arity-vec tidx) 'got argc))))
+                                         (if (not (memq tidx (vector-ref succs-vec i)))
+                                             (vector-set! succs-vec i (cons tidx (vector-ref succs-vec i))))
+                                         (if (not (memq i (vector-ref preds-vec tidx)))
+                                             (vector-set! preds-vec tidx (cons i (vector-ref preds-vec tidx)))))))))
+                           (ppc-inst-jump-edges inst))
+                          (scan-insts (cdr is)))))
+                  (if (and (not (car err-box))
+                           (not (car has-term-box))
+                           (< (+ i 1) n))
+                      (let ((nxt (+ i 1)))
+                        (if (not (memq nxt (vector-ref succs-vec i)))
+                            (vector-set! succs-vec i (cons nxt (vector-ref succs-vec i))))
+                        (if (not (memq i (vector-ref preds-vec nxt)))
+                            (vector-set! preds-vec nxt (cons i (vector-ref preds-vec nxt))))))
+                  (edge-loop (+ i 1)))))
+          (if (car err-box)
+              (car err-box)
+              ;; Step 3: DFS RPO + Cooper-Harvey-Kennedy immediate dominators in O(V+E)
+              (let* ((visited (make-vector n #f))
+                     (post-box (cons '() '()))
+                     (rpo-num-vec (make-vector n #f))
+                     (idom-vec (make-vector n #f)))
+                (define (dfs b)
+                  (vector-set! visited b #t)
+                  (for-each (lambda (s)
+                              (if (not (vector-ref visited s))
+                                  (dfs s)))
+                            (reverse (vector-ref succs-vec b)))
+                  (set-car! post-box (cons b (car post-box))))
+                (dfs 0)
+                (let* ((rpo-list (car post-box))
+                       (rpo-len (length rpo-list)))
+                  (let mark ((rs rpo-list) (k 0))
+                    (if (pair? rs)
+                        (begin
+                          (vector-set! rpo-num-vec (car rs) k)
+                          (mark (cdr rs) (+ k 1)))))
+                  (vector-set! idom-vec 0 0)
+                  (let ((max-iter (+ 16 (* 4 n))))
+                    (let fix ((iter 0))
+                      (if (< iter max-iter)
+                          (let ((chg-box (cons #f '())))
+                            (for-each
+                             (lambda (b)
+                               (if (not (= b 0))
+                                   (let ((new-idom-box (cons #f '())))
+                                     (for-each
+                                      (lambda (p)
+                                        (if (vector-ref idom-vec p)
+                                            (if (not (car new-idom-box))
+                                                (set-car! new-idom-box p)
+                                                (set-car! new-idom-box
+                                                          (ppc-chk-intersect idom-vec rpo-num-vec p (car new-idom-box))))))
+                                      (vector-ref preds-vec b))
+                                     (if (and (car new-idom-box)
+                                              (not (eqv? (car new-idom-box) (vector-ref idom-vec b))))
+                                         (begin
+                                           (vector-set! idom-vec b (car new-idom-box))
+                                           (set-car! chg-box #t))))))
+                             (cdr rpo-list))
+                            (if (car chg-box) (fix (+ iter 1)))))))
+                  ;; Step 4: Single-def & strict dominance over virtual registers in O(V + |insts|)
+                  (let ((def-tbl (make-symbol-hash-table (lir-max2 32 (* 4 n)))))
+                    (for-each
+                     (lambda (p)
+                       (let ((pv (ppc-param-vreg p)))
+                         (if pv
+                             (begin
+                               (set-car! total-defs-box (+ (car total-defs-box) 1))
+                               (symbol-hash-table-put! def-tbl pv (cons 0 -2))))))
+                     (ppc-fn-params fn))
+                    ;; Pass A: record definitions & reject duplicate defs
+                    (let def-blk ((i 0))
+                      (if (and (< i n) (not (car err-box)))
+                          (let* ((blk (vector-ref blk-vec i))
+                                 (params (cadr blk))
+                                 (insts (caddr blk)))
+                            (for-each
+                             (lambda (p)
+                               (let ((pv (ppc-param-vreg p)))
+                                 (if (and pv (not (car err-box)))
+                                     (if (symbol-hash-table-ref def-tbl pv #f)
+                                         (set-car! err-box (list 'ssa-duplicate-def (list fname (car blk) pv)))
+                                         (begin
+                                           (set-car! total-defs-box (+ (car total-defs-box) 1))
+                                           (symbol-hash-table-put! def-tbl pv (cons i -1)))))))
+                             params)
+                            (let def-inst ((is insts) (step 0))
+                              (if (and (pair? is) (not (car err-box)))
+                                  (let ((dv (ppc-inst-ssa-def-vreg (car is))))
+                                    (if dv
+                                        (if (symbol-hash-table-ref def-tbl dv #f)
+                                            (set-car! err-box (list 'ssa-duplicate-def (list fname (car blk) dv)))
+                                            (begin
+                                              (set-car! total-defs-box (+ (car total-defs-box) 1))
+                                              (symbol-hash-table-put! def-tbl dv (cons i step)))))
+                                    (def-inst (cdr is) (+ step 1)))))
+                            (def-blk (+ i 1)))))
+                    (if (car err-box)
+                        (car err-box)
+                        ;; Pass B: check strict dominance on every use in reachable blocks
+                        (begin
+                          (let use-blk ((i 0))
+                            (if (and (< i n) (not (car err-box)))
+                                (if (vector-ref rpo-num-vec i)
+                                    (let* ((blk (vector-ref blk-vec i))
+                                           (insts (caddr blk)))
+                                      (let use-inst ((is insts) (step 0))
+                                        (if (and (pair? is) (not (car err-box)))
+                                            (begin
+                                              (for-each
+                                               (lambda (uv)
+                                                 (if (not (car err-box))
+                                                     (let ((dinfo (symbol-hash-table-ref def-tbl uv #f)))
+                                                       (cond
+                                                         ((not dinfo)
+                                                          (set-car! err-box
+                                                                    (list 'ssa-dominance-violation
+                                                                          (list fname (car blk) uv 'undefined))))
+                                                         ((= (car dinfo) i)
+                                                          (if (>= (cdr dinfo) step)
+                                                              (set-car! err-box
+                                                                        (list 'ssa-dominance-violation
+                                                                              (list fname (car blk) uv 'use-before-def)))))
+                                                         ((not (ppc-dominates? idom-vec (car dinfo) i rpo-len))
+                                                          (set-car! err-box
+                                                                    (list 'ssa-dominance-violation
+                                                                          (list fname (car blk) uv 'def-block
+                                                                                (car (vector-ref blk-vec (car dinfo)))
+                                                                                'does-not-dominate (car blk)))))))))
+                                               (ppc-inst-ssa-use-vregs (car is)))
+                                              (use-inst (cdr is) (+ step 1)))))
+                                      (use-blk (+ i 1)))
+                                    (use-blk (+ i 1)))))
+                          (if (car err-box) (car err-box) #t)))))))))))
+
+(define (verify-ssa-dominance-and-phis prog)
+  (let* ((fns (ppc-function-list prog))
+         (total-blocks-box (cons 0 '()))
+         (total-defs-box (cons 0 '())))
+    (let loop ((fs fns))
+      (if (null? fs)
+          (list #t 'ok (list (cons 'blocks (car total-blocks-box))
+                             (cons 'defs (car total-defs-box))))
+          (let ((res (ppc-verify-fn-ssa (car fs) total-blocks-box total-defs-box)))
+            (if (eq? res #t)
+                (loop (cdr fs))
+                (list #f (car res) (cadr res))))))))
+
+;;; --- 2. Regalloc Post-Pass Equivalence Checker (Rideau & Leroy CC 2010) ---
+
+(define (ppc-sp-store-match inst)
+  ;; Matches (%store %sp off src) or (%store-typed ty %sp off src) -> (cons off src) or #f
+  (and (pair? inst)
+       (cond
+         ((and (eq? (car inst) '%store) (= (length inst) 4)
+               (eq? (cadr inst) '%sp) (integer? (caddr inst)))
+          (cons (caddr inst) (cadddr inst)))
+         ((and (eq? (car inst) '%store-typed) (= (length inst) 5)
+               (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
+          (cons (cadddr inst) (list-ref inst 4)))
+         (else #f))))
+
+(define (ppc-sp-load-match inst)
+  ;; Matches (%load dst %sp off) or (%load-typed ty dst %sp off) -> (cons off dst) or #f
+  (and (pair? inst)
+       (cond
+         ((and (eq? (car inst) '%load) (= (length inst) 4)
+               (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
+          (cons (cadddr inst) (cadr inst)))
+         ((and (eq? (car inst) '%load-typed) (= (length inst) 5)
+               (eq? (cadddr inst) '%sp) (integer? (list-ref inst 4)))
+          (cons (list-ref inst 4) (cadr (cdr inst))))
+         (else #f))))
+
+(define (ppc-call-or-gc-inst? inst)
+  (and (pair? inst)
+       (memq (car inst) '(%direct-call %call-closure %c-call %syscall %alloc %managed-alloc))))
+
+(define (ppc-inst-write-regs inst)
+  (if (not (pair? inst))
+      '()
+      (let ((op (car inst)))
+        (cond
+          ((memq op '(%label %block %loc %nop %store %store-typed %store-byte
+                      %cmp %raw-cmp %test %jump %jmp %direct-jump %jump-cond
+                      %jump-if-zero %jump-if-false %jump-if %br %switch %return %ret %cqo))
+           '())
+          ((ppc-call-or-gc-inst? inst)
+           '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 %tmp0 %tmp1))
+          ((and (memq op '(%mov %fmov %add %sub %imul %bit-and %bit-or %bit-xor
+                          %shl %shr %sar %load %load-byte-zx %global-ref %global-addr))
+                (pair? (cdr inst)))
+           (let ((r (ppc-normalize-phys-reg (cadr inst))))
+             (if r (list r) '())))
+          ((and (memq op '(%sext %zext %trunc %load-typed)) (>= (length inst) 4))
+           (let ((r (ppc-normalize-phys-reg (caddr inst))))
+             (if r (list r) '())))
+          (else '())))))
+
+(define (ppc-inst-read-regs inst)
+  (if (not (pair? inst))
+      '()
+      (let* ((op (car inst))
+             (args (cond
+                     ((memq op '(%mov %fmov %load %load-byte-zx %global-ref %global-addr))
+                      (if (>= (length inst) 3) (cddr inst) '()))
+                     ((memq op '(%sext %zext %trunc %load-typed))
+                      (if (>= (length inst) 4) (cdddr inst) '()))
+                     ((memq op '(%add %sub %imul %bit-and %bit-or %bit-xor %shl %shr %sar))
+                      (cdr inst))
+                     ((memq op '(%store %store-typed %store-byte %cmp %raw-cmp %test))
+                      (cdr inst))
+                     (else (cdr inst)))))
+        (let walk ((x args) (acc '()))
+          (cond
+            ((symbol? x)
+             (let ((pr (ppc-normalize-phys-reg x)))
+               (if (and pr (not (memq pr acc))) (cons pr acc) acc)))
+            ((pair? x) (walk (car x) (walk (cdr x) acc)))
+            (else acc))))))
+
+(define (ppc-sp-corruption? inst)
+  (and (pair? inst)
+       (pair? (cdr inst))
+       (eq? (ppc-normalize-phys-reg (cadr inst)) '%sp)
+       (not (memq (car inst) '(%store %store-typed %store-byte)))
+       (cond
+         ((and (memq (car inst) '(%add %sub)) (= (length inst) 3) (integer? (caddr inst))) #f)
+         ((and (eq? (car inst) '%mov) (= (length inst) 3)
+               (memq (ppc-normalize-phys-reg (caddr inst)) '(%fp %sp)))
+          #f)
+         ((memq (car inst) '(%cmp %raw-cmp %test %jump %jmp %jump-if-zero %jump-if-false %label %block %loc)) #f)
+         (else #t))))
+
+(define (ppc-post-write-info inst)
+  ;; Checks if post inst is a rewritten promoted register def: (%mov preg val) or (%sext/%zext ty preg val)
+  (and (pair? inst)
+       (cond
+         ((and (eq? (car inst) '%mov) (= (length inst) 3))
+          (let ((pr (ppc-normalize-phys-reg (cadr inst))))
+            (if pr (cons pr (caddr inst)) #f)))
+         ((and (memq (car inst) '(%sext %zext %trunc)) (= (length inst) 4))
+          (let ((pr (ppc-normalize-phys-reg (caddr inst))))
+            (if pr (cons pr (cadddr inst)) #f)))
+         ((and (eq? (car inst) '%fmov) (= (length inst) 3))
+          (let ((pr (ppc-normalize-phys-reg (cadr inst))))
+            (if pr (cons pr (caddr inst)) #f)))
+         (else #f))))
+
+(define (ppc-verify-regalloc-insts pre-insts post-insts)
+  (let ((count-box (cons 0 '())))
+    (define (step-post post-env pin)
+      ;; Returns (list ok? new-env err-pair)
+      (set-car! count-box (+ (car count-box) 1))
+      (cond
+        ((ppc-sp-corruption? pin)
+         (list #f 'regalloc-sp-corrupted pin))
+        ((and (pair? pin) (memq (car pin) '(%label %block)))
+         ;; Reset intra-block symbolic location cache at block boundary
+         (list #t (list '() (list-ref post-env 1) '()) #f))
+        ((ppc-call-or-gc-inst? pin)
+         (let* ((slot-map (car post-env))
+                (reg-ver (cadr post-env))
+                (promoted (caddr post-env))
+                ;; Mark caller-saved slots as clobbered-across-call in slot-map
+                (new-sm
+                 (map (lambda (e)
+                        (let ((off (car e)) (preg (cadr e)))
+                          (if (ppc-caller-saved-phys? preg)
+                              (list off preg 'clobbered-across-call (list-ref e 3))
+                              e)))
+                      slot-map))
+                (new-rv
+                 (let bump ((rs '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 %tmp0 %tmp1)) (rv reg-ver))
+                   (if (null? rs) rv
+                       (let* ((r (car rs))
+                              (old (let ((a (assq r rv))) (if a (cdr a) 0))))
+                         (bump (cdr rs) (cons (cons r (+ old 1)) rv)))))))
+           (list #t (list new-sm new-rv promoted) #f)))
+        (else
+         (let* ((slot-map (car post-env))
+                (reg-ver (cadr post-env))
+                (promoted (caddr post-env))
+                (wregs (ppc-inst-write-regs pin))
+                (new-rv
+                 (let bump ((rs wregs) (rv reg-ver))
+                   (if (null? rs) rv
+                       (let* ((r (car rs))
+                              (old (let ((a (assq r rv))) (if a (cdr a) 0))))
+                         (bump (cdr rs) (cons (cons r (+ old 1)) rv))))))
+                (new-sm
+                 (map (lambda (e)
+                        (let ((off (car e)) (preg (cadr e)) (st (caddr e)) (sv (list-ref e 3)))
+                          (if (and (eq? st 'valid) (memq preg wregs))
+                              (list off preg 'clobbered sv)
+                              e)))
+                      slot-map)))
+           (list #t (list new-sm new-rv promoted) #f)))))
+    ;; Align pre/post sequences cleanly while handling eliminated stores/loads
+    (let loop ((pre pre-insts)
+               (post post-insts)
+               (env (list '() '() '())))
+      (cond
+        ((null? post)
+         (list #t 'ok (list (cons 'checked-insts (car count-box)))))
+        ((null? pre)
+         (let ((res (step-post env (car post))))
+           (if (car res)
+               (loop '() (cdr post) (cadr res))
+               (list #f (cadr res) (caddr res)))))
+        (else
+         (let* ((pre-inst (car pre))
+                (post-inst (car post))
+                (st-m (ppc-sp-store-match pre-inst))
+                (ld-m (ppc-sp-load-match pre-inst)))
+           (cond
+             ;; Skip meta/noop differences
+             ((and (pair? pre-inst) (eq? (car pre-inst) '%loc)
+                   (not (and (pair? post-inst) (eq? (car post-inst) '%loc))))
+              (loop (cdr pre) post env))
+             ;; Case A: pre has (%store %sp off src)
+             (st-m
+              (let* ((off (car st-m))
+                     (pw (ppc-post-write-info post-inst)))
+                (cond
+                  ;; Identical unpromoted store kept in post
+                  ((equal? pre-inst post-inst)
+                   (let ((res (step-post env post-inst)))
+                     (if (car res) (loop (cdr pre) (cdr post) (cadr res))
+                         (list #f (cadr res) (caddr res)))))
+                  ;; Promoted to (%mov preg src) / (%sext ty preg src)
+                  ((and pw (not (eq? (car pw) '%sp)))
+                   (let* ((preg (car pw))
+                          (res (step-post env post-inst)))
+                     (if (not (car res))
+                         (list #f (cadr res) (caddr res))
+                         (let* ((nenv (cadr res))
+                                (cur-v (let ((a (assq preg (cadr nenv)))) (if a (cdr a) 0)))
+                                (nsm (cons (list off preg 'valid cur-v)
+                                           (car nenv))))
+                           (loop (cdr pre) (cdr post) (list nsm (cadr nenv) (caddr nenv)))))))
+                  ;; Eliminated redundant self-store (%store %sp off cand) where post skipped store
+                  (else
+                   (let* ((src-pr (ppc-normalize-phys-reg (cdr st-m)))
+                          (sm (car env))
+                          (rv (cadr env))
+                          (cur-v (if src-pr (let ((a (assq src-pr rv))) (if a (cdr a) 0)) 0))
+                          (nsm (if src-pr (cons (list off src-pr 'valid cur-v) sm) sm)))
+                     (loop (cdr pre) post (list nsm rv (caddr env))))))))
+             ;; Case B: pre has (%load dst %sp off)
+             (ld-m
+              (let* ((off (car ld-m))
+                     (dst-pr (ppc-normalize-phys-reg (cdr ld-m)))
+                     (entry (assv off (car env))))
+                (cond
+                  ;; Unpromoted load still present
+                  ((equal? pre-inst post-inst)
+                   (let* ((nsm (if entry
+                                   ;; Reload from stack restores validity for preg if same reg
+                                   (map (lambda (e)
+                                          (if (eqv? (car e) off)
+                                              (list off (cadr e) 'restored (list-ref e 3))
+                                              e))
+                                        (car env))
+                                   (car env)))
+                          (res (step-post (list nsm (cadr env) (caddr env)) post-inst)))
+                     (if (car res) (loop (cdr pre) (cdr post) (cadr res))
+                         (list #f (cadr res) (caddr res)))))
+                  ;; Promoted read -> verify promoted register wasn't clobbered or invalidated across call!
+                  ((and entry (eq? (caddr entry) 'clobbered-across-call))
+                   (list #f 'regalloc-caller-saved-across-call
+                         (list 'slot off 'reg (cadr entry) 'at post-inst)))
+                  ((and entry (eq? (caddr entry) 'clobbered))
+                   (list #f 'regalloc-clobbered-value
+                         (list 'slot off 'reg (cadr entry) 'at post-inst)))
+                  ;; Rewritten to (%mov dst preg) or (%sext/%zext ty dst preg)
+                  (else
+                   (let ((pw (ppc-post-write-info post-inst)))
+                     (if (and pw dst-pr (eq? (car pw) dst-pr))
+                         (let* ((r-src (ppc-normalize-phys-reg (cdr pw)))
+                                (se (and r-src
+                                         (let find-r ((xs (car env)))
+                                           (and (pair? xs)
+                                                (if (eq? (cadar xs) r-src) (car xs) (find-r (cdr xs))))))))
+                           (cond
+                             ((and se (eq? (caddr se) 'clobbered-across-call))
+                              (list #f 'regalloc-caller-saved-across-call
+                                    (list 'slot off 'reg r-src 'at post-inst)))
+                             ((and se (eq? (caddr se) 'clobbered))
+                              (list #f 'regalloc-clobbered-value
+                                    (list 'slot off 'reg r-src 'at post-inst)))
+                             (else
+                              (let ((res (step-post env post-inst)))
+                                (if (car res) (loop (cdr pre) (cdr post) (cadr res))
+                                    (list #f (cadr res) (caddr res)))))))
+                         ;; Load elided because dst already held promoted value
+                         (loop (cdr pre) post env)))))))
+             ;; Case C: general instruction step in lockstep
+             (else
+              (let* ((pw (ppc-post-write-info post-inst))
+                     (pre-reads (ppc-inst-read-regs pre-inst))
+                     (post-reads (ppc-inst-read-regs post-inst))
+                     ;; Check if post reads any clobbered promoted register that wasn't read in pre
+                     (bad-read
+                      (let chk ((prs post-reads))
+                        (and (pair? prs)
+                             (let* ((r (car prs))
+                                    (se (let find-r ((xs (car env)))
+                                          (and (pair? xs)
+                                               (if (eq? (cadar xs) r) (car xs) (find-r (cdr xs)))))))
+                               (if (and se
+                                        (not (memq r pre-reads))
+                                        (memq (caddr se) '(clobbered clobbered-across-call)))
+                                   se
+                                   (chk (cdr prs))))))))
+                (if bad-read
+                    (list #f (if (eq? (caddr bad-read) 'clobbered-across-call)
+                                 'regalloc-caller-saved-across-call
+                                 'regalloc-clobbered-value)
+                          (list 'slot (car bad-read) 'reg (cadr bad-read) 'at post-inst))
+                    (let ((res (step-post env post-inst)))
+                      (if (car res)
+                          (if (equal? (car pre-inst) (car post-inst))
+                              (loop (cdr pre) (cdr post) (cadr res))
+                              (loop pre (cdr post) (cadr res)))
+                          (list #f (cadr res) (caddr res))))))))))))))
+
+(define (verify-regalloc-equivalence pre post)
+  (if (and (pair? pre) (eq? (car pre) '%lir-program)
+           (pair? post) (eq? (car post) '%lir-program))
+      (let* ((pre-fns (ppc-function-list pre))
+             (post-fns (ppc-function-list post))
+             (total-box (cons 0 '())))
+        (let loop ((pfs post-fns))
+          (if (null? pfs)
+              (list #t 'ok (list (cons 'checked-insts (car total-box))))
+              (let* ((pfn (car pfs))
+                     (pname (ppc-fn-name pfn))
+                     (mfn (let find-fn ((xs pre-fns))
+                            (and (pair? xs)
+                                 (if (eq? (ppc-fn-name (car xs)) pname)
+                                     (car xs)
+                                     (find-fn (cdr xs))))))
+                     (res (ppc-verify-regalloc-insts
+                           (if mfn (ppc-fn-body mfn) '())
+                           (ppc-fn-body pfn))))
+                (if (car res)
+                    (begin
+                      (set-car! total-box (+ (car total-box) (cdar (caddr res))))
+                      (loop (cdr pfs)))
+                    res)))))
+      (ppc-verify-regalloc-insts pre post)))
+
+;;; --- 3. Safepoint Stackmap Liveness Checker (O(V+E)) ---
+
+(define (ppc-pow2 k)
+  (let loop ((i 0) (acc 1))
+    (if (< i k) (loop (+ i 1) (* acc 2)) acc)))
+
+(define (ppc-bitmap-has-bit? bitmap k)
+  (and (>= k 0)
+       (= (modulo (quotient bitmap (ppc-pow2 k)) 2) 1)))
+
+(define (ppc-raw-slot-store? inst)
+  ;; Typed unboxed C99/raw stores (i8/i16/i32/u8/u16/u32/f32/f64/raw-bits) are not GC roots
+  (and (pair? inst)
+       (eq? (car inst) '%store-typed)
+       (= (length inst) 5)
+       (memq (cadr inst) '(i8 i16 i32 u8 u16 u32 f32 f64 raw-bits))))
+
+(define (ppc-inst-safepoint-label inst)
+  ;; Returns safepoint label symbol referenced by a call/alloc/safepoint inst, or #f
+  (if (not (pair? inst))
+      #f
+      (let ((op (car inst)))
+        (cond
+          ((and (memq op '(%safepoint %safepoint-poll %managed-safepoint-poll))
+                (pair? (cdr inst))
+                (symbol? (cadr inst)))
+           (cadr inst))
+          ((and (eq? op '%direct-call) (>= (length inst) 4) (symbol? (cadddr inst)))
+           (cadddr inst))
+          ((and (eq? op '%call-closure) (>= (length inst) 3) (symbol? (caddr inst)))
+           (caddr inst))
+          ((and (memq op '(%alloc %managed-alloc)) (>= (length inst) 4) (symbol? (list-ref inst 3)))
+           (list-ref inst 3))
+          (else #f)))))
+
+(define (ppc-slot-set-add off s)
+  (if (memv off s) s (cons off s)))
+
+(define (ppc-slot-set-remove off s)
+  (let loop ((xs s) (acc '()))
+    (if (null? xs) (reverse acc)
+        (loop (cdr xs) (if (= (car xs) off) acc (cons (car xs) acc))))))
+
+(define (ppc-slot-set-union a b)
+  (let loop ((xs a) (acc b))
+    (if (null? xs) acc
+        (loop (cdr xs) (ppc-slot-set-add (car xs) acc)))))
+
+(define (ppc-slot-set-equal? a b)
+  (and (= (length a) (length b))
+       (let loop ((xs a))
+         (or (null? xs)
+             (and (memv (car xs) b) (loop (cdr xs)))))))
+
+(define (ppc-split-flat-blocks body)
+  ;; Groups body into basic blocks ((lbl insts) ...) for backward liveness
+  (cond
+    ((null? body) '())
+    ((and (pair? (car body)) (eq? (caar body) '%block))
+     (map (lambda (b) (list (cadr b) (cdddr b))) body))
+    (else
+     (let loop ((xs body) (cur-lbl '%entry) (cur-insts '()) (acc '()))
+       (if (null? xs)
+           (reverse (if (or (pair? cur-insts) (null? acc))
+                        (cons (list cur-lbl (reverse cur-insts)) acc)
+                        acc))
+           (let ((inst (car xs)))
+             (if (and (pair? inst) (eq? (car inst) '%label) (pair? (cdr inst)))
+                 (let ((nacc (if (or (pair? cur-insts) (not (eq? cur-lbl '%entry)))
+                                 (cons (list cur-lbl (reverse cur-insts)) acc)
+                                 acc)))
+                   (loop (cdr xs) (cadr inst) '() nacc))
+                 (loop (cdr xs) cur-lbl (cons inst cur-insts) acc))))))))
+
+(define (ppc-verify-fn-stackmaps fn sm-tbl sp-count-box)
+  (let* ((fname (ppc-fn-name fn))
+         (body (ppc-fn-body fn))
+         (blks (ppc-split-flat-blocks body))
+         (n (length blks)))
+    (if (= n 0)
+        #t
+        (let* ((blk-vec (list->vector blks))
+               (lbl->idx (make-symbol-hash-table (lir-max2 16 (* 2 n))))
+               (succs-vec (make-vector n '()))
+               (live-in-vec (make-vector n '()))
+               (live-out-vec (make-vector n '()))
+               (raw-slots-box (cons '() '()))
+               (err-box (cons #f '())))
+          (let init ((i 0))
+            (if (< i n)
+                (begin
+                  (symbol-hash-table-put! lbl->idx (car (vector-ref blk-vec i)) i)
+                  (for-each
+                   (lambda (inst)
+                     (if (ppc-raw-slot-store? inst)
+                         (let ((sm (ppc-sp-store-match inst)))
+                           (if sm (set-car! raw-slots-box (ppc-slot-set-add (car sm) (car raw-slots-box)))))))
+                   (cadr (vector-ref blk-vec i)))
+                  (init (+ i 1)))))
+          ;; Build CFG succs in O(V+E)
+          (let e-loop ((i 0))
+            (if (< i n)
+                (let* ((insts (cadr (vector-ref blk-vec i)))
+                       (term-box (cons #f '())))
+                  (for-each
+                   (lambda (inst)
+                     (if (ppc-inst-unconditional-term? inst) (set-car! term-box #t))
+                     (for-each
+                      (lambda (edge)
+                        (let ((tidx (symbol-hash-table-ref lbl->idx (car edge) #f)))
+                          (if (and tidx (not (memq tidx (vector-ref succs-vec i))))
+                              (vector-set! succs-vec i (cons tidx (vector-ref succs-vec i))))))
+                      (ppc-inst-jump-edges inst)))
+                   insts)
+                  (if (and (not (car term-box)) (< (+ i 1) n))
+                      (let ((nxt (+ i 1)))
+                        (if (not (memq nxt (vector-ref succs-vec i)))
+                            (vector-set! succs-vec i (cons nxt (vector-ref succs-vec i))))))
+                  (e-loop (+ i 1)))))
+          ;; Backward liveness fixed point over managed stack slots
+          (let fix ((iter 0))
+            (if (< iter (+ 16 (* 2 n)))
+                (let ((chg-box (cons #f '())))
+                  (let b-loop ((b (- n 1)))
+                    (if (>= b 0)
+                        (let* ((lo (let uloop ((ss (vector-ref succs-vec b)) (acc '()))
+                                     (if (null? ss) acc
+                                         (uloop (cdr ss) (ppc-slot-set-union (vector-ref live-in-vec (car ss)) acc)))))
+                               (rinsts (reverse (cadr (vector-ref blk-vec b))))
+                               (li (let sloop ((is rinsts) (cur lo))
+                                     (if (null? is)
+                                         cur
+                                         (let* ((inst (car is))
+                                                (st-m (ppc-sp-store-match inst))
+                                                (ld-m (ppc-sp-load-match inst))
+                                                (cur1 (if st-m (ppc-slot-set-remove (car st-m) cur) cur))
+                                                (cur2 (if (and ld-m (not (memv (car ld-m) (car raw-slots-box))))
+                                                          (ppc-slot-set-add (car ld-m) cur1)
+                                                          cur1)))
+                                           (sloop (cdr is) cur2))))))
+                          (vector-set! live-out-vec b lo)
+                          (if (not (ppc-slot-set-equal? li (vector-ref live-in-vec b)))
+                              (begin
+                                (vector-set! live-in-vec b li)
+                                (set-car! chg-box #t)))
+                          (b-loop (- b 1)))))
+                  (if (car chg-box) (fix (+ iter 1))))))
+          ;; Validate every safepoint against live managed stack slots
+          (let chk-b ((b 0))
+            (if (and (< b n) (not (car err-box)))
+                (let* ((rinsts (reverse (cadr (vector-ref blk-vec b))))
+                       (init-lo (vector-ref live-out-vec b)))
+                  (let chk-is ((is rinsts) (live init-lo))
+                    (if (and (pair? is) (not (car err-box)))
+                        (let* ((inst (car is))
+                               (sp-lbl (ppc-inst-safepoint-label inst)))
+                          (if sp-lbl
+                              (let ((entry (symbol-hash-table-ref sm-tbl sp-lbl #f)))
+                                (if (not entry)
+                                    (set-car! err-box (list 'stackmap-label-missing (list fname sp-lbl)))
+                                    (let ((fsize (car entry))
+                                          (bitmap (cdr entry)))
+                                      (set-car! sp-count-box (+ (car sp-count-box) 1))
+                                      (for-each
+                                       (lambda (off)
+                                         (if (not (car err-box))
+                                             (let ((k (quotient (+ off fsize) 8))
+                                                   (slots (quotient fsize 8)))
+                                               (if (or (< k 0) (>= k slots)
+                                                       (not (ppc-bitmap-has-bit? bitmap k)))
+                                                   (set-car! err-box
+                                                             (list 'stackmap-missing-live-root
+                                                                   (list fname sp-lbl 'slot-offset off
+                                                                         'bit k 'frame-size fsize 'bitmap bitmap)))))))
+                                       live)))))
+                          (let* ((st-m (ppc-sp-store-match inst))
+                                 (ld-m (ppc-sp-load-match inst))
+                                 (l1 (if st-m (ppc-slot-set-remove (car st-m) live) live))
+                                 (l2 (if (and ld-m (not (memv (car ld-m) (car raw-slots-box))))
+                                         (ppc-slot-set-add (car ld-m) l1)
+                                         l1)))
+                            (chk-is (cdr is) l2)))))
+                  (chk-b (+ b 1)))))
+          (if (car err-box) (car err-box) #t)))))
+
+(define (verify-safepoint-stackmaps prog)
+  (if (not (and (pair? prog) (eq? (car prog) '%lir-program)))
+      (list #f 'stackmap-invalid-frame (list 'not-lir-program prog))
+      (let* ((sm-clause (assq 'stackmaps (cdr prog)))
+             (entries (if (and sm-clause (pair? (cdr sm-clause))) (cadr sm-clause) '()))
+             (sm-tbl (make-symbol-hash-table (lir-max2 16 (* 2 (length entries)))))
+             (err-box (cons #f '()))
+             (sp-count-box (cons 0 '())))
+        (for-each
+         (lambda (e)
+           (if (not (car err-box))
+               (if (and (list? e) (= (length e) 3)
+                        (symbol? (car e))
+                        (integer? (cadr e)) (>= (cadr e) 0) (= (modulo (cadr e) 8) 0)
+                        (integer? (caddr e)) (>= (caddr e) 0))
+                   (symbol-hash-table-put! sm-tbl (car e) (cons (cadr e) (caddr e)))
+                   (set-car! err-box (list 'stackmap-invalid-frame e)))))
+         entries)
+        (if (car err-box)
+            (list #f (caar err-box) (cadar err-box))
+            (let loop ((fns (ppc-function-list prog)))
+              (if (null? fns)
+                  (list #t 'ok (list (cons 'safepoints (car sp-count-box))))
+                  (let ((res (ppc-verify-fn-stackmaps (car fns) sm-tbl sp-count-box)))
+                    (if (eq? res #t)
+                        (loop (cdr fns))
+                        (list #f (car res) (cadr res))))))))))
+
+(define (verify-post-pass-invariants-impl pass-id prog pre-prog)
+  (let ((r-ssa (verify-ssa-dominance-and-phis prog)))
+    (if (not (car r-ssa))
+        r-ssa
+        (let ((r-sm (verify-safepoint-stackmaps prog)))
+          (if (not (car r-sm))
+              r-sm
+              (if (and pre-prog
+                       (or (not pass-id)
+                           (memq pass-id '(pass-133f-lir-linear-scan pass-133g-lir-reg-coalesce))))
+                  (verify-regalloc-equivalence pre-prog prog)
+                  (list #t 'ok (append (caddr r-ssa) (caddr r-sm)))))))))
+
+(define verify-post-pass-invariants
+  (case-lambda
+    ((prog) (verify-post-pass-invariants-impl #f prog #f))
+    ((a b)
+     (if (symbol? a)
+         (verify-post-pass-invariants-impl a b #f)
+         (verify-post-pass-invariants-impl #f a b)))
+    ((pass-id prog pre-prog)
+     (verify-post-pass-invariants-impl pass-id prog pre-prog))))
+
+(register-post-pass-checkers-hook! verify-post-pass-invariants)

@@ -1012,7 +1012,15 @@
   lir-xmm-bit
   lower-managed-dialect
   managed-dialect-opcode?
-  optimize-peephole-fixpoint)
+  optimize-peephole-fixpoint
+  post-pass-checkers-enabled?
+  enable-post-pass-checkers!
+  disable-post-pass-checkers!
+  register-post-pass-checkers-hook!
+  verify-ssa-dominance-and-phis
+  verify-regalloc-equivalence
+  verify-safepoint-stackmaps
+  verify-post-pass-invariants)
 
 (define-syntax number?
   (syntax-rules ()
