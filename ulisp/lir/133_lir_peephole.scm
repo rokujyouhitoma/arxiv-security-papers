@@ -1726,3 +1726,47 @@
 (define (optimize-peephole-fixpoint insts)
   (lir-peephole-optimize insts))
 
+;;; -----------------------------------------------------------------------
+;;; Declarative Peephole Equivalence Verification Specs (Issue #1048 / Phase T1)
+;;; -----------------------------------------------------------------------
+
+(register-peephole-verif-rule!
+  'rule-lir-self-mov-elim 'lir 1 '()
+  '((mov r0 r0))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-roundtrip-mov-elim 'lir 2 '()
+  '((mov r0 r1) (mov r1 r0))
+  '((mov r0 r1)))
+
+(register-peephole-verif-rule!
+  'rule-lir-identity-add-zero 'lir 1 '()
+  '((add r0 r0 0))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-identity-sub-zero 'lir 1 '()
+  '((sub r0 r0 0))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-identity-mul-one 'lir 1 '()
+  '((mul r0 r0 1))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-mul-two-to-add 'lir 1 '()
+  '((mul r0 r0 2))
+  '((add r0 r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-lir-xor-self-to-zero 'lir 1 '()
+  '((xor r0 r0 r0))
+  '((mov r0 0)))
+
+(register-peephole-verif-rule!
+  'rule-lir-and-self-elim 'lir 1 '()
+  '((and r0 r0 r0))
+  '((nop)))
+

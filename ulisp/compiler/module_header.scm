@@ -905,6 +905,15 @@
   cfg-build-from-disasm
   elf-analyze-diff
   analyze-diff-files
+  lir-sem-uW
+  lir-sem-sW
+  lir-sem-eval-op-w
+  lir-sem-refines-w?
+  register-peephole-verif-rule!
+  get-registered-peephole-verif-rules
+  verify-peephole-rule-w
+  verify-all-registered-peephole-rules
+  rewrite-rule->smt2
   *ctfe-elided-hard-limit*
   *ctfe-fuel-elided-active*
   *ctfe-elided-steps*

@@ -1184,3 +1184,42 @@
                  p1
                  (x86-transform-inst-lists p1 x86-post-peephole-insts))))
     (if (or (eq? p1 p2) (equal? p1 p2)) p1 (x86-peephole-compact-pass (x86-peephole-pass p2)))))
+
+;;; -----------------------------------------------------------------------
+;;; Declarative x86-64 Peephole Equivalence Verification Specs (Issue #1048)
+;;; -----------------------------------------------------------------------
+
+(register-peephole-verif-rule!
+  'rule-x86-zero-xor 'x86 1 '()
+  '((mov r0 0))
+  '((xor r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-cmp-zero-to-test 'x86 1 '(zf sf of cf)
+  '((cmp r0 0))
+  '((test r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-add-one-to-inc-no-cf 'x86 1 '(zf sf of)
+  '((add r0 1))
+  '((inc r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-sub-one-to-dec-no-cf 'x86 1 '(zf sf of)
+  '((sub r0 1))
+  '((dec r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-redundant-movsxd-elim 'x86 1 '(zf sf of cf)
+  '((movsxd-half r0 r0) (movsxd-half r0 r0))
+  '((movsxd-half r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-mov-neg1-to-or 'x86 1 '()
+  '((mov r0 -1))
+  '((or r0 -1)))
+
+(register-peephole-verif-rule!
+  'rule-x86-lea-add-preserve-flags 'x86 2 '(zf sf of cf)
+  '((lea r0 r0 r1))
+  '((lea r0 r1 r0)))

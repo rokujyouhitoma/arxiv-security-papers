@@ -190,7 +190,8 @@ BACKEND_PASSES = backend/backend_lang.scm \
                  backend/150_backend_aarch64.scm \
                  backend/160_backend_c.scm \
                  tools/verify_text.scm \
-                 tools/analyze_diff.scm
+                 tools/analyze_diff.scm \
+                 tools/peephole_exhaustive_verifier.scm
 
 PASSES_LIB = $(COMPILER_BASE) $(FRONTEND_PASSES) $(LIR_PASSES) $(BACKEND_PASSES)
 
@@ -1428,6 +1429,12 @@ test_analyze_diff: build/compiler_passes.scm $(PASS_COMMON) tests/test_analyze_d
 	@$(PYTHON) scripts/lint_sexpr.py tools/verify_text.scm tools/analyze_diff.scm compiler/driver.scm compiler/module_header.scm tests/test_analyze_diff.scm
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_analyze_diff.scm > build/test_analyze_diff_runner.scm
 	@$(RUN_SCHEME) build/test_analyze_diff_runner.scm
+
+test_peephole_exhaustive: build/compiler_passes.scm $(PASS_COMMON) tests/test_peephole_exhaustive.scm
+	@mkdir -p build
+	@$(PYTHON) scripts/lint_sexpr.py lir/lir_semantics.scm lir/133_lir_peephole.scm backend/143_backend_x86_peephole.scm tools/peephole_exhaustive_verifier.scm compiler/module_header.scm tests/test_peephole_exhaustive.scm
+	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_peephole_exhaustive.scm > build/test_peephole_exhaustive_runner.scm
+	@$(RUN_SCHEME) build/test_peephole_exhaustive_runner.scm
 
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build
