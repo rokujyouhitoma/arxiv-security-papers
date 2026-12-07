@@ -234,15 +234,31 @@
   (diagnostic-add-note! d "note-1")
   (diagnostic-add-help! d "help-1")
   (report-diagnostic d)
-  ;; S-expression read-back round-trip
+  ;; S-expression read-back round-trip (1-line compact & multi-line pretty)
   (let* ((sexpr-txt (format-diagnostic-sexpr d))
-         (parsed (read (open-input-string sexpr-txt))))
+         (pretty-txt (format-diagnostic-sexpr-pretty d))
+         (parsed (read (open-input-string sexpr-txt)))
+         (parsed-pretty (read (open-input-string pretty-txt))))
     (assert-true "S-expr round-trip parses as (diagnostic ...)"
                  (and (pair? parsed) (eq? (car parsed) 'diagnostic)))
+    (assert-false "Compact S-expr keeps single-line layout without field indent"
+                  (%sast-test-str-contains? sexpr-txt "\n  (code"))
+    (assert-true "Pretty S-expr formats indented fields and round-trips equal?"
+                 (and (%sast-test-str-contains? pretty-txt "\n  (code SAST-CWE-843)")
+                      (%sast-test-str-contains? pretty-txt "\n  (cwe \"CWE-843\")")
+                      (equal? parsed parsed-pretty)))
     (assert-equal "S-expr round-trip preserves code SAST-CWE-843"
                   'SAST-CWE-843 (cadr (assq 'code (cdr parsed))))
     (assert-equal "S-expr round-trip enriches CWE-843"
                   "CWE-843" (cadr (assq 'cwe (cdr parsed)))))
+  ;; Format mode allowlist (human | sexpr | sexpr-pretty | sarif)
+  (set-diagnostic-format-mode! 'sexpr-pretty)
+  (assert-equal "diagnostic-format-mode accepts 'sexpr-pretty"
+                'sexpr-pretty (diagnostic-format-mode))
+  (set-diagnostic-format-mode! 'invalid-unknown-format)
+  (assert-equal "Unknown diagnostic format safely falls back to 'human"
+                'human (diagnostic-format-mode))
+  (set-diagnostic-format-mode! 'sarif)
   ;; SARIF 2.1.0 JSON schema & escaping checks
   (let ((sarif (format-diagnostics-sarif-json))
         (esc-sample (sarif-json-escape-string "foo\"bar\\baz\nqux")))

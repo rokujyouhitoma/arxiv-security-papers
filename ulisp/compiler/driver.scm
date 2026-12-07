@@ -520,7 +520,7 @@
   (display "  --verify-text <exp> <act> <fn> Verify 1:1 ELF .text bytes match expected skeleton/object\n")
   (display "  --analyze-diff <e1> <e2> [fn] Structural disasm/CFG diff of two ELF64 files\n")
   (display "  --proof-stats         Print proof totality/erasure/BCE/fuel statistics to stderr\n")
-  (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sarif)\n")
+  (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sexpr-pretty, sarif)\n")
   (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
   (display "  --verify-each-pass-vm[=N] Verify per-pass LIR semantics preservation via VM (default N=8)\n")
   (display "  --dump-ir[=<pass>]    Dump intermediate representations to stderr\n")

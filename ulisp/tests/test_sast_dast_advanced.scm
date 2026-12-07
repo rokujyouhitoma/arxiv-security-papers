@@ -50,6 +50,8 @@
 (reset-diagnostic-state!)
 (sast-reset-violations!)
 (set-diagnostic-format-mode! 'sexpr)
+(if (not (%pass-verbose?))
+    (set-diagnostic-suppress-output! #t))
 
 ;; Construct representative L_c_ast containing CWE-134, CWE-676, CWE-195, CWE-190
 (let ((vuln-ast
@@ -71,12 +73,17 @@
                (>= (sast-violation-count) 4))
   (let* ((diags (reverse (diagnostic-collected-list)))
          (first-sexpr (format-diagnostic-sexpr (car diags)))
+         (pretty-sexpr (format-diagnostic-sexpr-pretty (car diags)))
          (sarif-json (format-diagnostics-sarif-json)))
     (assert-true "1.3 First S-expr diagnostic includes ast-path"
                  (adv-string-contains? first-sexpr "(ast-path"))
     (assert-true "1.4 First S-expr diagnostic includes (fix-hint (patch ...))"
                  (and (adv-string-contains? first-sexpr "(fix-hint")
                       (adv-string-contains? first-sexpr "(patch")))
+    (assert-true "1.4b Pretty S-expr indents fields across lines and round-trips identically"
+                 (and (adv-string-contains? pretty-sexpr "\n  (code ")
+                      (equal? (read (open-input-string first-sexpr))
+                              (read (open-input-string pretty-sexpr)))))
     (assert-true "1.5 SARIF 2.1.0 includes SAST-CWE-134, SAST-CWE-195, SAST-CWE-190, SAST-MACRO-001"
                  (and (adv-string-contains? sarif-json "SAST-CWE-134")
                       (adv-string-contains? sarif-json "SAST-CWE-195")
@@ -298,5 +305,6 @@
        (adv-run-4way-check "4.2 Metamorphic 4-way oracle" clean-mut)))
    seeds))
 
+(set-diagnostic-suppress-output! #f)
 (process-exec (list "rm" "-rf" *adv-tmp-dir*))
 (test-end)

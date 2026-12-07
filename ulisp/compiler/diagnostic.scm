@@ -21,7 +21,8 @@
 
 ;; Issue #993: Dual Output Format & SARIF 2.1.0 State
 ;; Issue #1015: Structured ast-path & fix-hint (patch ...) Metadata Table
-(define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sarif
+(define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sexpr-pretty | 'sarif
+(define *diagnostic-suppress-output* (cons #f '()))
 (define *diagnostic-sarif-out-path* (cons #f '()))
 (define *diagnostic-collected-list* (cons '() '()))
 (define *diagnostic-sarif-emitted* (cons #f '()))
@@ -70,9 +71,16 @@
              ((symbol? mode) mode)
              ((string? mode) (string->symbol mode))
              (else 'human))))
-    (if (memq m '(human sexpr sarif))
+    (if (memq m '(human sexpr sexpr-pretty sarif))
         (set-car! *diagnostic-format-mode* m)
         (set-car! *diagnostic-format-mode* 'human))))
+
+(define (set-diagnostic-suppress-output! flag)
+  (set-car! *diagnostic-suppress-output* (if flag #t #f))
+  (car *diagnostic-suppress-output*))
+
+(define (diagnostic-suppress-output?)
+  (car *diagnostic-suppress-output*))
 
 (define (diagnostic-format-mode)
   (car *diagnostic-format-mode*))
@@ -608,16 +616,21 @@
        (set-car! *diagnostic-error-count* (+ (car *diagnostic-error-count*) 1)))
       ((eq? lvl 'warning)
        (set-car! *diagnostic-warning-count* (+ (car *diagnostic-warning-count*) 1))))
-    (cond
-      ((eq? fmt 'sexpr)
-       (let ((p (diagnostic-default-error-port)))
-         (display (format-diagnostic-sexpr diag) p)
-         (newline p)))
-      ((eq? fmt 'sarif)
-       ;; Deferred single-document JSON emission via finalize-diagnostics!
-       #t)
-      (else
-       (render-diagnostic diag (diagnostic-default-error-port))))))
+    (if (not (car *diagnostic-suppress-output*))
+        (cond
+          ((eq? fmt 'sexpr)
+           (let ((p (diagnostic-default-error-port)))
+             (display (format-diagnostic-sexpr diag) p)
+             (newline p)))
+          ((eq? fmt 'sexpr-pretty)
+           (let ((p (diagnostic-default-error-port)))
+             (display (format-diagnostic-sexpr-pretty diag) p)
+             (newline p)))
+          ((eq? fmt 'sarif)
+           ;; Deferred single-document JSON emission via finalize-diagnostics!
+           #t)
+          (else
+           (render-diagnostic diag (diagnostic-default-error-port)))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 5b. S-Expression & OASIS SARIF 2.1.0 Formatters (Issue #993)
@@ -635,7 +648,7 @@
         (cadr entry)
         "")))
 
-(define (format-diagnostic-sexpr diag)
+(define (%build-diagnostic-sexpr diag)
   (let* ((code (diagnostic-code diag))
          (cwe (%diag-rule-cwe code))
          (lvl (diagnostic-level diag))
@@ -665,13 +678,30 @@
                             (list 'help helps)))
          (extra-fields (let* ((e1 (if fix-hint (list (list 'fix-hint fix-hint)) '()))
                               (e2 (if ast-path (cons (list 'ast-path ast-path) e1) e1)))
-                         e2))
-         (sexpr (if (null? extra-fields)
-                    base-fields
-                    (append base-fields extra-fields)))
-         (p (open-output-string)))
+                         e2)))
+    (if (null? extra-fields)
+        base-fields
+        (append base-fields extra-fields))))
+
+(define (format-diagnostic-sexpr diag)
+  (let ((sexpr (%build-diagnostic-sexpr diag))
+        (p (open-output-string)))
     (write sexpr p)
     (get-output-string p)))
+
+(define (format-diagnostic-sexpr-pretty diag)
+  (let ((sexpr (%build-diagnostic-sexpr diag))
+        (p (open-output-string)))
+    (display "(diagnostic" p)
+    (let loop ((fields (cdr sexpr)))
+      (if (null? fields)
+          (begin
+            (display ")" p)
+            (get-output-string p))
+          (begin
+            (display "\n  " p)
+            (write (car fields) p)
+            (loop (cdr fields)))))))
 
 (define *sarif-hex-digits* "0123456789abcdef")
 

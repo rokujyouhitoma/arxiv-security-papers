@@ -704,7 +704,10 @@
   diagnostic-sarif-out
   register-sast-rule!
   lookup-sast-rule
+  set-diagnostic-suppress-output!
+  diagnostic-suppress-output?
   format-diagnostic-sexpr
+  format-diagnostic-sexpr-pretty
   sarif-json-escape-string
   format-diagnostics-sarif-json
   write-sarif-file!

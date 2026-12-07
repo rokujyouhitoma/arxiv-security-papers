@@ -16,6 +16,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1053** | `--diag-format=sexpr-pretty` 整形診断出力の追加 ＆ Stage 0c 負例テスト診断ノイズ静音化（`test_self_sast` **37/37 PASS**・`test_sast_dast_advanced` **49/49 PASS**・`bootstrap` Stage 0〜3 完全固定点一致） | Feature | 2026-12-07 | [1053-add-sexpr-pretty-diag-format-and-quiet-sast-negative-test-output.md](closed/1053-add-sexpr-pretty-diag-format-and-quiet-sast-negative-test-output.md) |
 | **1049** | 部分評価器 `mix` 等式 ($\llbracket\text{mix}\rrbracket(p, s)(d) = \llbracket p \rrbracket(s, d)$) SRFI 252 プロパティテスト（`test_mix_equation_property` **130 試行 + 負例 10 試行 PASS**, 算術/`if`・`let`・`case`・名前付き`let`・`letrec` 5 系統決定論検証） | Feature | 2026-12-07 | [1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md](closed/1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md) |
 | **1048** | ピープホール（Pass 133 / 143）＆ 命令選択規則の 4-bit / 8-bit 網羅等価性検証チェッカー（`test_peephole_exhaustive` **20/20 PASS**, $W \in \{4, 8\}$ 全 15 規則全数検証・`CF`/符号拡張/`%poison` 反例検出・`QF_BV` SMT-LIB2 出力） | Feature | 2026-12-07 | [1048-implement-small-bitwidth-exhaustive-peephole-rule-verifier.md](closed/1048-implement-small-bitwidth-exhaustive-peephole-rule-verifier.md) |
 | **1047** | 自前 ELF 構造・意味論的差分解析ツールキット (`analyze diff`：`test_analyze_diff` **24/24 PASS**, 純粋 Scheme x86-64 逆アセンブル・CFG 復元・`bootstrap.sh` 診断連携・CWE-125/20/22/835 対策) | Feature | 2026-12-07 | [1047-implement-elf-disasm-cfg-and-semantic-analyze-diff-toolkit.md](closed/1047-implement-elf-disasm-cfg-and-semantic-analyze-diff-toolkit.md) |
