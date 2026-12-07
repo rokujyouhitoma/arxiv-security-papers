@@ -28,6 +28,9 @@
 (register-sast-rule! 'AXIOM-SEC-003        "CWE-208" "Secret-Dependent Branch or Memory Access (Constant-Time Violation)" "")
 (register-sast-rule! 'AXIOM-INTERNAL-SPURIOUS-CEX "CWE-754" "Solver Counterexample Did Not Reproduce on Reference VM (Spurious CEX)" "")
 (register-sast-rule! 'AXIOM-PATCH-FAIL "CWE-345" "Verified LIR Patch Verification or Application Failed" "")
+(register-sast-rule! 'AXIOM-MEETS-001 "CWE-787" "Typed LIR Borrow Bounds, Read-Only Write, or Mutable Aliasing Violation" "")
+(register-sast-rule! 'AXIOM-MEETS-002 "CWE-835" "Typed LIR Loop Decreases Rank Missing or Non-Decreasing" "")
+(register-sast-rule! 'AXIOM-MEETS-003 "CWE-807" "Forged :meets-verified or :bounds-checked Attribute in Typed LIR" "")
 
 ;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))

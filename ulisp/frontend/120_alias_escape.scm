@@ -718,3 +718,21 @@
         (list '%program opt-functions opt-main))
       (let ((esc (collect-escaped-vars program #t)))
         (sra-transform-expr program esc '() #f))))
+
+;;; -----------------------------------------------------------------------
+;;; Phase N1 Borrow Hint Export (Issue #1044)
+;;; -----------------------------------------------------------------------
+
+(define (alias-export-borrow-hints fn-def)
+  (if (not (and (pair? fn-def) (>= (length fn-def) 4) (eq? (car fn-def) '%function)))
+      '()
+      (let* ((params (caddr fn-def))
+             (body (cadddr fn-def))
+             (escaped (collect-escaped-vars-in body #t #t)))
+        (let loop ((ps (if (list? params) params '())) (acc '()))
+          (if (null? ps)
+              (reverse acc)
+              (let ((p (car ps)))
+                (if (and (symbol? p) (not (memq p escaped)))
+                    (loop (cdr ps) (cons (list p 'non-escaped-unique) acc))
+                    (loop (cdr ps) acc))))))))

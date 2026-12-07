@@ -1902,3 +1902,15 @@
                           (dup? (cdr ds)))))
                #f
                (chk-pairs (cdr ps) (cons nd seen-dsts)))))))))
+
+
+;;; -----------------------------------------------------------------------
+;;; Phase N1 Typed LIR Contract Verification Hook (Issue #1044)
+;;; -----------------------------------------------------------------------
+
+(define (lir-verify-function-contract fn-name body-insts)
+  (let ((c (axiom-lookup-lir-contract fn-name)))
+    (if (not c)
+        #t
+        (let ((res (axiom-check-lir-meets fn-name body-insts c '())))
+          (if (car res) #t #f)))))

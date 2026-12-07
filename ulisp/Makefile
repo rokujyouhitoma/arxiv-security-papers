@@ -107,6 +107,7 @@ COMPILER_BASE = compiler/helpers.scm \
                 axiom/equiv/security_check.scm \
                 axiom/equiv/kernel.scm \
                 axiom/equiv/patch_apply.scm \
+                axiom/typed_lir.scm \
                 compiler/proof_verifier.scm \
                 compiler/pass_manager.scm \
                 compiler/dataflow.scm \
@@ -1401,6 +1402,12 @@ test_axiom_superopt_pipeline: build/compiler_passes.scm vm/lir_interpreter.scm a
 	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/patch_apply.scm axiom/equiv/prefilter.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/133_lir_peephole.scm compiler/driver.scm driver/c_driver.scm tests/test_axiom_superopt_pipeline.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_superopt_pipeline.scm > build/test_axiom_superopt_pipeline_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_superopt_pipeline_runner.scm
+
+test_axiom_typed_lir: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_typed_lir.scm
+	@mkdir -p build
+	@$(PYTHON) scripts/lint_sexpr.py axiom/typed_lir.scm axiom/equiv/kernel.scm lir/lir_verifier.scm frontend/120_alias_escape.scm compiler/proof_verifier.scm tests/test_axiom_typed_lir.scm
+	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_typed_lir.scm > build/test_axiom_typed_lir_runner.scm
+	@$(RUN_SCHEME) build/test_axiom_typed_lir_runner.scm
 
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build
