@@ -32,6 +32,7 @@
 (register-sast-rule! 'AXIOM-MEETS-002 "CWE-835" "Typed LIR Loop Decreases Rank Missing or Non-Decreasing" "")
 (register-sast-rule! 'AXIOM-MEETS-003 "CWE-807" "Forged :meets-verified or :bounds-checked Attribute in Typed LIR" "")
 (register-sast-rule! 'AXIOM-EQUIV-OF-MEETS-FAIL "CWE-345" "Strict equiv_of_meets Composition Failed (Meets or Precondition Implication)" "")
+(register-sast-rule! 'AXIOM-VERIFY-TEXT-FAIL "CWE-345" "ELF .text Machine-Code Verification Failed (Binary Tamper or Divergence)" "")
 
 ;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))

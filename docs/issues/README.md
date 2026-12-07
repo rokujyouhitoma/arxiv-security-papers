@@ -8,7 +8,6 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1046** | `safe skeleton` / `verify-text` バイナリ機械語突合ツール（`.o` / ELF 関数スケルトン抽出 ＆ 契約後付け検証） | Feature | In Progress | [1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md](1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md) |
 | **1047** | 自前 ELF 構造・意味論的差分解析ツールキット (`analyze diff`：逆アセンブル・CFG 復元・固定点/回帰診断) | Feature | New | [1047-implement-elf-disasm-cfg-and-semantic-analyze-diff-toolkit.md](1047-implement-elf-disasm-cfg-and-semantic-analyze-diff-toolkit.md) |
 | **1048** | ピープホール（Pass 133 / 143）＆ 命令選択規則の 4-bit / 8-bit 網羅等価性検証チェッカー | Feature | New | [1048-implement-small-bitwidth-exhaustive-peephole-rule-verifier.md](1048-implement-small-bitwidth-exhaustive-peephole-rule-verifier.md) |
 | **1049** | 部分評価器 `mix` 等式 ($\llbracket\text{mix}\rrbracket(p, s)(d) = \llbracket p \rrbracket(s, d)$) SRFI 252 プロパティテスト | Feature | New | [1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md](1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md) |
@@ -20,6 +19,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1046** | `safe skeleton` / `verify-text` バイナリ機械語突合ツール（`test_verify_text` **23/23 PASS**, 純粋 Scheme ELF64 解析・`--safe-skeleton` / `--verify-text` CLI・CWE-345/125/20/22 検査） | Feature | 2026-12-06 | [1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md](closed/1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md) |
 | **1045** | ケイパビリティ由来非重複 Unary Facts の Term DAG / RoW 簡約連携 ＆ `equiv_of_meets` 厳密合成（`test_axiom_equiv_of_meets` **16/16 PASS**, `disjoint-range` RoW・$P_L \implies P_R$・`Meets` 合成） | Feature | 2026-12-06 | [1045-connect-capability-unary-facts-to-dag-symexec-and-strict-equiv-of-meets.md](closed/1045-connect-capability-unary-facts-to-dag-symexec-and-strict-equiv-of-meets.md) |
 | **1044** | `L_lir_core` 型付きアセンブリ契約（`typed_lir.scm`：`test_axiom_typed_lir` **33/33 PASS**, `ro`/`rw` `borrow`・`decreases k`・BCE・CWE-787/835/807, `AXIOM-MEETS-001`〜`003`) | Feature | 2026-12-06 | [1044-implement-typed-lir-capability-contracts-and-meets-verifier.md](closed/1044-implement-typed-lir-capability-contracts-and-meets-verifier.md) |
 | **1043** | プロファイラ連動ホット関数抽出 → 検証済み LIR パッチ自動適用パイプライン (Verified Superopt E2E：`test_axiom_superopt_pipeline` **34/34 PASS**, `--dump-hot-lir` / `--apply-verified-patch`, CWE-807/345/22 防御) | Feature | 2026-12-06 | [1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md](closed/1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md) |

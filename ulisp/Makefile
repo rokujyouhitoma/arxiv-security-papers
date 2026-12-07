@@ -188,7 +188,8 @@ BACKEND_PASSES = backend/backend_lang.scm \
                  backend/144a_x86_assembler.scm \
                  backend/144_backend_x86_elf.scm \
                  backend/150_backend_aarch64.scm \
-                 backend/160_backend_c.scm
+                 backend/160_backend_c.scm \
+                 tools/verify_text.scm
 
 PASSES_LIB = $(COMPILER_BASE) $(FRONTEND_PASSES) $(LIR_PASSES) $(BACKEND_PASSES)
 
@@ -1414,6 +1415,12 @@ test_axiom_equiv_of_meets: build/compiler_passes.scm $(PASS_COMMON) tests/test_a
 	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/normalize.scm axiom/equiv/kernel.scm axiom/typed_lir.scm compiler/dataflow.scm compiler/proof_verifier.scm tests/test_axiom_equiv_of_meets.scm
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_equiv_of_meets.scm > build/test_axiom_equiv_of_meets_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_equiv_of_meets_runner.scm
+
+test_verify_text: build/compiler_passes.scm $(PASS_COMMON) tests/test_verify_text.scm
+	@mkdir -p build
+	@$(PYTHON) scripts/lint_sexpr.py tools/verify_text.scm backend/elf64_builder.scm backend/144_backend_x86_elf.scm compiler/driver.scm compiler/proof_verifier.scm tests/test_verify_text.scm
+	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_verify_text.scm > build/test_verify_text_runner.scm
+	@$(RUN_SCHEME) build/test_verify_text_runner.scm
 
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build

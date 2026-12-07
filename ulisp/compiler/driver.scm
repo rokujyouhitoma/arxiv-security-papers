@@ -516,6 +516,8 @@
   (display "  --audit-only          Audit input files via Self-SAST without codegen\n")
   (display "  --verify-proofs       Enable Lean-style proof contract verification gate\n")
   (display "  --apply-verified-patch <bundle> Verify & apply sealed L_lir_core patch (fail-closed)\n")
+  (display "  --safe-skeleton <elf> <fn> <out> Extract ELF .text safe skeleton for fn\n")
+  (display "  --verify-text <exp> <act> <fn> Verify 1:1 ELF .text bytes match expected skeleton/object\n")
   (display "  --proof-stats         Print proof totality/erasure/BCE/fuel statistics to stderr\n")
   (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sarif)\n")
   (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
@@ -547,6 +549,8 @@
 (define *cli-batch-file* (cons #f '()))
 (define *cli-verify-equiv-file* (cons #f '()))
 (define *cli-apply-verified-patch-file* (cons #f '()))
+(define *cli-safe-skeleton-args* (cons #f '()))
+(define *cli-verify-text-args* (cons #f '()))
 (define *cli-export-lean4-file* (cons #f '()))
 (define *cli-cogen-mode* (cons #f '()))
 (define *cli-cogen-interpreter* (cons #f '()))
@@ -828,6 +832,24 @@
             ((string-starts-with? arg "--apply-verified-patch=")
              (set-car! *cli-apply-verified-patch-file* (substring arg 23 (string-length arg)))
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--safe-skeleton")
+             (if (and (pair? (cdr rest)) (pair? (cddr rest)) (pair? (cdddr rest)))
+                 (begin
+                   (set-car! *cli-safe-skeleton-args*
+                             (list (cadr rest) (string->symbol (caddr rest)) (cadddr rest)))
+                   (loop (cddddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --safe-skeleton requires <elf> <fn> <out>\n")
+                   (exit 1))))
+            ((string=? arg "--verify-text")
+             (if (and (pair? (cdr rest)) (pair? (cddr rest)) (pair? (cdddr rest)))
+                 (begin
+                   (set-car! *cli-verify-text-args*
+                             (list (cadr rest) (caddr rest) (string->symbol (cadddr rest))))
+                   (loop (cddddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --verify-text requires <expected> <actual> <fn>\n")
+                   (exit 1))))
             ((string=? arg "--export-lean4")
              (if (pair? (cdr rest))
                  (begin
@@ -1260,6 +1282,14 @@
   (if (car *cli-apply-verified-patch-file*)
       (let ((ok? (proof-apply-verified-patch-file (car *cli-apply-verified-patch-file*))))
         (if (not ok?) (exit 1))))
+  (if (car *cli-safe-skeleton-args*)
+      (let* ((sa (car *cli-safe-skeleton-args*))
+             (ok? (verify-text-extract-skeleton-file (car sa) (cadr sa) (caddr sa))))
+        (exit (if ok? 0 1))))
+  (if (car *cli-verify-text-args*)
+      (let* ((va (car *cli-verify-text-args*))
+             (ok? (verify-text-compare-files (car va) (cadr va) (caddr va))))
+        (exit (if ok? 0 1))))
 
   ;; 2. Lazy Output Redirection & Precompiled SBI Input Check
   (let ((cli-in-binary-sbi?

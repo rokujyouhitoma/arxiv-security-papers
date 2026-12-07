@@ -893,6 +893,12 @@
   axiom-extract-hot-lir-functions
   proof-apply-verified-patch-file
   proof-dump-hot-lir-file
+  elf64-parse-object
+  elf-extract-safe-skeleton
+  elf-verify-text-bytes
+  elf-verify-lir-against-object
+  verify-text-extract-skeleton-file
+  verify-text-compare-files
   *ctfe-elided-hard-limit*
   *ctfe-fuel-elided-active*
   *ctfe-elided-steps*
