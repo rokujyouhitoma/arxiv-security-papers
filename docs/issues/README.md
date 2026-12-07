@@ -8,7 +8,6 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1043** | プロファイラ連動ホット関数抽出 → 検証済み LIR パッチ自動適用パイプライン (Verified Superopt E2E) | Feature | In Progress | [1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md](1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md) |
 | **1044** | `L_lir_core` 型付きアセンブリ契約（メモリケイパビリティ `borrow` ＆ ランク関数 `decreases`）と `Meets` 検査器 | Feature | New | [1044-implement-typed-lir-capability-contracts-and-meets-verifier.md](1044-implement-typed-lir-capability-contracts-and-meets-verifier.md) |
 | **1045** | ケイパビリティ由来非重複 Unary Facts の Term DAG / Read-over-Write 簡約連携 ＆ `equiv_of_meets` 厳密合成 | Feature | New | [1045-connect-capability-unary-facts-to-dag-symexec-and-strict-equiv-of-meets.md](1045-connect-capability-unary-facts-to-dag-symexec-and-strict-equiv-of-meets.md) |
 | **1046** | `safe skeleton` / `verify-text` バイナリ機械語突合ツール（`.o` / ELF 関数スケルトン抽出 ＆ 契約後付け検証） | Feature | New | [1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md](1046-implement-safe-skeleton-and-verify-text-binary-matching-tool.md) |
@@ -23,6 +22,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1043** | プロファイラ連動ホット関数抽出 → 検証済み LIR パッチ自動適用パイプライン (Verified Superopt E2E：`test_axiom_superopt_pipeline` **34/34 PASS**, `--dump-hot-lir` / `--apply-verified-patch`, CWE-807/345/22 防御) | Feature | 2026-12-06 | [1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md](closed/1043-build-profiler-driven-verified-lir-patch-superopt-pipeline.md) |
 | **1042** | Reference VM (`lir_interpreter.scm`) 高速差分事前フィルタ ＆ 反例クロスチェック統合（`test_axiom_prefilter` **23/23 PASS**, CWE-693/400/754/330, `AXIOM-INTERNAL-SPURIOUS-CEX`） | Feature | 2026-12-06 | [1042-integrate-lir-vm-differential-prefilter-and-counterexample-crosscheck.md](closed/1042-integrate-lir-vm-differential-prefilter-and-counterexample-crosscheck.md) |
 | **1041** | `L_lir_core` ABI 構造安全 ＆ 定数時間性セキュリティ検査器 (`security_check.scm`：`test_axiom_security_check` **48/48 PASS**, CWE-787/94/114/208, `AXIOM-SEC-001`〜`003`) | Feature | 2026-12-06 | [1041-implement-abi-safety-and-constant-time-security-checker.md](closed/1041-implement-abi-safety-and-constant-time-security-checker.md) |
 | **1040** | 純粋 Scheme ビットベクトル決定手続き (`bv_solver.scm` / CDCL SAT) ＆ 具体反例生成（`test_axiom_bv_solver` **21/21 PASS**, 純粋 Scheme 2WL+1-UIP CDCL, CWE-681/400/345, `AXIOM-EQUIV-CEX`） | Feature | 2026-12-06 | [1040-implement-pure-scheme-bv-cdcl-solver-and-counterexample-gen.md](closed/1040-implement-pure-scheme-bv-cdcl-solver-and-counterexample-gen.md) |

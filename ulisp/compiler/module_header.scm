@@ -886,6 +886,13 @@
   proof-verify-superopt-candidate
   proof-export-lean4-obligation
   proof-verify-equiv-file
+  *axiom-verified-patches*
+  axiom-reset-verified-patches!
+  axiom-verify-and-seal-patch-bundle
+  axiom-apply-verified-patches
+  axiom-extract-hot-lir-functions
+  proof-apply-verified-patch-file
+  proof-dump-hot-lir-file
   *ctfe-elided-hard-limit*
   *ctfe-fuel-elided-active*
   *ctfe-elided-steps*

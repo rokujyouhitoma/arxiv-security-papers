@@ -680,7 +680,65 @@ def _parse_args() -> argparse.Namespace:
         default="docs/benchmarks/lua_547_build_phase_profile.md",
         help="Output Markdown report path relative to repository root.",
     )
+    parser.add_argument(
+        "--export-hot-lir",
+        default="",
+        help="Optional directory relative to repo root for hot L_lir_core S-expr dumps.",
+    )
+    parser.add_argument(
+        "--extract-lir-fn",
+        default="",
+        help="Optional specific hot function symbol to extract via --extract-lir-fn.",
+    )
     return parser.parse_args()
+
+
+def select_hot_tus(tu_records: list[dict[str, Any]], top_n: int = 3) -> list[str]:
+    """Return the top-N slowest translation units ordered by total_us descending."""
+    ranked = sorted(
+        tu_records,
+        key=lambda rec: float(rec.get("total_us", 0.0)),
+        reverse=True,
+    )
+    limit = max(1, top_n)
+    return [str(rec["file"]) for rec in ranked[:limit] if rec.get("file")]
+
+
+def export_hot_lir_for_tus(
+    ulisp_dir: Path,
+    tu_files: list[str],
+    out_dir: Path,
+    extract_fn: str = "",
+) -> list[Path]:
+    """Export hot L_lir_core S-expression dumps using ulisp-cc --dump-hot-lir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cc_bin = ulisp_dir / "bin" / "ulisp-cc"
+    exported: list[Path] = []
+    for tu_file in tu_files:
+        stem = Path(tu_file).stem
+        dump_path = out_dir / f"{stem}.hot.lir.scm"
+        cmd = [
+            str(cc_bin),
+            "-O2",
+            "-S",
+            tu_file,
+            f"--dump-hot-lir={dump_path}",
+            "-o",
+            os.devnull,
+        ]
+        if extract_fn:
+            cmd.append(f"--extract-lir-fn={extract_fn}")
+        proc = subprocess.run(
+            cmd,
+            cwd=str(ulisp_dir),
+            shell=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"--dump-hot-lir failed for {tu_file}: {proc.stderr}")
+        exported.append(dump_path)
+    return exported
 
 
 def _verify_bit_identity(
@@ -815,6 +873,14 @@ def main() -> int:
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     md_out.write_text(build_markdown_report(payload), encoding="utf-8")
+    if args.export_hot_lir:
+        export_dir = (repo_root / args.export_hot_lir).resolve()
+        if repo_root not in export_dir.parents and export_dir != repo_root:
+            raise RuntimeError("Hot LIR export path must stay within repository root")
+        hot_tus = select_hot_tus(list(aot_pch.get("tus", [])), top_n=3)
+        export_hot_lir_for_tus(
+            ulisp_dir, hot_tus, export_dir, extract_fn=args.extract_lir_fn
+        )
     msg = (
         f"[profile_lua] Wrote {json_out} and {md_out} "
         f"(overhead={overhead_pct:+.2f}%, sha256={len(ref_hashes)}/{len(ref_hashes)})"

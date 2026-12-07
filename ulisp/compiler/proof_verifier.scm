@@ -27,6 +27,7 @@
 (register-sast-rule! 'AXIOM-SEC-002        "CWE-94"  "Unauthorized Managed/GC Opcode or Indirect Control-Flow Target in L_lir_core" "")
 (register-sast-rule! 'AXIOM-SEC-003        "CWE-208" "Secret-Dependent Branch or Memory Access (Constant-Time Violation)" "")
 (register-sast-rule! 'AXIOM-INTERNAL-SPURIOUS-CEX "CWE-754" "Solver Counterexample Did Not Reproduce on Reference VM (Spurious CEX)" "")
+(register-sast-rule! 'AXIOM-PATCH-FAIL "CWE-345" "Verified LIR Patch Verification or Application Failed" "")
 
 ;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))
@@ -1104,3 +1105,96 @@
                                 (write res)
                                 (newline)
                                 #f)))))))))))
+
+;; -----------------------------------------------------------------------
+;; 6.6 Verified LIR Patch Bundle Loader & Hot Function Exporter (#1043)
+;; -----------------------------------------------------------------------
+
+(define (%proof-safe-io-path? path)
+  (if (not (diagnostic-safe-output-path? path))
+      #f
+      (let ((len (string-length path)))
+        (let loop ((i 0))
+          (if (>= i len)
+              #t
+              (let ((ch (string-ref path i)))
+                (if (or (char=? ch #\;)
+                        (char=? ch #\|)
+                        (char=? ch #\&)
+                        (char=? ch #\`)
+                        (char=? ch #\$)
+                        (char=? ch #\<)
+                        (char=? ch #\>)
+                        (char=? ch #\*)
+                        (char=? ch #\?))
+                    #f
+                    (loop (+ i 1)))))))))
+
+(define (proof-apply-verified-patch-file path)
+  (if (not (%proof-safe-io-path? path))
+      (begin
+        (proof-report-error!
+         'AXIOM-PATCH-FAIL path
+         (string-append "Unsafe --apply-verified-patch path rejected (CWE-22): "
+                        (if (string? path) path "<non-string>"))
+         "Provide a normalized relative or clean path without '..' or shell metacharacters.")
+        #f)
+      (let ((p (open-input-file path)))
+        (if (not p)
+            (begin
+              (proof-report-error!
+               'AXIOM-PATCH-FAIL path
+               (string-append "Cannot open --apply-verified-patch file: " path)
+               "Verify the patch bundle file exists and is readable.")
+              #f)
+            (let ((form (read p)))
+              (close-input-port p)
+              (let ((patches
+                     (cond
+                       ((and (pair? form) (eq? (car form) 'verified-lir-patch))
+                        (list form))
+                       ((and (pair? form) (eq? (car form) 'verified-lir-patch-bundle))
+                        (cdr form))
+                       (else #f))))
+                (if (not patches)
+                    (begin
+                      (proof-report-error!
+                       'AXIOM-PATCH-FAIL form
+                       "Malformed verified LIR patch bundle S-expression"
+                       "Expected (verified-lir-patch ...) or (verified-lir-patch-bundle ...).")
+                      #f)
+                    (let loop ((xs patches) (ok? #t))
+                      (if (or (not ok?) (null? xs))
+                          ok?
+                          (let ((sres (axiom-verify-and-seal-patch-bundle (car xs))))
+                            (if (and (pair? sres) (eq? (car sres) 'sealed))
+                                (loop (cdr xs) #t)
+                                (begin
+                                  (proof-report-error!
+                                   'AXIOM-PATCH-FAIL (car xs)
+                                   "Verified LIR patch failed Axiom 5-stage verification (fail-closed)"
+                                   "Fix candidate equivalence, ABI safety, or constant-time violations.")
+                                  (loop (cdr xs) #f)))))))))))))
+
+(define (proof-dump-hot-lir-file ir-program path target-fn)
+  (if (not (%proof-safe-io-path? path))
+      (begin
+        (proof-report-error!
+         'AXIOM-PATCH-FAIL path
+         (string-append "Unsafe --dump-hot-lir path rejected (CWE-22): "
+                        (if (string? path) path "<non-string>"))
+         "Provide a clean output path without '..' or shell metacharacters.")
+        #f)
+      (let ((p (open-output-file path)))
+        (if (not p)
+            (begin
+              (proof-report-error!
+               'AXIOM-PATCH-FAIL path
+               (string-append "Cannot open --dump-hot-lir output file: " path)
+               "Ensure parent directory exists and is writable.")
+              #f)
+            (let ((fns (axiom-extract-hot-lir-functions ir-program target-fn)))
+              (write (cons 'hot-lir-export fns) p)
+              (newline p)
+              (close-output-port p)
+              #t)))))

@@ -515,6 +515,7 @@
   (display "  --self-sast           Enable fused single-walk Self-SAST CWE & self-host gate\n")
   (display "  --audit-only          Audit input files via Self-SAST without codegen\n")
   (display "  --verify-proofs       Enable Lean-style proof contract verification gate\n")
+  (display "  --apply-verified-patch <bundle> Verify & apply sealed L_lir_core patch (fail-closed)\n")
   (display "  --proof-stats         Print proof totality/erasure/BCE/fuel statistics to stderr\n")
   (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sarif)\n")
   (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
@@ -545,6 +546,7 @@
 (define *cli-audit-only* (cons #f '()))
 (define *cli-batch-file* (cons #f '()))
 (define *cli-verify-equiv-file* (cons #f '()))
+(define *cli-apply-verified-patch-file* (cons #f '()))
 (define *cli-export-lean4-file* (cons #f '()))
 (define *cli-cogen-mode* (cons #f '()))
 (define *cli-cogen-interpreter* (cons #f '()))
@@ -815,6 +817,17 @@
                  (begin
                    (display-stderr "ulisp: error: --verify-equiv requires a bundle file argument\n")
                    (exit 1))))
+            ((string=? arg "--apply-verified-patch")
+             (if (pair? (cdr rest))
+                 (begin
+                   (set-car! *cli-apply-verified-patch-file* (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --apply-verified-patch requires a bundle file argument\n")
+                   (exit 1))))
+            ((string-starts-with? arg "--apply-verified-patch=")
+             (set-car! *cli-apply-verified-patch-file* (substring arg 23 (string-length arg)))
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
             ((string=? arg "--export-lean4")
              (if (pair? (cdr rest))
                  (begin
@@ -1244,6 +1257,9 @@
   (if (car *cli-export-lean4-file*)
       (let ((ok? (proof-verify-equiv-file (car *cli-export-lean4-file*) #t)))
         (exit (if ok? 0 1))))
+  (if (car *cli-apply-verified-patch-file*)
+      (let ((ok? (proof-apply-verified-patch-file (car *cli-apply-verified-patch-file*))))
+        (if (not ok?) (exit 1))))
 
   ;; 2. Lazy Output Redirection & Precompiled SBI Input Check
   (let ((cli-in-binary-sbi?
