@@ -1533,45 +1533,30 @@ test_ir_serialization: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_C
 
 
 
-test_exceptions: $(COMPILER_DEP)
+define RUN_AOT_STDLIB_TEST
 	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_exceptions.scm > build/test_exn_input.scm
-	$(ULISP_COMPILER) build/test_exn_input.scm > build/test_exn.s
-	$(AS) $(ASFLAGS) build/test_exn.s -o build/test_exn.o
-	$(LD) $(LDFLAGS) build/test_exn.o -o build/test_exn
-	./build/test_exn
+	@echo "(!gc none) (!allow-extern #t) (!disable-pass pass-synapse-inject-safepoints)" > build/$(1)_input.scm
+	@cat lib/stdlib_macros.scm $(2) >> build/$(1)_input.scm
+	$(ULISP_COMPILER) build/$(1)_input.scm > build/$(1).s
+	$(AS) $(ASFLAGS) build/$(1).s -o build/$(1).o
+	$(LD) $(LDFLAGS) build/$(1).o build/ulisp_stdlib.o -o build/$(1)
+	./build/$(1)
+endef
 
-test_values: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_values.scm > build/test_values_input.scm
-	$(ULISP_COMPILER) build/test_values_input.scm > build/test_values.s
-	$(AS) $(ASFLAGS) build/test_values.s -o build/test_values.o
-	$(LD) $(LDFLAGS) build/test_values.o -o build/test_values
-	./build/test_values
+test_exceptions: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_exn,tests/test_exceptions.scm)
 
-test_call_cc: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_call_cc.scm > build/test_call_cc_input.scm
-	$(ULISP_COMPILER) build/test_call_cc_input.scm > build/test_call_cc.s
-	$(AS) $(ASFLAGS) build/test_call_cc.s -o build/test_call_cc.o
-	$(LD) $(LDFLAGS) build/test_call_cc.o -o build/test_call_cc
-	./build/test_call_cc
+test_values: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_values,tests/test_values.scm)
 
-test_eqv: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_eqv.scm > build/test_eqv_input.scm
-	$(ULISP_COMPILER) build/test_eqv_input.scm > build/test_eqv.s
-	$(AS) $(ASFLAGS) build/test_eqv.s -o build/test_eqv.o
-	$(LD) $(LDFLAGS) build/test_eqv.o -o build/test_eqv
-	./build/test_eqv
+test_call_cc: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_call_cc,tests/test_call_cc.scm)
 
-test_syntax_rules: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_syntax_rules.scm > build/test_syntax_rules_input.scm
-	$(ULISP_COMPILER) build/test_syntax_rules_input.scm > build/test_syntax_rules.s
-	$(AS) $(ASFLAGS) build/test_syntax_rules.s -o build/test_syntax_rules.o
-	$(LD) $(LDFLAGS) build/test_syntax_rules.o -o build/test_syntax_rules
-	./build/test_syntax_rules
+test_eqv: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_eqv,tests/test_eqv.scm)
+
+test_syntax_rules: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_syntax_rules,tests/test_syntax_rules.scm)
 
 test_let_syntax: $(COMPILER_DEP)
 	@mkdir -p build
@@ -1581,13 +1566,8 @@ test_let_syntax: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_let_syntax.o -o build/test_let_syntax
 	./build/test_let_syntax
 
-test_ports: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_ports.scm > build/test_ports_input.scm
-	$(ULISP_COMPILER) build/test_ports_input.scm > build/test_ports.s
-	$(AS) $(ASFLAGS) build/test_ports.s -o build/test_ports.o
-	$(LD) $(LDFLAGS) build/test_ports.o -o build/test_ports
-	./build/test_ports
+test_ports: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_ports,tests/test_ports.scm)
 
 test_phase1_r7rs: $(COMPILER_DEP)
 	@mkdir -p build
@@ -1610,6 +1590,7 @@ test_reader_eof: $(COMPILER_DEP) build/ulisp_stdlib.o
 test_cli_diagnostics: $(ULISP_BOOT)
 	@bash tests/test_cli_diagnostics.sh
 
+# Kept on ULISP_STD_LIBS: (!allow-extern #t) emits direct ulisp_fn_* refs for exported define-library record accessors
 test_record: $(COMPILER_DEP)
 	@mkdir -p build
 	cat $(ULISP_STD_LIBS) tests/test_record.scm > build/test_record_input.scm
@@ -1618,86 +1599,37 @@ test_record: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_record.o -o build/test_record
 	./build/test_record
 
-test_promise: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_promise.scm > build/test_promise_input.scm
-	$(ULISP_COMPILER) build/test_promise_input.scm > build/test_promise.s
-	$(AS) $(ASFLAGS) build/test_promise.s -o build/test_promise.o
-	$(LD) $(LDFLAGS) build/test_promise.o -o build/test_promise
-	./build/test_promise
+test_promise: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_promise,tests/test_promise.scm)
 
-test_case_lambda: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_case_lambda.scm > build/test_case_lambda_input.scm
-	$(ULISP_COMPILER) build/test_case_lambda_input.scm > build/test_case_lambda.s
-	$(AS) $(ASFLAGS) build/test_case_lambda.s -o build/test_case_lambda.o
-	$(LD) $(LDFLAGS) build/test_case_lambda.o -o build/test_case_lambda
-	./build/test_case_lambda
+test_case_lambda: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_case_lambda,tests/test_case_lambda.scm)
 
-test_stdlib: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_stdlib_r7rs.scm > build/test_stdlib_input.scm
-	$(ULISP_COMPILER) build/test_stdlib_input.scm > build/test_stdlib.s
-	$(AS) $(ASFLAGS) build/test_stdlib.s -o build/test_stdlib.o
-	$(LD) $(LDFLAGS) build/test_stdlib.o -o build/test_stdlib
-	./build/test_stdlib
+test_stdlib: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_stdlib,tests/test_stdlib_r7rs.scm)
 
-test_base_procedures: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_base_procedures.scm > build/test_base_procedures_input.scm
-	$(ULISP_COMPILER) build/test_base_procedures_input.scm > build/test_base_procedures.s
-	$(AS) $(ASFLAGS) build/test_base_procedures.s -o build/test_base_procedures.o
-	$(LD) $(LDFLAGS) build/test_base_procedures.o -o build/test_base_procedures
-	./build/test_base_procedures
+test_base_procedures: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_base_procedures,tests/test_base_procedures.scm)
 
-test_srfi1: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_srfi1.scm > build/test_srfi1_input.scm
-	$(ULISP_COMPILER) build/test_srfi1_input.scm > build/test_srfi1.s
-	$(AS) $(ASFLAGS) build/test_srfi1.s -o build/test_srfi1.o
-	$(LD) $(LDFLAGS) build/test_srfi1.o -o build/test_srfi1
-	./build/test_srfi1
+test_srfi1: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi1,tests/test_srfi1.scm)
 
-test_srfi_133: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) lib/srfi/133.scm tests/test_srfi_133.scm > build/test_srfi_133_input.scm
-	$(ULISP_COMPILER) build/test_srfi_133_input.scm > build/test_srfi_133.s
-	$(AS) $(ASFLAGS) build/test_srfi_133.s -o build/test_srfi_133.o
-	$(LD) $(LDFLAGS) build/test_srfi_133.o -o build/test_srfi_133
-	./build/test_srfi_133
+test_srfi_133: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi_133,lib/srfi/133.scm tests/test_srfi_133.scm)
 
-test_srfi_151: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_srfi_151.scm > build/test_srfi_151_input.scm
-	$(ULISP_COMPILER) build/test_srfi_151_input.scm > build/test_srfi_151.s
-	$(AS) $(ASFLAGS) build/test_srfi_151.s -o build/test_srfi_151.o
-	$(LD) $(LDFLAGS) build/test_srfi_151.o -o build/test_srfi_151
-	./build/test_srfi_151
+test_srfi_151: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi_151,tests/test_srfi_151.scm)
 
-test_srfi_143: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) lib/fixnum.scm tests/test_srfi_143.scm > build/test_srfi_143_input.scm
-	$(ULISP_COMPILER) build/test_srfi_143_input.scm > build/test_srfi_143.s
-	$(AS) $(ASFLAGS) build/test_srfi_143.s -o build/test_srfi_143.o
-	$(LD) $(LDFLAGS) build/test_srfi_143.o -o build/test_srfi_143
-	./build/test_srfi_143
+test_srfi_143: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi_143,lib/fixnum.scm tests/test_srfi_143.scm)
 
-test_yellow_docket_macros: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_yellow_docket_macros.scm > build/test_yellow_docket_macros_input.scm
-	$(ULISP_COMPILER) build/test_yellow_docket_macros_input.scm > build/test_yellow_docket_macros.s
-	$(AS) $(ASFLAGS) build/test_yellow_docket_macros.s -o build/test_yellow_docket_macros.o
-	$(LD) $(LDFLAGS) build/test_yellow_docket_macros.o -o build/test_yellow_docket_macros
-	./build/test_yellow_docket_macros
+test_yellow_docket_macros: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_yellow_docket_macros,tests/test_yellow_docket_macros.scm)
 
-test_srfi_115: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) lib/regex.scm tests/test_srfi_115.scm > build/test_srfi_115_input.scm
-	$(ULISP_COMPILER) build/test_srfi_115_input.scm > build/test_srfi_115.s
-	$(AS) $(ASFLAGS) build/test_srfi_115.s -o build/test_srfi_115.o
-	$(LD) $(LDFLAGS) build/test_srfi_115.o -o build/test_srfi_115
-	./build/test_srfi_115
+test_srfi_115: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi_115,lib/regex.scm tests/test_srfi_115.scm)
 
+# Kept on ULISP_STD_LIBS: (!allow-extern #t) emits direct ulisp_fn_* refs for make-parameter bindings in lib/json.scm
 test_srfi_180: $(COMPILER_DEP)
 	@mkdir -p build
 	cat $(ULISP_STD_LIBS) lib/json.scm tests/test_srfi_180.scm > build/test_srfi_180_input.scm
@@ -1706,13 +1638,8 @@ test_srfi_180: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_srfi_180.o -o build/test_srfi_180
 	./build/test_srfi_180
 
-test_srfi_214: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) lib/flexvector.scm tests/test_srfi_214.scm > build/test_srfi_214_input.scm
-	$(ULISP_COMPILER) build/test_srfi_214_input.scm > build/test_srfi_214.s
-	$(AS) $(ASFLAGS) build/test_srfi_214.s -o build/test_srfi_214.o
-	$(LD) $(LDFLAGS) build/test_srfi_214.o -o build/test_srfi_214
-	./build/test_srfi_214
+test_srfi_214: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi_214,lib/flexvector.scm tests/test_srfi_214.scm)
 
 test_srfi_189: $(COMPILER_DEP)
 	@mkdir -p build
@@ -1722,6 +1649,7 @@ test_srfi_189: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_srfi_189.o -o build/test_srfi_189
 	./build/test_srfi_189
 
+# Kept on ULISP_STD_LIBS: (!allow-extern #t) emits direct ulisp_fn_* refs for procedure alias bindings (list->rlist/rlist->list)
 test_srfi_101: $(COMPILER_DEP)
 	@mkdir -p build
 	cat $(ULISP_STD_LIBS) lib/rlist.scm tests/test_srfi_101.scm > build/test_srfi_101_input.scm
@@ -1730,13 +1658,8 @@ test_srfi_101: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_srfi_101.o -o build/test_srfi_101
 	./build/test_srfi_101
 
-test_srfi_135: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) lib/text.scm tests/test_srfi_135.scm > build/test_srfi_135_input.scm
-	$(ULISP_COMPILER) build/test_srfi_135_input.scm > build/test_srfi_135.s
-	$(AS) $(ASFLAGS) build/test_srfi_135.s -o build/test_srfi_135.o
-	$(LD) $(LDFLAGS) build/test_srfi_135.o -o build/test_srfi_135
-	./build/test_srfi_135
+test_srfi_135: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_srfi_135,lib/text.scm tests/test_srfi_135.scm)
 
 test_gc_ephemeron: $(COMPILER_DEP)
 	@mkdir -p build
@@ -1746,22 +1669,13 @@ test_gc_ephemeron: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_gc_ephemeron.o -o build/test_gc_ephemeron
 	./build/test_gc_ephemeron
 
-test_hashtable: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_hashtable.scm > build/test_hashtable_input.scm
-	$(ULISP_COMPILER) build/test_hashtable_input.scm > build/test_hashtable.s
-	$(AS) $(ASFLAGS) build/test_hashtable.s -o build/test_hashtable.o
-	$(LD) $(LDFLAGS) build/test_hashtable.o -o build/test_hashtable
-	./build/test_hashtable
+test_hashtable: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_hashtable,tests/test_hashtable.scm)
 
-test_letrec_star: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_letrec_star.scm > build/test_letrec_star_input.scm
-	$(ULISP_COMPILER) build/test_letrec_star_input.scm > build/test_letrec_star.s
-	$(AS) $(ASFLAGS) build/test_letrec_star.s -o build/test_letrec_star.o
-	$(LD) $(LDFLAGS) build/test_letrec_star.o -o build/test_letrec_star
-	./build/test_letrec_star
+test_letrec_star: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_letrec_star,tests/test_letrec_star.scm)
 
+# Kept on ULISP_STD_LIBS: ulisp_stdlib.o does not initialize current-output-port parameter cells across separate objects
 test_file_port: $(COMPILER_DEP)
 	@mkdir -p build
 	cat $(ULISP_STD_LIBS) tests/test_file_port.scm > build/test_file_port_input.scm
@@ -1770,14 +1684,10 @@ test_file_port: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_file_port.o -o build/test_file_port
 	./build/test_file_port
 
-test_string_to_number: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_string_to_number.scm > build/test_string_to_number_input.scm
-	$(ULISP_COMPILER) build/test_string_to_number_input.scm > build/test_string_to_number.s
-	$(AS) $(ASFLAGS) build/test_string_to_number.s -o build/test_string_to_number.o
-	$(LD) $(LDFLAGS) build/test_string_to_number.o -o build/test_string_to_number
-	./build/test_string_to_number
+test_string_to_number: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_string_to_number,tests/test_string_to_number.scm)
 
+# Kept on ULISP_STD_LIBS: (!allow-extern #t) emits direct ulisp_fn_* refs for top-level procedure aliases (define my-max max)
 test_max_min: $(COMPILER_DEP)
 	@mkdir -p build
 	cat $(ULISP_STD_LIBS) tests/test_max_min.scm > build/test_max_min_input.scm
@@ -1786,61 +1696,26 @@ test_max_min: $(COMPILER_DEP)
 	$(LD) $(LDFLAGS) build/test_max_min.o -o build/test_max_min
 	./build/test_max_min
 
-test_format: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_format.scm > build/test_format_input.scm
-	$(ULISP_COMPILER) build/test_format_input.scm > build/test_format.s
-	$(AS) $(ASFLAGS) build/test_format.s -o build/test_format.o
-	$(LD) $(LDFLAGS) build/test_format.o -o build/test_format
-	./build/test_format
+test_format: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_format,tests/test_format.scm)
 
-test_sort: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_sort.scm > build/test_sort_input.scm
-	$(ULISP_COMPILER) build/test_sort_input.scm > build/test_sort.s
-	$(AS) $(ASFLAGS) build/test_sort.s -o build/test_sort.o
-	$(LD) $(LDFLAGS) build/test_sort.o -o build/test_sort
-	./build/test_sort
+test_sort: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_sort,tests/test_sort.scm)
 
-test_bignum: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_bignum.scm > build/test_bignum_input.scm
-	$(ULISP_COMPILER) build/test_bignum_input.scm > build/test_bignum.s
-	$(AS) $(ASFLAGS) build/test_bignum.s -o build/test_bignum.o
-	$(LD) $(LDFLAGS) build/test_bignum.o -o build/test_bignum
-	./build/test_bignum
+test_bignum: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_bignum,tests/test_bignum.scm)
 
-test_ieee754: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_ieee754.scm > build/test_ieee754_input.scm
-	$(ULISP_COMPILER) build/test_ieee754_input.scm > build/test_ieee754.s
-	$(AS) $(ASFLAGS) build/test_ieee754.s -o build/test_ieee754.o
-	$(LD) $(LDFLAGS) build/test_ieee754.o -o build/test_ieee754
-	./build/test_ieee754
+test_ieee754: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_ieee754,tests/test_ieee754.scm)
 
-test_printer: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_printer.scm > build/test_printer_input.scm
-	$(ULISP_COMPILER) build/test_printer_input.scm > build/test_printer.s
-	$(AS) $(ASFLAGS) build/test_printer.s -o build/test_printer.o
-	$(LD) $(LDFLAGS) build/test_printer.o -o build/test_printer
-	./build/test_printer
+test_printer: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_printer,tests/test_printer.scm)
 
-test_char: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_char.scm > build/test_char_input.scm
-	$(ULISP_COMPILER) build/test_char_input.scm > build/test_char.s
-	$(AS) $(ASFLAGS) build/test_char.s -o build/test_char.o
-	$(LD) $(LDFLAGS) build/test_char.o -o build/test_char
-	./build/test_char
+test_char: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_char,tests/test_char.scm)
 
-test_process_context: $(COMPILER_DEP)
-	@mkdir -p build
-	cat $(ULISP_STD_LIBS) tests/test_process_context.scm > build/test_process_context_input.scm
-	$(ULISP_COMPILER) build/test_process_context_input.scm > build/test_process_context.s
-	$(AS) $(ASFLAGS) build/test_process_context.s -o build/test_process_context.o
-	$(LD) $(LDFLAGS) build/test_process_context.o -o build/test_process_context
-	./build/test_process_context
+test_process_context: $(COMPILER_DEP) build/ulisp_stdlib.o
+	$(call RUN_AOT_STDLIB_TEST,test_process_context,tests/test_process_context.scm)
 
 test_eval_load_repl: $(COMPILER_DEP)
 	@mkdir -p build

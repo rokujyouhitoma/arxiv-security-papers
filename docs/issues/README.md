@@ -11,14 +11,14 @@
 | **1050** | SysV AMD64 ABI 相互運用ランダム生成クロスリンクテスト (GCC/Clang ↔ `ulisp-cc`) | Feature | New | [1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md](1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md) |
 | **1051** | LIR VM 駆動 EMI (Equivalence Modulo Inputs) ＆ Csmith / YARPGen 差分テストハーネス | Feature | New | [1051-implement-lir-vm-driven-emi-and-csmith-differential-harness.md](1051-implement-lir-vm-driven-emi-and-csmith-differential-harness.md) |
 | **1052** | 複雑アルゴリズム O(V+E) 事後チェッカー 3 点セット (Regalloc / Braun SSA / GC Stackmap) | Feature | New | [1052-implement-post-pass-result-checkers-for-regalloc-ssa-stackmaps.md](1052-implement-post-pass-result-checkers-for-regalloc-ssa-stackmaps.md) |
-| **1055** | AOT テスト 38 ターゲットの事前ビルド済み `build/ulisp_stdlib.o` リンク移行 | Feature | New | [1055-link-precompiled-stdlib-in-aot-test-targets.md](1055-link-precompiled-stdlib-in-aot-test-targets.md) |
-| **1056** | `make -C ulisp test` の自動並列実行 (`-j$(TEST_JOBS)`) ＆ 並列安全一時ファイル分離 | Feature | New | [1056-parallelize-make-ulisp-test-with-auto-jobs.md](1056-parallelize-make-ulisp-test-with-auto-jobs.md) |
-| **1057** | `make -C ulisp test` 配下での重複 `lint_sexpr.py` 呼び出し（26 件）スキップ機構 | Feature | New | [1057-skip-redundant-per-target-lint-sexpr-under-make-test.md](1057-skip-redundant-per-target-lint-sexpr-under-make-test.md) |
+| **1056** | `make -C ulisp test` の自動並列実行 (`-j$(TEST_JOBS)`) ＆ 並列安全一時ファイル分離 | Feature | In Progress | [1056-parallelize-make-ulisp-test-with-auto-jobs.md](1056-parallelize-make-ulisp-test-with-auto-jobs.md) |
+| **1057** | `make -C ulisp test` 配下での重複 `lint_sexpr.py` 呼び出し（26 件）スキップ機構 | Feature | In Progress | [1057-skip-redundant-per-target-lint-sexpr-under-make-test.md](1057-skip-redundant-per-target-lint-sexpr-under-make-test.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1055** | AOT テスト 38 ターゲットの事前ビルド済み `build/ulisp_stdlib.o` リンク移行（**28 ターゲット移行・12.1x 高速化 (`11.77s -> 0.97s`)**, 5 非互換＋5 GC は理由明記の上 `ULISP_STD_LIBS` 維持, 33+5 全 PASS） | Feature | 2026-12-07 | [1055-link-precompiled-stdlib-in-aot-test-targets.md](closed/1055-link-precompiled-stdlib-in-aot-test-targets.md) |
 | **1054** | `RUN_SCHEME` 系テスト 51 スイートの 5 並列 CoW (`sys-fork`) バッチシャード化（**56.60s / 全 51 スイート PASS**, プレリュード 1 回読込・並列 `.sh` 分離・CWE-22/754 保護） | Feature | 2026-12-07 | [1054-batch-run-scheme-test-suites-into-parallel-shards.md](closed/1054-batch-run-scheme-test-suites-into-parallel-shards.md) |
 | **1053** | `--diag-format=sexpr-pretty` 整形診断出力の追加 ＆ Stage 0c 負例テスト診断ノイズ静音化（`test_self_sast` **37/37 PASS**・`test_sast_dast_advanced` **49/49 PASS**・`bootstrap` Stage 0〜3 完全固定点一致） | Feature | 2026-12-07 | [1053-add-sexpr-pretty-diag-format-and-quiet-sast-negative-test-output.md](closed/1053-add-sexpr-pretty-diag-format-and-quiet-sast-negative-test-output.md) |
 | **1049** | 部分評価器 `mix` 等式 ($\llbracket\text{mix}\rrbracket(p, s)(d) = \llbracket p \rrbracket(s, d)$) SRFI 252 プロパティテスト（`test_mix_equation_property` **130 試行 + 負例 10 試行 PASS**, 算術/`if`・`let`・`case`・名前付き`let`・`letrec` 5 系統決定論検証） | Feature | 2026-12-07 | [1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md](closed/1049-implement-srfi-252-property-tests-for-futamura-mix-equation.md) |
