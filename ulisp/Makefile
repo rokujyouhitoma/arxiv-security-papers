@@ -1,4 +1,4 @@
-.PHONY: all test test_fast check_scheme_no_diff test_aot test_jit test_c test_aarch64 test_aarch64_env test_aarch64_qemu test_freestanding bootstrap bootstrap_modular bootstrap_quick quick bootstrap_diagnose test_bootstrap_diagnostics bootstrap_verify clean distclean run_42 run_c_42 core compiler test_nanopass test_passes test_verifier test_lir_verifier test_pass_manager test_pass_manager_cache_invalidation test_profiler test_dataflow test_scope test_runtime test_annotator test_lvn test_rtyper test_contify test_alias_escape test_lir test_lir_suite test_backend test_hierarchical stage1 stage2 stage3 bootstrap_stage1 bootstrap_stage2 bootstrap_stage3 jit bin run_jit bench bench_baseline bench_verify demo \
+.PHONY: all test test_fast check_scheme_no_diff test_scheme_shards test_scheme_shard_1 test_scheme_shard_2 test_scheme_shard_3 test_scheme_shard_4 test_scheme_shard_5 test_c99_e2e_shells test_sh_c99_gnu_ext test_sh_c99_struct_union_layout test_sh_c99_pointers_and_escape test_sh_c99_funcptr_and_switch_cfg test_sh_c99_stdarg test_sh_c99_setjmp_longjmp test_sh_c99_bounds_sanitizer test_sh_c99_floating_point test_sh_sse2_xmm_abi test_sh_c99_e2e test_sh_c99_pch_opt test_sh_elf_static_linker test_aot test_jit test_c test_aarch64 test_aarch64_env test_aarch64_qemu test_freestanding bootstrap bootstrap_modular bootstrap_quick quick bootstrap_diagnose test_bootstrap_diagnostics bootstrap_verify clean distclean run_42 run_c_42 core compiler test_nanopass test_passes test_verifier test_lir_verifier test_pass_manager test_pass_manager_cache_invalidation test_profiler test_dataflow test_scope test_runtime test_annotator test_lvn test_rtyper test_contify test_alias_escape test_lir test_lir_suite test_backend test_hierarchical stage1 stage2 stage3 bootstrap_stage1 bootstrap_stage2 bootstrap_stage3 jit bin run_jit bench bench_baseline bench_verify demo \
         test_delimcc test_tracer test_jit_tracer test_auto_instrument test_jit_annotations test_optimizer test_jit_optimizer test_jit_buffer test_guard_elimination test_bridge test_examples test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_let_syntax test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_r7rs_cond_expand test_r7rs_include_ci test_r7rs_bytevector_ports test_r7rs_time test_srfi_141_division test_srfi_111_boxes test_srfi_145_assume test_srfi_64 test_srfi_78 test_srfi_252 test_bignum test_ieee754 test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats \
         test_split_link test_incremental test_differential_elf test_builtin_as test_builtin_ld test_onestep_compile lint_sexpr test_lint_sexpr test_reader_eof test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_context_switch_aarch64 test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_concurrency_ci test_concurrency_stress test_pass_split_planes test_pass_check_affine test_pass_fbip test_pass_inline_hotpath test_pass_inject_safepoints test_nanopass_source_span test_diagnostic_reporter test_eval_in_language test_stage_dict test_psds_provenance test_eval_in_stage test_single_source_oracle test_bta_lattice test_speculative_trap_demotion test_csp_boundary_validator test_specialization_widening test_nanopass_stagepoly_lang test_stage_poly_lower test_grammar_conformance_assertion test_stage_oracle test_residual_contification test_freeze_graph_rodata test_dataplane_tag_stripping test_futamura_projection test_case_a_compositional_eval test_case_b_meta_tracing_jit_eval test_case_c_offline_futamura_cogen test_quadruple_futamura_oracle test_futamura_triad_security test_compile_and_go_interp test_residual_anf_to_lir test_self_hosting_fixed_point test_typed_lir test_braun_ssa_arbitrary_cfg test_loop_unswitch_bce test_lir_overflow_and_unsigned test_sysv_abi_calls test_elf_sections_and_reloc test_fuzz_lir test_lir_interpreter test_lir_semantics test_pass_vm_tv test_self_sast test_lir_dialect_separation test_parallel_move_resolver test_value_representation test_scope_and_binding test_inline_asm test_ir_serialization test_workbench_frame test_workbench_tagging test_workbench_cogen \
         test_workbench_dwarf test_workbench_cti_ql_e2e \
@@ -3001,7 +3001,135 @@ test_fast:
 	@$(MAKE) --no-print-directory test_runtime test_in_memory_pipeline
 	@echo "[PASS] make test_fast completed successfully."
 
-test: verify_zero_gauche test_lint_sexpr test_r7rs_traceability test_cli_diagnostics test_reader_eof test_peg test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_elf_static_linker test_passes test_pass_manager test_pass_manager_cache_invalidation test_pass_split_planes test_pass_check_affine test_pass_fbip test_pass_inline_hotpath test_pass_inject_safepoints test_nanopass_source_span test_diagnostic_reporter test_profiler test_dataflow test_scope test_scope_and_binding test_include_source_loc test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_annotator test_rtyper test_lir test_sysv_abi_calls test_elf_sections_and_reloc test_fuzz_lir test_lir_interpreter test_lir_semantics test_pass_vm_tv test_self_sast test_proof_dsl test_self_dast_smoke test_lir_dialect_separation test_parallel_move_resolver test_hot_cold_block_splitting test_general_inliner_fixpoint test_0cfa_devirt_monomorph test_value_representation test_inline_asm test_ir_serialization test_aarch64 test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot test_in_memory_pipeline
+test_scheme_shard_1: build/compiler_passes.scm $(PASS_COMMON) test_all_passes
+	@mkdir -p build
+	@$(RUN_SCHEME) scripts/run_scheme_shard.scm --name S1-BaseA \
+		--prelude build/compiler_passes.scm $(PASS_COMMON) \
+		--tests tests/test_passes.scm \
+		        tests/test_pass_manager.scm \
+		        tests/test_pass_manager_cache_invalidation.scm \
+		        tests/test_nanopass_source_span.scm \
+		        tests/test_diagnostic_reporter.scm \
+		        tests/test_dataflow.scm \
+		        tests/test_scope.scm
+
+test_scheme_shard_2: build/compiler_passes.scm $(PASS_COMMON)
+	@mkdir -p build
+	@$(RUN_SCHEME) scripts/run_scheme_shard.scm --name S2-BaseB \
+		--prelude build/compiler_passes.scm $(PASS_COMMON) \
+		--tests tests/test_scope_and_binding.scm \
+		        tests/test_include_source_loc.scm \
+		        tests/passes/test_annotator.scm \
+		        tests/passes/test_rtyper.scm \
+		        tests/passes/test_lir.scm \
+		        tests/test_sysv_abi_calls.scm \
+		        tests/test_elf_sections_and_reloc.scm \
+		        tests/test_self_sast.scm \
+		        tests/test_general_inliner_fixpoint.scm \
+		        tests/test_0cfa_devirt_monomorph.scm \
+		        tests/test_backend_aarch64.scm
+
+test_scheme_shard_3: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/shrinker.scm
+	@mkdir -p build
+	@$(RUN_SCHEME) scripts/run_scheme_shard.scm --name S3-LIR-C99 \
+		--prelude build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) \
+		          $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/shrinker.scm \
+		--tests tests/test_lir_semantics.scm \
+		        tests/test_lir_dialect_separation.scm \
+		        tests/test_hot_cold_block_splitting.scm \
+		        tests/test_value_representation.scm \
+		        tests/test_inline_asm.scm \
+		        tests/test_ir_serialization.scm \
+		        tests/test_c99_lexer.scm \
+		        tests/test_c99_preprocessor.scm \
+		        tests/test_c99_parser.scm \
+		        tests/test_c99_int_lowering.scm \
+		        tests/test_pass_vm_tv.scm \
+		        tests/test_proof_dsl.scm \
+		        tests/test_c99_lir_vm_checked.scm \
+		        tests/test_c99_lua_idioms.scm \
+		        tests/test_c_ddc_determinism.scm \
+		        tests/test_self_dast.scm
+
+test_scheme_shard_4: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm
+	@mkdir -p build
+	@$(RUN_SCHEME) scripts/run_scheme_shard.scm --name S4-C99-E2E \
+		--prelude build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) \
+		          $(C99_FRONTEND_SOURCES) driver/c_driver.scm \
+		--tests tests/test_c99_gnu_ext.scm \
+		        tests/test_c99_struct_union_layout.scm \
+		        tests/test_c99_pointers_and_escape.scm \
+		        tests/test_c99_funcptr_and_switch_cfg.scm \
+		        tests/test_c99_stdarg.scm \
+		        tests/test_c99_setjmp_longjmp.scm \
+		        tests/test_c99_bounds_sanitizer.scm \
+		        tests/test_c99_floating_point.scm \
+		        tests/test_sse2_xmm_abi.scm \
+		        tests/test_c99_e2e_hello.scm \
+		        tests/test_c99_pch_and_opt.scm \
+		        tests/test_elf_static_linker.scm
+
+test_scheme_shard_5: build/compiler_passes.scm $(PASS_COMMON) \
+                     lib/ulisp/concurrency/passes/pass_split_planes.scm \
+                     lib/ulisp/concurrency/passes/pass_check_affine.scm \
+                     lib/ulisp/concurrency/passes/pass_fbip.scm \
+                     lib/ulisp/concurrency/passes/pass_inline_hotpath.scm \
+                     lib/ulisp/concurrency/passes/pass_inject_safepoints.scm
+	@mkdir -p build
+	@$(RUN_SCHEME) scripts/run_scheme_shard.scm --name S5-Concurrency \
+		--prelude build/compiler_passes.scm $(PASS_COMMON) \
+		          lib/ulisp/concurrency/passes/pass_split_planes.scm \
+		          lib/ulisp/concurrency/passes/pass_check_affine.scm \
+		          lib/ulisp/concurrency/passes/pass_fbip.scm \
+		          lib/ulisp/concurrency/passes/pass_inline_hotpath.scm \
+		          lib/ulisp/concurrency/passes/pass_inject_safepoints.scm \
+		--tests $(ROOT_DIR)/tests/concurrency/test_pass_split_planes.scm \
+		        $(ROOT_DIR)/tests/concurrency/test_pass_check_affine.scm \
+		        $(ROOT_DIR)/tests/concurrency/test_pass_fbip.scm \
+		        $(ROOT_DIR)/tests/concurrency/test_pass_inline_hotpath.scm \
+		        $(ROOT_DIR)/tests/concurrency/test_pass_inject_safepoints.scm
+
+test_scheme_shards: test_scheme_shard_1 test_scheme_shard_2 test_scheme_shard_3 test_scheme_shard_4 test_scheme_shard_5
+
+test_sh_c99_gnu_ext: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_gnu_ext.sh
+
+test_sh_c99_struct_union_layout: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_struct_union_layout.sh
+
+test_sh_c99_pointers_and_escape: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_pointers_and_escape.sh
+
+test_sh_c99_funcptr_and_switch_cfg: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_funcptr_and_switch_cfg.sh
+
+test_sh_c99_stdarg: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_stdarg.sh
+
+test_sh_c99_setjmp_longjmp: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_setjmp_longjmp.sh
+
+test_sh_c99_bounds_sanitizer: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_bounds_sanitizer.sh
+
+test_sh_c99_floating_point: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_floating_point.sh
+
+test_sh_sse2_xmm_abi: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_sse2_xmm_abi.sh
+
+test_sh_c99_e2e: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_e2e_hello.sh
+
+test_sh_c99_pch_opt: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_pch_and_opt.sh
+
+test_sh_elf_static_linker: test_scheme_shard_4
+	@USE_GOSH="$(USE_GOSH)" bash tests/test_elf_static_linker.sh
+
+test_c99_e2e_shells: test_sh_c99_gnu_ext test_sh_c99_struct_union_layout test_sh_c99_pointers_and_escape test_sh_c99_funcptr_and_switch_cfg test_sh_c99_stdarg test_sh_c99_setjmp_longjmp test_sh_c99_bounds_sanitizer test_sh_c99_floating_point test_sh_sse2_xmm_abi test_sh_c99_e2e test_sh_c99_pch_opt test_sh_elf_static_linker
+
+test: verify_zero_gauche test_lint_sexpr test_r7rs_traceability test_cli_diagnostics test_reader_eof test_peg test_fuzz_xmm_float test_c99_stdlib_headers test_scheme_shards test_c99_e2e_shells test_parallel_move_resolver test_profiler test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_fuzz_lir test_lir_interpreter test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot test_in_memory_pipeline
 
 clean:
 	rm -f tmp tmp_bin *.s *.o *.log
