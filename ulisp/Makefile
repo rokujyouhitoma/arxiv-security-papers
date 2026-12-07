@@ -210,8 +210,13 @@ build/compiler_passes.scm: $(PASSES_LIB)
 	@$(PYTHON) scripts/lint_sexpr.py $(PASSES_LIB)
 	cat $^ > $@
 
+SKIP_PER_TEST_LINT ?= 0
+define LINT_SEXPR_CHECK
+	@if [ "$(SKIP_PER_TEST_LINT)" != "1" ]; then $(PYTHON) scripts/lint_sexpr.py $(1); fi
+endef
+
 lint_sexpr:
-	@$(PYTHON) scripts/lint_sexpr.py $(PASSES) workbench/scheme_interp.scm tests/test_scheme_subset_interp.scm tests/test_case_a_compositional_eval.scm jit/case_b_eval.scm tests/test_case_b_meta_tracing_jit_eval.scm tests/test_case_c_offline_futamura_cogen.scm tests/test_quadruple_futamura_oracle.scm tests/test_futamura_triad_security.scm driver/compile_and_go.scm driver/cng_aot_stubs.scm driver/jit.scm tests/test_compile_and_go_interp.scm $(ULISP_STD_LIBS) $(ULISP_LARGE_LIBS) $(C99_FRONTEND_SOURCES) c_driver_entry.scm compiler/c_driver_module_header.scm $(PEG_SOURCES) frontend_c/generated_c99_parser.scm scripts/generate_spec_lir.scm lib/ulisp/proof/proof.sld tests/test_proof_dsl.scm tests/test_proof_equiv_v2.scm tests/test_proof_compiler_contracts.scm tests/test_lir_semantics.scm tests/test_pass_vm_tv.scm tests/test_self_sast.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm tests/test_sast_dast_advanced.scm tests/test_peg_self_hosting.scm tests/test_peg_emit_scheme.scm tests/test_futamura_projection.scm tests/passes/common.scm tests/test_numeric_tower.scm tests/test_aarch64_qemu_smoke.scm lib/srfi/1.sld lib/scheme/list.sld tests/test_srfi1.scm lib/srfi/133.sld lib/srfi/133.scm lib/scheme/vector.sld tests/test_srfi_133.scm lib/srfi/151.sld lib/scheme/bitwise.sld tests/test_srfi_151.scm lib/fixnum.scm lib/srfi/143.sld lib/scheme/fixnum.sld tests/test_srfi_143.scm lib/srfi/8.sld lib/srfi/26.sld lib/srfi/31.sld lib/srfi/2.sld lib/srfi/61.sld tests/test_yellow_docket_macros.scm lib/regex.scm lib/srfi/115.sld lib/scheme/regex.sld tests/test_srfi_115.scm lib/json.scm lib/srfi/180.sld lib/scheme/json.sld tests/test_srfi_180.scm lib/flexvector.scm lib/srfi/214.sld lib/scheme/flexvector.sld tests/test_srfi_214.scm lib/maybe.scm lib/srfi/189.sld lib/scheme/maybe.sld tests/test_srfi_189.scm lib/srfi/101.sld lib/scheme/rlist.sld tests/test_srfi_101.scm lib/srfi/135.sld lib/scheme/text.sld tests/test_srfi_135.scm lib/ephemeron.scm lib/srfi/124.sld lib/scheme/ephemeron.sld tests/test_gc_ephemeron.scm lib/srfi/64.sld tests/test_srfi_64.scm lib/srfi/78.sld tests/test_srfi_78.scm lib/srfi/252.sld tests/test_srfi_252.scm lib/srfi/69.sld lib/srfi/125.sld lib/scheme/hash-table.sld tests/test_hashtable.scm lib/scheme/file.sld tests/test_file_port.scm tests/test_string_to_number.scm tests/test_max_min.scm lib/srfi/28.sld lib/srfi/48.sld lib/scheme/format.sld tests/test_format.scm lib/srfi/132.sld lib/srfi/95.sld lib/scheme/sort.sld tests/test_sort.scm lib/scheme/write.sld tests/test_printer.scm runtime/concurrency/arena.scm lib/ulisp/concurrency/arena.sld $(ROOT_DIR)/tests/concurrency/test_arena.scm runtime/concurrency/atomic.scm lib/ulisp/concurrency/atomic.sld $(ROOT_DIR)/tests/concurrency/test_atomic.scm runtime/concurrency/queue.scm lib/ulisp/concurrency/queue.sld $(ROOT_DIR)/tests/concurrency/test_queue.scm runtime/concurrency/channel.scm lib/ulisp/concurrency/channel.sld $(ROOT_DIR)/tests/concurrency/test_channel.scm runtime/concurrency/boundary.scm lib/ulisp/concurrency/boundary.sld $(ROOT_DIR)/tests/concurrency/test_boundary.scm runtime/concurrency/epoch.scm lib/ulisp/concurrency/epoch.sld $(ROOT_DIR)/tests/concurrency/test_epoch.scm runtime/concurrency/context.scm lib/ulisp/concurrency/context.sld $(ROOT_DIR)/tests/concurrency/test_context_switch.scm $(ROOT_DIR)/tests/concurrency/test_context_switch_aarch64.scm runtime/concurrency/deque.scm lib/ulisp/concurrency/deque.sld runtime/concurrency/futex.scm lib/ulisp/concurrency/futex.sld $(ROOT_DIR)/tests/concurrency/test_futex.scm runtime/concurrency/registry.scm lib/ulisp/concurrency/registry.sld $(ROOT_DIR)/tests/concurrency/test_registry.scm runtime/concurrency/crash_logger.scm lib/ulisp/concurrency/crash_logger.sld $(ROOT_DIR)/tests/concurrency/test_crash_logger.scm runtime/concurrency/io_uring.scm lib/ulisp/concurrency/io_uring.sld $(ROOT_DIR)/tests/concurrency/test_io_uring.scm runtime/concurrency/io_kqueue.scm lib/ulisp/concurrency/io_kqueue.sld runtime/concurrency/osal.scm lib/ulisp/concurrency/osal.sld $(ROOT_DIR)/tests/concurrency/test_concurrency_osal.scm runtime/concurrency/scheduler.scm lib/ulisp/concurrency/scheduler.sld $(ROOT_DIR)/tests/concurrency/test_scheduler.scm runtime/concurrency/preempt.scm lib/ulisp/concurrency/preempt.sld $(ROOT_DIR)/tests/concurrency/test_preemption.scm runtime/concurrency/eval_adapter.scm lib/ulisp/concurrency/eval_adapter.sld $(ROOT_DIR)/tests/concurrency/test_eval_adapter.scm $(ROOT_DIR)/tests/concurrency/concurrency_harness.scm lib/ulisp/concurrency/passes/pass_split_planes.scm lib/ulisp/concurrency/passes/split_planes.sld $(ROOT_DIR)/tests/concurrency/test_pass_split_planes.scm lib/ulisp/concurrency/passes/pass_check_affine.scm lib/ulisp/concurrency/passes/check_affine.sld $(ROOT_DIR)/tests/concurrency/test_pass_check_affine.scm lib/ulisp/concurrency/passes/pass_fbip.scm lib/ulisp/concurrency/passes/fbip.sld $(ROOT_DIR)/tests/concurrency/test_pass_fbip.scm lib/ulisp/concurrency/passes/pass_inline_hotpath.scm lib/ulisp/concurrency/passes/inline_hotpath.sld $(ROOT_DIR)/tests/concurrency/test_pass_inline_hotpath.scm lib/ulisp/concurrency/passes/pass_inject_safepoints.scm lib/ulisp/concurrency/passes/inject_safepoints.sld $(ROOT_DIR)/tests/concurrency/test_pass_inject_safepoints.scm $(ROOT_DIR)/benchmarks/concurrency/bench_microtasks.scm $(ROOT_DIR)/benchmarks/concurrency/bench_latency_under_gc.scm
+	@$(PYTHON) scripts/lint_sexpr.py $(PASSES) workbench/scheme_interp.scm tests/test_scheme_subset_interp.scm tests/test_case_a_compositional_eval.scm jit/case_b_eval.scm tests/test_case_b_meta_tracing_jit_eval.scm tests/test_case_c_offline_futamura_cogen.scm tests/test_quadruple_futamura_oracle.scm tests/test_futamura_triad_security.scm driver/compile_and_go.scm driver/cng_aot_stubs.scm driver/jit.scm tests/test_compile_and_go_interp.scm $(ULISP_STD_LIBS) $(ULISP_LARGE_LIBS) $(C99_FRONTEND_SOURCES) c_driver_entry.scm compiler/c_driver_module_header.scm $(PEG_SOURCES) frontend_c/generated_c99_parser.scm scripts/generate_spec_lir.scm lib/ulisp/proof/proof.sld tests/test_proof_dsl.scm tests/test_proof_equiv_v2.scm tests/test_proof_compiler_contracts.scm tests/test_lir_semantics.scm tests/test_pass_vm_tv.scm tests/test_self_sast.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm tests/test_sast_dast_advanced.scm tests/test_peg_self_hosting.scm tests/test_peg_emit_scheme.scm tests/test_futamura_projection.scm tests/passes/common.scm tests/test_numeric_tower.scm tests/test_aarch64_qemu_smoke.scm lib/srfi/1.sld lib/scheme/list.sld tests/test_srfi1.scm lib/srfi/133.sld lib/srfi/133.scm lib/scheme/vector.sld tests/test_srfi_133.scm lib/srfi/151.sld lib/scheme/bitwise.sld tests/test_srfi_151.scm lib/fixnum.scm lib/srfi/143.sld lib/scheme/fixnum.sld tests/test_srfi_143.scm lib/srfi/8.sld lib/srfi/26.sld lib/srfi/31.sld lib/srfi/2.sld lib/srfi/61.sld tests/test_yellow_docket_macros.scm lib/regex.scm lib/srfi/115.sld lib/scheme/regex.sld tests/test_srfi_115.scm lib/json.scm lib/srfi/180.sld lib/scheme/json.sld tests/test_srfi_180.scm lib/flexvector.scm lib/srfi/214.sld lib/scheme/flexvector.sld tests/test_srfi_214.scm lib/maybe.scm lib/srfi/189.sld lib/scheme/maybe.sld tests/test_srfi_189.scm lib/srfi/101.sld lib/scheme/rlist.sld tests/test_srfi_101.scm lib/srfi/135.sld lib/scheme/text.sld tests/test_srfi_135.scm lib/ephemeron.scm lib/srfi/124.sld lib/scheme/ephemeron.sld tests/test_gc_ephemeron.scm lib/srfi/64.sld tests/test_srfi_64.scm lib/srfi/78.sld tests/test_srfi_78.scm lib/srfi/252.sld tests/test_srfi_252.scm lib/srfi/69.sld lib/srfi/125.sld lib/scheme/hash-table.sld tests/test_hashtable.scm lib/scheme/file.sld tests/test_file_port.scm tests/test_string_to_number.scm tests/test_max_min.scm lib/srfi/28.sld lib/srfi/48.sld lib/scheme/format.sld tests/test_format.scm lib/srfi/132.sld lib/srfi/95.sld lib/scheme/sort.sld tests/test_sort.scm lib/scheme/write.sld tests/test_printer.scm runtime/concurrency/arena.scm lib/ulisp/concurrency/arena.sld $(ROOT_DIR)/tests/concurrency/test_arena.scm runtime/concurrency/atomic.scm lib/ulisp/concurrency/atomic.sld $(ROOT_DIR)/tests/concurrency/test_atomic.scm runtime/concurrency/queue.scm lib/ulisp/concurrency/queue.sld $(ROOT_DIR)/tests/concurrency/test_queue.scm runtime/concurrency/channel.scm lib/ulisp/concurrency/channel.sld $(ROOT_DIR)/tests/concurrency/test_channel.scm runtime/concurrency/boundary.scm lib/ulisp/concurrency/boundary.sld $(ROOT_DIR)/tests/concurrency/test_boundary.scm runtime/concurrency/epoch.scm lib/ulisp/concurrency/epoch.sld $(ROOT_DIR)/tests/concurrency/test_epoch.scm runtime/concurrency/context.scm lib/ulisp/concurrency/context.sld $(ROOT_DIR)/tests/concurrency/test_context_switch.scm $(ROOT_DIR)/tests/concurrency/test_context_switch_aarch64.scm runtime/concurrency/deque.scm lib/ulisp/concurrency/deque.sld runtime/concurrency/futex.scm lib/ulisp/concurrency/futex.sld $(ROOT_DIR)/tests/concurrency/test_futex.scm runtime/concurrency/registry.scm lib/ulisp/concurrency/registry.sld $(ROOT_DIR)/tests/concurrency/test_registry.scm runtime/concurrency/crash_logger.scm lib/ulisp/concurrency/crash_logger.sld $(ROOT_DIR)/tests/concurrency/test_crash_logger.scm runtime/concurrency/io_uring.scm lib/ulisp/concurrency/io_uring.sld $(ROOT_DIR)/tests/concurrency/test_io_uring.scm runtime/concurrency/io_kqueue.scm lib/ulisp/concurrency/io_kqueue.sld runtime/concurrency/osal.scm lib/ulisp/concurrency/osal.sld $(ROOT_DIR)/tests/concurrency/test_concurrency_osal.scm runtime/concurrency/scheduler.scm lib/ulisp/concurrency/scheduler.sld $(ROOT_DIR)/tests/concurrency/test_scheduler.scm runtime/concurrency/preempt.scm lib/ulisp/concurrency/preempt.sld $(ROOT_DIR)/tests/concurrency/test_preemption.scm runtime/concurrency/eval_adapter.scm lib/ulisp/concurrency/eval_adapter.sld $(ROOT_DIR)/tests/concurrency/test_eval_adapter.scm $(ROOT_DIR)/tests/concurrency/concurrency_harness.scm lib/ulisp/concurrency/passes/pass_split_planes.scm lib/ulisp/concurrency/passes/split_planes.sld $(ROOT_DIR)/tests/concurrency/test_pass_split_planes.scm lib/ulisp/concurrency/passes/pass_check_affine.scm lib/ulisp/concurrency/passes/check_affine.sld $(ROOT_DIR)/tests/concurrency/test_pass_check_affine.scm lib/ulisp/concurrency/passes/pass_fbip.scm lib/ulisp/concurrency/passes/fbip.sld $(ROOT_DIR)/tests/concurrency/test_pass_fbip.scm lib/ulisp/concurrency/passes/pass_inline_hotpath.scm lib/ulisp/concurrency/passes/inline_hotpath.sld $(ROOT_DIR)/tests/concurrency/test_pass_inline_hotpath.scm lib/ulisp/concurrency/passes/pass_inject_safepoints.scm lib/ulisp/concurrency/passes/inject_safepoints.sld $(ROOT_DIR)/tests/concurrency/test_pass_inject_safepoints.scm $(ROOT_DIR)/benchmarks/concurrency/bench_microtasks.scm $(ROOT_DIR)/benchmarks/concurrency/bench_latency_under_gc.scm axiom/equiv/prefilter.scm compiler/module_header.scm driver/c_driver.scm vm/lir_interpreter.scm tests/fuzz_xmm_float_gen.scm tests/test_0cfa_devirt_monomorph.scm tests/test_analyze_diff.scm tests/test_axiom_bv_solver.scm tests/test_axiom_equiv_of_meets.scm tests/test_axiom_kernel.scm tests/test_axiom_prefilter.scm tests/test_axiom_security_check.scm tests/test_axiom_simulation.scm tests/test_axiom_superopt_pipeline.scm tests/test_axiom_typed_lir.scm tests/test_c99_bounds_sanitizer.scm tests/test_c99_e2e_hello.scm tests/test_c99_floating_point.scm tests/test_c99_funcptr_and_switch_cfg.scm tests/test_c99_gnu_ext.scm tests/test_c99_lir_vm_checked.scm tests/test_c99_lua_idioms.scm tests/test_c99_pch_and_opt.scm tests/test_c99_pointers_and_escape.scm tests/test_c99_setjmp_longjmp.scm tests/test_c99_stdarg.scm tests/test_c99_struct_union_layout.scm tests/test_c_ddc_determinism.scm tests/test_elf_static_linker.scm tests/test_general_inliner_fixpoint.scm tests/test_hot_cold_block_splitting.scm tests/test_mix_equation_property.scm tests/test_parallel_move_resolver.scm tests/test_peephole_exhaustive.scm tests/test_sse2_xmm_abi.scm tests/test_verify_text.scm
 
 test_lint_sexpr:
 	@$(PYTHON) tests/test_lint_sexpr.py
@@ -745,7 +750,7 @@ test_builtin_ld: build/scheme-stage1 build/ulisp_stdlib.o
 
 test_elf_static_linker: build/compiler_passes.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_elf_static_linker.scm tests/test_elf_static_linker.sh
 	@mkdir -p build/test_elf_static_linker
-	@$(PYTHON) scripts/lint_sexpr.py backend/elf64_builder.scm backend/144_backend_x86_elf.scm compiler/driver.scm driver/c_driver.scm tests/test_elf_static_linker.scm
+	$(call LINT_SEXPR_CHECK,backend/elf64_builder.scm backend/144_backend_x86_elf.scm compiler/driver.scm driver/c_driver.scm tests/test_elf_static_linker.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_elf_static_linker.scm > build/test_elf_static_linker_runner.scm
 	@$(RUN_SCHEME) build/test_elf_static_linker_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_elf_static_linker.sh
@@ -934,13 +939,13 @@ test_stage_oracle: build/compiler_passes.scm $(PASS_COMMON)
 
 test_self_dast_smoke: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm
+	$(call LINT_SEXPR_CHECK,peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm > build/test_self_dast_runner.scm
 	@$(RUN_SCHEME) build/test_self_dast_runner.scm
 
 fuzz_self_dast_deep: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm
+	$(call LINT_SEXPR_CHECK,peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/shrinker.scm tests/test_self_dast.scm > build/test_self_dast_runner.scm
 	@ULISP_DAST_DEEP=1 $(RUN_SCHEME) build/test_self_dast_runner.scm
 
@@ -1131,70 +1136,70 @@ C99_FRONTEND_SOURCES = $(PEG_SOURCES) lib/c_runtime_builtins.scm runtime/c99_fas
 
 test_c99_struct_union_layout: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_struct_union_layout.scm tests/test_c99_struct_union_layout.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/type_layout.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_struct_union_layout.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/type_layout.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_struct_union_layout.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_struct_union_layout.scm > build/test_c99_struct_union_layout_runner.scm
 	@$(RUN_SCHEME) build/test_c99_struct_union_layout_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_struct_union_layout.sh
 
 test_c99_pointers_and_escape: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_pointers_and_escape.scm tests/test_c99_pointers_and_escape.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_pointers_and_escape.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_pointers_and_escape.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_pointers_and_escape.scm > build/test_c99_pointers_and_escape_runner.scm
 	@$(RUN_SCHEME) build/test_c99_pointers_and_escape_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_pointers_and_escape.sh
 
 test_c99_funcptr_and_switch_cfg: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_funcptr_and_switch_cfg.scm tests/test_c99_funcptr_and_switch_cfg.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_funcptr_and_switch_cfg.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_funcptr_and_switch_cfg.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_funcptr_and_switch_cfg.scm > build/test_c99_funcptr_and_switch_cfg_runner.scm
 	@$(RUN_SCHEME) build/test_c99_funcptr_and_switch_cfg_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_funcptr_and_switch_cfg.sh
 
 test_c99_stdarg: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_stdarg.scm tests/test_c99_stdarg.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm compiler/calling_convention.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_stdarg.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/c_lang.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm compiler/calling_convention.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_stdarg.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_stdarg.scm > build/test_c99_stdarg_runner.scm
 	@$(RUN_SCHEME) build/test_c99_stdarg_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_stdarg.sh
 
 test_c99_setjmp_longjmp: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_setjmp_longjmp.scm tests/test_c99_setjmp_longjmp.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lib/c_runtime_builtins.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_setjmp_longjmp.scm
+	$(call LINT_SEXPR_CHECK,lib/c_runtime_builtins.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_setjmp_longjmp.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_setjmp_longjmp.scm > build/test_c99_setjmp_longjmp_runner.scm
 	@$(RUN_SCHEME) build/test_c99_setjmp_longjmp_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_setjmp_longjmp.sh
 
 test_c99_bounds_sanitizer: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_bounds_sanitizer.scm tests/test_c99_bounds_sanitizer.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lib/c_runtime_builtins.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_bounds_sanitizer.scm
+	$(call LINT_SEXPR_CHECK,lib/c_runtime_builtins.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_c99_bounds_sanitizer.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_bounds_sanitizer.scm > build/test_c99_bounds_sanitizer_runner.scm
 	@$(RUN_SCHEME) build/test_c99_bounds_sanitizer_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_bounds_sanitizer.sh
 
 test_c99_lir_vm_checked: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_lir_vm_checked.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py vm/lir_interpreter.scm driver/c_driver.scm compiler/c_driver_module_header.scm tests/test_c99_lir_vm_checked.scm
+	$(call LINT_SEXPR_CHECK,vm/lir_interpreter.scm driver/c_driver.scm compiler/c_driver_module_header.scm tests/test_c99_lir_vm_checked.scm)
 	@printf ';; Host Gauche compatibility shim for process-exec (Issue #943)\n(cond-expand\n  (gauche\n   (define (process-exec argv)\n     (let ((p (run-process argv :wait #t)))\n       (sys-wait-exit-status (process-exit-status p)))))\n  (else))\n' > build/test_c99_lir_vm_checked_runner.scm
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_lir_vm_checked.scm >> build/test_c99_lir_vm_checked_runner.scm
 	@$(RUN_SCHEME) build/test_c99_lir_vm_checked_runner.scm
 
 test_c99_floating_point: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_floating_point.scm tests/test_c99_floating_point.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/float_ieee754.scm frontend_c/lexer.scm frontend_c/type_layout.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm compiler/nanopass_meta.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_floating_point.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/float_ieee754.scm frontend_c/lexer.scm frontend_c/type_layout.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm lir/lir_lang.scm lir/lir_verifier.scm lir/lir_parallel_move.scm compiler/nanopass_meta.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/150_backend_aarch64.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/test_c99_floating_point.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_floating_point.scm > build/test_c99_floating_point_runner.scm
 	@$(RUN_SCHEME) build/test_c99_floating_point_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_floating_point.sh
 
 test_sse2_xmm_abi: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_sse2_xmm_abi.scm tests/test_sse2_xmm_abi.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/preprocessor.scm frontend_c/type_layout.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_sse2_xmm_abi.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/preprocessor.scm frontend_c/type_layout.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/160_backend_c.scm vm/lir_interpreter.scm driver/c_driver.scm tests/test_sse2_xmm_abi.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_sse2_xmm_abi.scm > build/test_sse2_xmm_abi_runner.scm
 	@$(RUN_SCHEME) build/test_sse2_xmm_abi_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_sse2_xmm_abi.sh
 
 test_fuzz_xmm_float: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/fuzz_xmm_float_gen.scm tests/test_fuzz_xmm_float.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/fuzz_xmm_float_gen.scm
+	$(call LINT_SEXPR_CHECK,backend/140a_x86_isel.scm backend/140c_x86_layout.scm backend/140d_x86_emit.scm backend/140e_x86_runtime_stubs.scm backend/140_backend_x86_64.scm backend/144a_x86_assembler.scm backend/160_backend_c.scm vm/lir_interpreter.scm tests/fuzz_xmm_float_gen.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/fuzz_xmm_float_gen.scm > build/fuzz_xmm_float_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_fuzz_xmm_float.sh
 
@@ -1208,14 +1213,14 @@ build/c_driver_runner.scm: build/compiler_passes.scm vm/lir_interpreter.scm $(C9
 
 test_c99_e2e: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_e2e_hello.scm tests/test_c99_e2e_hello.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py driver/c_driver.scm tests/test_c99_e2e_hello.scm
+	$(call LINT_SEXPR_CHECK,driver/c_driver.scm tests/test_c99_e2e_hello.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_e2e_hello.scm > build/test_c99_e2e_runner.scm
 	@$(RUN_SCHEME) build/test_c99_e2e_runner.scm
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_c99_e2e_hello.sh
 
 test_c99_gnu_ext: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_gnu_ext.scm tests/test_c99_gnu_ext.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_gnu_ext.scm
+	$(call LINT_SEXPR_CHECK,frontend_c/c_lang.scm frontend_c/parser.scm frontend_c/preprocessor.scm frontend_c/sema.scm frontend_c/c99_lower_mir.scm frontend_c/c99_lower_abi.scm frontend_c/c99_lower_inline_asm.scm frontend_c/lower_to_lir.scm tests/test_c99_gnu_ext.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_gnu_ext.scm > build/test_c99_gnu_ext_runner.scm
 	@$(RUN_SCHEME) build/test_c99_gnu_ext_runner.scm
 	@chmod +x tests/test_c99_gnu_ext.sh
@@ -1227,13 +1232,13 @@ test_c99_stdlib_headers: build/c_driver_runner.scm tests/test_c99_stdlib_headers
 
 test_c99_lua_idioms: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_lua_idioms.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py driver/c_driver.scm tests/test_c99_lua_idioms.scm
+	$(call LINT_SEXPR_CHECK,driver/c_driver.scm tests/test_c99_lua_idioms.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_lua_idioms.scm > build/test_c99_lua_idioms_runner.scm
 	@$(RUN_SCHEME) build/test_c99_lua_idioms_runner.scm
 
 test_c99_pch_opt: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm build/c_driver_runner.scm tests/test_c99_pch_and_opt.scm tests/test_c99_pch_and_opt.sh
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/sbi.scm compiler/pass_manager.scm lir/128_lir_branch_fusion.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm frontend_c/type_layout.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm driver/c_driver.scm tests/test_c99_pch_and_opt.scm
+	$(call LINT_SEXPR_CHECK,compiler/sbi.scm compiler/pass_manager.scm lir/128_lir_branch_fusion.scm lir/lir_parallel_move.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm frontend_c/type_layout.scm frontend_c/preprocessor.scm frontend_c/parser.scm frontend_c/sema.scm driver/c_driver.scm tests/test_c99_pch_and_opt.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c99_pch_and_opt.scm > build/test_c99_pch_opt_runner.scm
 	@$(RUN_SCHEME) build/test_c99_pch_opt_runner.scm
 	@chmod +x tests/test_c99_pch_and_opt.sh
@@ -1241,7 +1246,7 @@ test_c99_pch_opt: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON
 
 test_c_ddc_unit: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c_ddc_determinism.scm
 	@mkdir -p build/test_c_ddc/dir_a/out1 build/test_c_ddc/dir_a/out2 build/test_c_ddc/dir_b
-	@$(PYTHON) scripts/lint_sexpr.py backend/144a_x86_assembler.scm backend/elf64_builder.scm frontend_c/preprocessor.scm driver/c_driver.scm tests/test_c_ddc_determinism.scm
+	$(call LINT_SEXPR_CHECK,backend/144a_x86_assembler.scm backend/elf64_builder.scm frontend_c/preprocessor.scm driver/c_driver.scm tests/test_c_ddc_determinism.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm tests/test_c_ddc_determinism.scm > build/test_c_ddc_determinism_runner.scm
 	@$(RUN_SCHEME) build/test_c_ddc_determinism_runner.scm
 
@@ -1325,25 +1330,25 @@ test_lir_interpreter: lir/lir_semantics.scm vm/lir_interpreter.scm $(PASS_COMMON
 
 test_lir_semantics: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_lir_semantics.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lir/lir_semantics.scm tests/test_lir_semantics.scm
+	$(call LINT_SEXPR_CHECK,lir/lir_semantics.scm tests/test_lir_semantics.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_lir_semantics.scm > build/test_lir_semantics_runner.scm
 	@$(RUN_SCHEME) build/test_lir_semantics_runner.scm
 
 test_pass_vm_tv: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) tests/test_pass_vm_tv.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/pass_manager.scm tests/test_pass_vm_tv.scm
+	$(call LINT_SEXPR_CHECK,compiler/pass_manager.scm tests/test_pass_vm_tv.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) tests/test_pass_vm_tv.scm > build/test_pass_vm_tv_runner.scm
 	@$(RUN_SCHEME) build/test_pass_vm_tv_runner.scm
 
 test_self_sast: build/compiler_passes.scm $(PASS_COMMON) tests/test_self_sast.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/sast.scm compiler/diagnostic.scm compiler/nanopass_meta.scm compiler/nanopass.scm tests/test_self_sast.scm
+	$(call LINT_SEXPR_CHECK,compiler/sast.scm compiler/diagnostic.scm compiler/nanopass_meta.scm compiler/nanopass.scm tests/test_self_sast.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_self_sast.scm > build/test_self_sast_runner.scm
 	@$(RUN_SCHEME) build/test_self_sast_runner.scm
 
 test_sast_dast_advanced: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/test_sast_dast_advanced.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/sast.scm compiler/dataflow.scm compiler/diagnostic.scm backend/160_backend_c.scm tests/test_sast_dast_advanced.scm
+	$(call LINT_SEXPR_CHECK,compiler/sast.scm compiler/dataflow.scm compiler/diagnostic.scm backend/160_backend_c.scm tests/test_sast_dast_advanced.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) driver/c_driver.scm peg/fuzzer.scm tests/test_sast_dast_advanced.scm > build/test_sast_dast_advanced_runner.scm
 	@$(RUN_SCHEME) build/test_sast_dast_advanced_runner.scm
 
@@ -1360,92 +1365,92 @@ self_sast: build/compiler_passes.scm $(PASS_COMMON) $(PASSES)
 
 test_proof_dsl: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) $(C99_FRONTEND_SOURCES) tests/test_proof_dsl.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lib/ulisp/proof/diff_logic.scm lib/ulisp/proof/tactics.scm compiler/proof_verifier.scm tests/test_proof_dsl.scm
+	$(call LINT_SEXPR_CHECK,lib/ulisp/proof/diff_logic.scm lib/ulisp/proof/tactics.scm compiler/proof_verifier.scm tests/test_proof_dsl.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(C99_FRONTEND_SOURCES) $(PASS_COMMON) tests/test_proof_dsl.scm > build/test_proof_dsl_runner.scm
 	@$(RUN_SCHEME) build/test_proof_dsl_runner.scm
 
 test_proof_equiv_v2: build/compiler_passes.scm $(PASS_COMMON) tests/test_proof_equiv_v2.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm compiler/dataflow.scm tests/test_proof_equiv_v2.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm compiler/dataflow.scm tests/test_proof_equiv_v2.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_proof_equiv_v2.scm > build/test_proof_equiv_v2_runner.scm
 	@$(RUN_SCHEME) build/test_proof_equiv_v2_runner.scm
 
 test_axiom_kernel: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_kernel.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_kernel.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_kernel.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_kernel.scm > build/test_axiom_kernel_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_kernel_runner.scm
 
 test_axiom_simulation: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_simulation.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_simulation.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_simulation.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_simulation.scm > build/test_axiom_simulation_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_simulation_runner.scm
 
 test_axiom_bv_solver: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_bv_solver.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_bv_solver.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_bv_solver.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_bv_solver.scm > build/test_axiom_bv_solver_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_bv_solver_runner.scm
 
 test_axiom_security_check: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_security_check.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_security_check.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/obs_spec.scm axiom/equiv/normalize.scm axiom/equiv/bv_solver.scm axiom/equiv/symexec.scm axiom/equiv/simulation.scm axiom/equiv/security_check.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/lir_semantics.scm tests/test_axiom_security_check.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_security_check.scm > build/test_axiom_security_check_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_security_check_runner.scm
 
 test_axiom_prefilter: build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_prefilter.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/prefilter.scm vm/lir_interpreter.scm tests/test_axiom_prefilter.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/prefilter.scm vm/lir_interpreter.scm tests/test_axiom_prefilter.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_prefilter.scm > build/test_axiom_prefilter_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_prefilter_runner.scm
 
 test_axiom_superopt_pipeline: build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_superopt_pipeline.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/patch_apply.scm axiom/equiv/prefilter.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/133_lir_peephole.scm compiler/driver.scm driver/c_driver.scm tests/test_axiom_superopt_pipeline.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/patch_apply.scm axiom/equiv/prefilter.scm axiom/equiv/kernel.scm compiler/proof_verifier.scm lir/133_lir_peephole.scm compiler/driver.scm driver/c_driver.scm tests/test_axiom_superopt_pipeline.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm axiom/equiv/prefilter.scm $(PASS_COMMON) tests/test_axiom_superopt_pipeline.scm > build/test_axiom_superopt_pipeline_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_superopt_pipeline_runner.scm
 
 test_axiom_typed_lir: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_typed_lir.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/typed_lir.scm axiom/equiv/kernel.scm lir/lir_verifier.scm frontend/120_alias_escape.scm compiler/proof_verifier.scm tests/test_axiom_typed_lir.scm
+	$(call LINT_SEXPR_CHECK,axiom/typed_lir.scm axiom/equiv/kernel.scm lir/lir_verifier.scm frontend/120_alias_escape.scm compiler/proof_verifier.scm tests/test_axiom_typed_lir.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_typed_lir.scm > build/test_axiom_typed_lir_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_typed_lir_runner.scm
 
 test_axiom_equiv_of_meets: build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_equiv_of_meets.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py axiom/equiv/normalize.scm axiom/equiv/kernel.scm axiom/typed_lir.scm compiler/dataflow.scm compiler/proof_verifier.scm tests/test_axiom_equiv_of_meets.scm
+	$(call LINT_SEXPR_CHECK,axiom/equiv/normalize.scm axiom/equiv/kernel.scm axiom/typed_lir.scm compiler/dataflow.scm compiler/proof_verifier.scm tests/test_axiom_equiv_of_meets.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_axiom_equiv_of_meets.scm > build/test_axiom_equiv_of_meets_runner.scm
 	@$(RUN_SCHEME) build/test_axiom_equiv_of_meets_runner.scm
 
 test_verify_text: build/compiler_passes.scm $(PASS_COMMON) tests/test_verify_text.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py tools/verify_text.scm backend/elf64_builder.scm backend/144_backend_x86_elf.scm compiler/driver.scm compiler/proof_verifier.scm tests/test_verify_text.scm
+	$(call LINT_SEXPR_CHECK,tools/verify_text.scm backend/elf64_builder.scm backend/144_backend_x86_elf.scm compiler/driver.scm compiler/proof_verifier.scm tests/test_verify_text.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_verify_text.scm > build/test_verify_text_runner.scm
 	@$(RUN_SCHEME) build/test_verify_text_runner.scm
 
 test_analyze_diff: build/compiler_passes.scm $(PASS_COMMON) tests/test_analyze_diff.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py tools/verify_text.scm tools/analyze_diff.scm compiler/driver.scm compiler/module_header.scm tests/test_analyze_diff.scm
+	$(call LINT_SEXPR_CHECK,tools/verify_text.scm tools/analyze_diff.scm compiler/driver.scm compiler/module_header.scm tests/test_analyze_diff.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_analyze_diff.scm > build/test_analyze_diff_runner.scm
 	@$(RUN_SCHEME) build/test_analyze_diff_runner.scm
 
 test_peephole_exhaustive: build/compiler_passes.scm $(PASS_COMMON) tests/test_peephole_exhaustive.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lir/lir_semantics.scm lir/133_lir_peephole.scm backend/143_backend_x86_peephole.scm tools/peephole_exhaustive_verifier.scm compiler/module_header.scm tests/test_peephole_exhaustive.scm
+	$(call LINT_SEXPR_CHECK,lir/lir_semantics.scm lir/133_lir_peephole.scm backend/143_backend_x86_peephole.scm tools/peephole_exhaustive_verifier.scm compiler/module_header.scm tests/test_peephole_exhaustive.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_peephole_exhaustive.scm > build/test_peephole_exhaustive_runner.scm
 	@$(RUN_SCHEME) build/test_peephole_exhaustive_runner.scm
 
 test_mix_equation_property: build/compiler_passes.scm lib/box.scm lib/test.scm lib/property.scm $(PASS_COMMON) tests/test_mix_equation_property.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py compiler/eval_in_language.scm lib/property.scm tests/test_mix_equation_property.scm
+	$(call LINT_SEXPR_CHECK,compiler/eval_in_language.scm lib/property.scm tests/test_mix_equation_property.scm)
 	cat build/compiler_passes.scm lib/box.scm lib/test.scm lib/property.scm $(PASS_COMMON) tests/test_mix_equation_property.scm > build/test_mix_equation_property_runner.scm
 	@$(RUN_SCHEME) build/test_mix_equation_property_runner.scm
 
 proof_check: $(COMPILER_DEP) build/ulisp_stdlib.o tests/test_proof_compiler_contracts.scm
 	@mkdir -p build
 	@echo "=== Running Native Proof Contract & 0-Byte Theorem Erasure Verification (Issue #994) ==="
-	@$(PYTHON) scripts/lint_sexpr.py tests/test_proof_compiler_contracts.scm
+	$(call LINT_SEXPR_CHECK,tests/test_proof_compiler_contracts.scm)
 	@echo "(!gc none) (!allow-extern #t) (!verify-proofs) (!proof-stats)" > build/proof_contracts_input.scm
 	@cat lib/stdlib_macros.scm tests/test_proof_compiler_contracts.scm >> build/proof_contracts_input.scm
 	$(ULISP_COMPILER) build/proof_contracts_input.scm > build/proof_contracts.s
@@ -1491,25 +1496,25 @@ test_lir_dialect_separation: build/compiler_passes.scm vm/lir_interpreter.scm $(
 
 test_parallel_move_resolver: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_parallel_move_resolver.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lir/lir_parallel_move.scm lir/lir_verifier.scm lir/125_lir_continuation.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm tests/test_parallel_move_resolver.scm
+	$(call LINT_SEXPR_CHECK,lir/lir_parallel_move.scm lir/lir_verifier.scm lir/125_lir_continuation.scm lir/132a_braun_ssa_core.scm lir/132b_c99_mem2reg.scm lir/132c_mir_ssa_opts.scm lir/132_lir_braun_ssa.scm tests/test_parallel_move_resolver.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_parallel_move_resolver.scm > build/test_parallel_move_resolver_runner.scm
 	@$(RUN_SCHEME) build/test_parallel_move_resolver_runner.scm
 
 test_hot_cold_block_splitting: build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_hot_cold_block_splitting.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py lir/128_lir_branch_fusion.scm lir/130_lir.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm tests/test_hot_cold_block_splitting.scm
+	$(call LINT_SEXPR_CHECK,lir/128_lir_branch_fusion.scm lir/130_lir.scm lir/133a_lir_window_dse.scm lir/133b_lir_liveness_forward.scm lir/133c_lir_regalloc.scm lir/133d_lir_c99_opt.scm lir/133_lir_peephole.scm backend/140a_x86_isel.scm backend/140c_x86_layout.scm tests/test_hot_cold_block_splitting.scm)
 	cat build/compiler_passes.scm vm/lir_interpreter.scm $(PASS_COMMON) tests/test_hot_cold_block_splitting.scm > build/test_hot_cold_block_splitting_runner.scm
 	@$(RUN_SCHEME) build/test_hot_cold_block_splitting_runner.scm
 
 test_general_inliner_fixpoint: build/compiler_passes.scm $(PASS_COMMON) tests/test_general_inliner_fixpoint.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend/050_cp0.scm frontend/060_lvn.scm frontend/frontend_lang.scm compiler/pass_manager.scm tests/test_general_inliner_fixpoint.scm
+	$(call LINT_SEXPR_CHECK,frontend/050_cp0.scm frontend/060_lvn.scm frontend/frontend_lang.scm compiler/pass_manager.scm tests/test_general_inliner_fixpoint.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_general_inliner_fixpoint.scm > build/test_general_inliner_fixpoint_runner.scm
 	@$(RUN_SCHEME) build/test_general_inliner_fixpoint_runner.scm
 
 test_0cfa_devirt_monomorph: build/compiler_passes.scm $(PASS_COMMON) tests/test_0cfa_devirt_monomorph.scm
 	@mkdir -p build
-	@$(PYTHON) scripts/lint_sexpr.py frontend/080_annotator.scm frontend/090_rtyper.scm frontend/110_closure_convert.scm compiler/module_header.scm tests/test_0cfa_devirt_monomorph.scm
+	$(call LINT_SEXPR_CHECK,frontend/080_annotator.scm frontend/090_rtyper.scm frontend/110_closure_convert.scm compiler/module_header.scm tests/test_0cfa_devirt_monomorph.scm)
 	cat build/compiler_passes.scm $(PASS_COMMON) tests/test_0cfa_devirt_monomorph.scm > build/test_0cfa_devirt_monomorph_runner.scm
 	@$(RUN_SCHEME) build/test_0cfa_devirt_monomorph_runner.scm
 
@@ -3008,14 +3013,14 @@ TEST_MEM_PER_JOB_MB ?= 512
 TEST_JOBS ?= $(shell cpu=$$(nproc 2>/dev/null || echo 4); mem_kb=$$(awk '/^MemAvailable:/ {print $$2; exit}' /proc/meminfo 2>/dev/null || echo 0); if [ "$${mem_kb:-0}" -gt 0 ]; then mj=$$(( mem_kb / ($(TEST_MEM_PER_JOB_MB) * 1024) )); [ "$$mj" -lt 1 ] && mj=1; [ "$$mj" -lt "$$cpu" ] && echo "$$mj" || echo "$$cpu"; else echo "$$cpu"; fi)
 TEST_JFLAG = $(if $(filter -j% --jobserver%,$(MAKEFLAGS)),,-j$(TEST_JOBS))
 
-TEST_PREBUILD_TARGETS = verify_zero_gauche test_lint_sexpr test_r7rs_traceability build/compiler_passes.scm build/ulisp_stdlib.o build/c_driver_runner.scm compiler core
+TEST_PREBUILD_TARGETS = verify_zero_gauche lint_sexpr test_lint_sexpr test_r7rs_traceability build/compiler_passes.scm build/ulisp_stdlib.o build/c_driver_runner.scm compiler core
 TEST_PARALLEL_TARGETS = test_cli_diagnostics test_reader_eof test_peg test_fuzz_xmm_float test_c99_stdlib_headers test_scheme_shards test_c99_e2e_shells test_parallel_move_resolver test_profiler test_runtime test_arena test_atomic test_queue test_channel test_boundary test_epoch test_context_switch test_scheduler test_multithread_scheduler test_links_monitors test_task_mailbox test_let_it_crash test_supervisor test_futex test_registry test_crash_logger test_io_uring test_concurrency_osal test_preemption test_eval_adapter test_concurrency_harness test_fuzz_lir test_lir_interpreter test_exceptions test_values test_call_cc test_eqv test_syntax_rules test_ports test_record test_promise test_case_lambda test_stdlib test_base_procedures test_srfi1 test_srfi_133 test_srfi_151 test_srfi_143 test_yellow_docket_macros test_srfi_115 test_srfi_180 test_srfi_214 test_srfi_101 test_srfi_135 test_gc_ephemeron test_hashtable test_letrec_star test_file_port test_string_to_number test_max_min test_format test_sort test_printer test_char test_bignum test_ieee754 test_process_context test_gc_growth test_gc_profile test_gc_hybrid test_gc_stress test_gc_stats test_jit test_c test_aot test_in_memory_pipeline
 
 test:
 	@echo "=== [ulisp test Phase 1/2] Prebuilding shared artifacts & static gates ==="
 	@$(MAKE) --no-print-directory $(TEST_PREBUILD_TARGETS)
 	@echo "=== [ulisp test Phase 2/2] Running parallel test suites (TEST_JOBS=$(TEST_JOBS), flag='$(TEST_JFLAG)') ==="
-	@$(MAKE) --no-print-directory $(TEST_JFLAG) $(TEST_PARALLEL_TARGETS)
+	@$(MAKE) --no-print-directory $(TEST_JFLAG) SKIP_PER_TEST_LINT=1 $(TEST_PARALLEL_TARGETS)
 
 clean:
 	rm -f tmp tmp_bin *.s *.o *.log

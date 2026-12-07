@@ -11,12 +11,17 @@
 | **1050** | SysV AMD64 ABI 相互運用ランダム生成クロスリンクテスト (GCC/Clang ↔ `ulisp-cc`) | Feature | New | [1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md](1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md) |
 | **1051** | LIR VM 駆動 EMI (Equivalence Modulo Inputs) ＆ Csmith / YARPGen 差分テストハーネス | Feature | New | [1051-implement-lir-vm-driven-emi-and-csmith-differential-harness.md](1051-implement-lir-vm-driven-emi-and-csmith-differential-harness.md) |
 | **1052** | 複雑アルゴリズム O(V+E) 事後チェッカー 3 点セット (Regalloc / Braun SSA / GC Stackmap) | Feature | New | [1052-implement-post-pass-result-checkers-for-regalloc-ssa-stackmaps.md](1052-implement-post-pass-result-checkers-for-regalloc-ssa-stackmaps.md) |
-| **1057** | `make -C ulisp test` 配下での重複 `lint_sexpr.py` 呼び出し（26 件）スキップ機構 | Feature | In Progress | [1057-skip-redundant-per-target-lint-sexpr-under-make-test.md](1057-skip-redundant-per-target-lint-sexpr-under-make-test.md) |
+| **1058** | Phase V4-1: `bv_solver.scm` の非信頼探索器 (`bv_search`) と極小 TCB LRAT チェッカー (`lrat_checker`) への分離 | Feature | New | [1058-split-bv-solver-into-untrusted-search-and-minimal-lrat-checker.md](1058-split-bv-solver-into-untrusted-search-and-minimal-lrat-checker.md) |
+| **1059** | Phase V4-2: 証明検証器の 4 段階監査プロトコル（`--audit-axioms` / `--fresh` 再検証 / Vacuous Truth 検査 / Model Boundary） | Feature | New | [1059-implement-4-stage-proof-audit-and-vacuous-precondition-checks.md](1059-implement-4-stage-proof-audit-and-vacuous-precondition-checks.md) |
+| **1060** | Phase V4-3: `equiv-proof` v2 への検証済みプログラム分割（Compositional Region Splitting）導入 | Feature | New | [1060-add-compositional-region-splitting-to-equiv-proof-v2.md](1060-add-compositional-region-splitting-to-equiv-proof-v2.md) |
+| **1061** | Phase V4-4: 非停止トレース模倣・インタプリタ仕様リファインメント ＆ JIT Deopt 検証統合 | Feature | New | [1061-extend-equivalence-to-trace-simulation-interpreter-refinement-and-jit-deopt.md](1061-extend-equivalence-to-trace-simulation-interpreter-refinement-and-jit-deopt.md) |
+| **1062** | Phase V4-5: `typed_lir.scm` 分離論理フレーム規則（`modifies`/`preserves`）＆ Stage 5b 実機ベンチマーク有意性ゲート | Feature | New | [1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md](1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1057** | `make -C ulisp test` 配下での重複 `lint_sexpr.py` 呼び出し（41 件）スキップ機構（41 箇所 `LINT_SEXPR_CHECK` 化・12 無条件ゲート維持・`lint_sexpr` 379 ファイル上位集合化） | Feature | 2026-12-07 | [1057-skip-redundant-per-target-lint-sexpr-under-make-test.md](closed/1057-skip-redundant-per-target-lint-sexpr-under-make-test.md) |
 | **1056** | `make -C ulisp test` の自動並列実行 (`-j$(TEST_JOBS)`) ＆ 並列安全一時ファイル分離（**CPU 並列度 3.09x**, `-j4` vs `-j1` で `-91.65s`, `$$`/`sys-getpid` 一時分離＆`process-exec` 強化） | Feature | 2026-12-07 | [1056-parallelize-make-ulisp-test-with-auto-jobs.md](closed/1056-parallelize-make-ulisp-test-with-auto-jobs.md) |
 | **1055** | AOT テスト 38 ターゲットの事前ビルド済み `build/ulisp_stdlib.o` リンク移行（**28 ターゲット移行・12.1x 高速化 (`11.77s -> 0.97s`)**, 5 非互換＋5 GC は理由明記の上 `ULISP_STD_LIBS` 維持, 33+5 全 PASS） | Feature | 2026-12-07 | [1055-link-precompiled-stdlib-in-aot-test-targets.md](closed/1055-link-precompiled-stdlib-in-aot-test-targets.md) |
 | **1054** | `RUN_SCHEME` 系テスト 51 スイートの 5 並列 CoW (`sys-fork`) バッチシャード化（**56.60s / 全 51 スイート PASS**, プレリュード 1 回読込・並列 `.sh` 分離・CWE-22/754 保護） | Feature | 2026-12-07 | [1054-batch-run-scheme-test-suites-into-parallel-shards.md](closed/1054-batch-run-scheme-test-suites-into-parallel-shards.md) |
