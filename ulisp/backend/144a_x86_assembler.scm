@@ -2373,7 +2373,9 @@
                         ;; Data directives: .quad / .8byte
                         ((or (string=? first ".quad") (string=? first ".8byte"))
                          (let* ((groups (asm-split-by-comma (cdr tokens))))
-                           (let quad-loop ((gs groups)
+                           (if (eq? cur-sec 'bss)
+                               (pass1-loop (cdr lines-rest) sym-table relocs text-ops rodata-ops data-ops cur-sec text-len rodata-len data-len (+ bss-len (* 8 (length groups))) entry-off)
+                               (let quad-loop ((gs groups)
                                            (cur-ops (case cur-sec ((text) text-ops) ((data) data-ops) (else rodata-ops)))
                                            (cur-len (case cur-sec ((text) text-len) ((data) data-len) (else rodata-len)))
                                            (cur-rels relocs))
@@ -2391,7 +2393,7 @@
                                               (sym-name (car sym-info))
                                               (addend (cdr sym-info))
                                               (new-rel (list 'abs64 cur-sec cur-len sym-name addend)))
-                                         (quad-loop (cdr gs) (cons '(0 0 0 0 0 0 0 0) cur-ops) (+ cur-len 8) (cons new-rel cur-rels)))))))))
+                                         (quad-loop (cdr gs) (cons '(0 0 0 0 0 0 0 0) cur-ops) (+ cur-len 8) (cons new-rel cur-rels))))))))))
 
                         ;; Data directives: .string / .asciz / .ascii
                         ((or (string=? first ".string") (string=? first ".asciz") (string=? first ".ascii"))
@@ -3082,19 +3084,23 @@
                             ;; Data directives: .quad / .8byte
                             ((or (string=? first ".quad") (string=? first ".8byte"))
                              (let ((groups (asm-split-by-comma (cdr tokens))))
-                               (for-each (lambda (g)
-                                           (let* ((expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map)))
-                                             (if (eq? (car expr) 'num)
-                                                 (add-sec-op! cur-sec (split-u64-le (cdr expr)) 8)
-                                                 (let* ((sym-info (cdr expr))
-                                                        (sym-name (car sym-info))
-                                                        (addend (cdr sym-info)))
-                                                   (if (eq? cur-sec 'text)
-                                                       (add-text-item! (vector 'raw 8 '(0 0 0 0 0 0 0 0) (list 'abs64 0 sym-name addend)))
-                                                       (begin
-                                                         (vector-set! relocs-box 0 (cons (list 'abs64 cur-sec (get-sec-len cur-sec) sym-name addend) (vector-ref relocs-box 0)))
-                                                         (add-sec-op! cur-sec '(0 0 0 0 0 0 0 0) 8)))))))
-                                         groups))
+                               (if (eq? cur-sec 'bss)
+                                   (for-each (lambda (g)
+                                               (add-sec-op! 'bss (cons 'pad-zero 8) 8))
+                                             groups)
+                                   (for-each (lambda (g)
+                                               (let* ((expr (asm-parse-data-expr-equ (asm-tokens->string g) equ-map)))
+                                                 (if (eq? (car expr) 'num)
+                                                     (add-sec-op! cur-sec (split-u64-le (cdr expr)) 8)
+                                                     (let* ((sym-info (cdr expr))
+                                                            (sym-name (car sym-info))
+                                                            (addend (cdr sym-info)))
+                                                       (if (eq? cur-sec 'text)
+                                                           (add-text-item! (vector 'raw 8 '(0 0 0 0 0 0 0 0) (list 'abs64 0 sym-name addend)))
+                                                           (begin
+                                                             (vector-set! relocs-box 0 (cons (list 'abs64 cur-sec (get-sec-len cur-sec) sym-name addend) (vector-ref relocs-box 0)))
+                                                             (add-sec-op! cur-sec '(0 0 0 0 0 0 0 0) 8)))))))
+                                             groups)))
                              (pass1-loop (cdr lines-rest) cur-sec))
 
                             ;; Data directives: .string / .asciz / .ascii

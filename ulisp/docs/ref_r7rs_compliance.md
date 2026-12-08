@@ -639,6 +639,17 @@ ULisp における R7RS 標準準拠ライブラリおよびコンパイラモ�
 | **`ulisp-jit --no-jit`** | **`909`** | `13` | `1` | `0` | `923` | **`98.5%`** | `3.51 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
 | **`bin/ulisp-vm`** | **`908`** | `12` | `3` | `0` | `923` | **`98.4%`** | **`2.61 s`** | `#1036` (`880`) 比 **+28 PASS** (`6.2` **201/208**, `6.4` **51/51**, `6.11` **18/20**, `6.14` **11/11**, `TIMEOUT 0`) |
 | **`bin/ulisp-cng`** | **`869`** | `28` | `20` | `6` | `923` | **`94.1%`** | `13.71 s` | `#1036` (`842`) 比 **+27 PASS** (`6.2` **194/208**, `6.4` **51/51**, `6.11` **15/20**, `6.14` **11/11**) |
+10. **R7RS 完全準拠 ＆ Pure-AOT 達成（[Issue #1063](../../docs/issues/closed/1063-improve-ulisp-jit-interpreter-r7rs-conformance.md) → [Issue #1064](../../docs/issues/closed/1064-improve-ulisp-aot-compiler-r7rs-conformance.md)）923 件実測比較**:
+   - 実行コマンド: `make -C ulisp test_r7rs_jit_cng test_r7rs_aot`（[run_r7rs_jit_cng.py](../tests/run_r7rs_jit_cng.py) `--include-vm --include-no-jit --strict` および `--only-pure-aot --strict`）
+   - `--pure-aot` は [eval.scm](../lib/eval.scm) の SSOT インタプリタフォールバック（`*cng-ssot-fallback-hook*`）を完全に無効化し、x86-64 W^X ネイティブ AOT スラブ実行のみで全 923 件（19 セクション）を検証。
+
+| エンジン | ベースライン (Issue #1064 開始時) | 最終 PASS | FAIL | ERROR | TIMEOUT | TOTAL | 準拠率 | 実行時間 | 差分サマリー |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`bin/ulisp-jit`** | `909` | **`923`** | `0` | `0` | `0` | `923` | **`100.0%`** | `3.80 s` | 全 19 セクション完全準拠（[Issue #1063](../../docs/issues/closed/1063-improve-ulisp-jit-interpreter-r7rs-conformance.md)） |
+| **`ulisp-jit --no-jit`** | `909` | **`923`** | `0` | `0` | `0` | `923` | **`100.0%`** | `3.78 s` | `bin/ulisp-jit` と **923/923 ステータス完全一致** |
+| **`bin/ulisp-cng`** | `869` | **`923`** | `0` | `0` | `0` | `923` | **`100.0%`** | `6.64 s` | 全 19 セクション完全準拠（JIT との差分 0） |
+| **`bin/ulisp-vm`** | `908` | **`923`** | `0` | `0` | `0` | `923` | **`100.0%`** | **`2.68 s`** | 全 19 セクション完全準拠（3 モード差分 0） |
+| **`bin/ulisp-cng --pure-aot`** | `765` (`82.9%`) | **`923`** | `0` | `0` | `0` | `923` | **`100.0%`** | `7.65 s` | SSOT フォールバック完全遮断で +158 PASS（[test_r7rs_aot_regressions.scm](../tests/test_r7rs_aot_regressions.scm) PASS） |
 
 ---
 

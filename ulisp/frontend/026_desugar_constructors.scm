@@ -52,12 +52,19 @@
      (cons 'string-copy-range args))))
 
 (define (desugar-string-copy! args)
-  (if (null? (cdddr args))
-      (let ((from-sym (unique-symbol "from_")))
-        (list 'let (list (list from-sym (caddr args)))
-              (list 'string-copy-range! (car args) (cadr args)
-                    from-sym 0 (list 'string-length from-sym))))
-      (cons 'string-copy-range! args)))
+  (cond
+    ((null? (cdddr args))
+     (let ((from-sym (unique-symbol "from_")))
+       (list 'let (list (list from-sym (caddr args)))
+             (list 'string-copy-range! (car args) (cadr args)
+                   from-sym 0 (list 'string-length from-sym)))))
+    ((null? (cddddr args))
+     (let ((from-sym (unique-symbol "from_")))
+       (list 'let (list (list from-sym (caddr args)))
+             (list 'string-copy-range! (car args) (cadr args)
+                   from-sym (cadddr args) (list 'string-length from-sym)))))
+    (else
+     (cons 'string-copy-range! args))))
 
 (define (desugar-string-fill! args)
   (cond
@@ -73,18 +80,30 @@
      (cons 'string-fill-range! args))))
 
 (define (desugar-string->utf8 args)
-  (if (null? (cdr args))
-      (let ((str-sym (unique-symbol "str_")))
-        (list 'let (list (list str-sym (car args)))
-              (list 'string->utf8-range str-sym 0 (list 'string-length str-sym))))
-      (cons 'string->utf8-range args)))
+  (cond
+    ((null? (cdr args))
+     (let ((str-sym (unique-symbol "str_")))
+       (list 'let (list (list str-sym (car args)))
+             (list 'string->utf8-range str-sym 0 (list 'string-length str-sym)))))
+    ((null? (cddr args))
+     (let ((str-sym (unique-symbol "str_")))
+       (list 'let (list (list str-sym (car args)))
+             (list 'string->utf8-range str-sym (cadr args) (list 'string-length str-sym)))))
+    (else
+     (cons 'string->utf8-range args))))
 
 (define (desugar-utf8->string args)
-  (if (null? (cdr args))
-      (let ((bv-sym (unique-symbol "bv_")))
-        (list 'let (list (list bv-sym (car args)))
-              (list 'utf8->string-range bv-sym 0 (list 'bytevector-length bv-sym))))
-      (cons 'utf8->string-range args)))
+  (cond
+    ((null? (cdr args))
+     (let ((bv-sym (unique-symbol "bv_")))
+       (list 'let (list (list bv-sym (car args)))
+             (list 'utf8->string-range bv-sym 0 (list 'bytevector-length bv-sym)))))
+    ((null? (cddr args))
+     (let ((bv-sym (unique-symbol "bv_")))
+       (list 'let (list (list bv-sym (car args)))
+             (list 'utf8->string-range bv-sym (cadr args) (list 'bytevector-length bv-sym)))))
+    (else
+     (cons 'utf8->string-range args))))
 
 (define (desugar-string->list args)
   (cond
@@ -411,7 +430,9 @@
 
 (define-picopass rule-desugar-list
   (Expr
-    ((list . ,args) (desugar-list args))))
+    ((list . ,args) (desugar-list args))
+    ((member ,item ,ls ,pred) (list 'member-with-pred item ls pred))
+    ((assoc ,item ,ls ,pred) (list 'assoc-with-pred item ls pred))))
 
 (define-picopass rule-desugar-vector
   (Expr

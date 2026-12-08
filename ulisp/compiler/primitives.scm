@@ -174,13 +174,13 @@
          (case op
            ((fxadd1) (if (number? v) (list (val->ast-const (+ v 1))) #f))
            ((fxsub1) (if (number? v) (list (val->ast-const (- v 1))) #f))
-           ((zero?) (if (number? v) (list (val->ast-const (= v 0))) #f))
+           ((zero?) (if (integer? v) (list (val->ast-const (= v 0))) #f))
            ((not) (list (val->ast-const (if (eq? v #f) #t #f))))
            ((null?) (list (val->ast-const (null? v))))
            ((pair?) (list (val->ast-const (pair? v))))
            ((number? fixnum? integer? exact? exact-integer? real? rational? complex?)
             (list (val->ast-const (number? v))))
-           ((inexact?) (list (val->ast-const #f)))
+           ((inexact?) (if (integer? v) (list (val->ast-const #f)) #f))
            ((boolean?) (list (val->ast-const (boolean? v))))
            ((char?) (list (val->ast-const (char? v))))
            ((symbol?) (list (val->ast-const (symbol? v))))
@@ -211,8 +211,15 @@
                      (<= v2 30000000) (>= v2 -30000000))
                 (list (val->ast-const (* v1 v2)))
                 #f))
-           ((quotient /)
+           ((quotient)
             (if (and (number? v1) (number? v2) (not (= v2 0))
+                     (<= v1 536870911) (>= v1 -536870911)
+                     (<= v2 536870911) (>= v2 -536870911))
+                (list (val->ast-const (quotient v1 v2)))
+                #f))
+           ((/)
+            (if (and (integer? v1) (integer? v2) (not (= v2 0))
+                     (= (modulo v1 v2) 0)
                      (<= v1 536870911) (>= v1 -536870911)
                      (<= v2 536870911) (>= v2 -536870911))
                 (list (val->ast-const (quotient v1 v2)))
@@ -259,7 +266,6 @@
          cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr
          reverse length
          string->list list->string string->vector vector->string
-         utf8->string string->utf8
          close-port close-input-port close-output-port get-output-string
          open-input-string force promise?
          abs exact-integer-sqrt
@@ -271,7 +277,7 @@
        (else #f))
      1)
     ((case op
-       ((append equal? memq assq memv assv member assoc string=?
+       ((append equal? memq assq memv assv string=?
          string-append2 bytevector-append2 list-ref list-tail
          modulo floor/ floor-quotient floor-remainder
          truncate/ truncate-quotient truncate-remainder)

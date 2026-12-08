@@ -171,6 +171,19 @@
     ((or (eq? (caar ls) item) (%default-equal? (caar ls) item)) (car ls))
     (else (assoc item (cdr ls)))))
 
+(define (member-with-pred item ls pred)
+  (cond
+    ((not (pair? ls)) #f)
+    ((pred item (car ls)) ls)
+    (else (member-with-pred item (cdr ls) pred))))
+
+(define (assoc-with-pred item ls pred)
+  (cond
+    ((not (pair? ls)) #f)
+    ((not (pair? (car ls))) (assoc-with-pred item (cdr ls) pred))
+    ((pred item (caar ls)) (car ls))
+    (else (assoc-with-pred item (cdr ls) pred))))
+
 ;; ---------------------------------------------------------------------
 ;; §6.10 Control features: apply & multi-argument map / for-each
 ;; ---------------------------------------------------------------------
@@ -250,7 +263,7 @@
     ((proc a1 a2 a3 . rest)
      (%apply-list proc (cons a1 (cons a2 (cons a3 (%build-apply-args rest))))))))
 
-(define map
+(define %r7rs-map
   (case-lambda
     ((proc ls)
      (let loop ((l ls))
@@ -270,7 +283,7 @@
              (cons (%apply-list proc (%cars ls))
                    (loop (%cdrs ls)))))))))
 
-(define for-each
+(define %r7rs-for-each
   (case-lambda
     ((proc ls)
      (let loop ((l ls))
@@ -294,6 +307,9 @@
              (begin
                (%apply-list proc (%cars ls))
                (loop (%cdrs ls)))))))))
+
+(define map %r7rs-map)
+(define for-each %r7rs-for-each)
 
 ;; =======================================================================
 ;; R7RS-large / SRFI 1 (List Library) Extensions (Issue #648)

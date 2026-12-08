@@ -1180,8 +1180,15 @@
       blocks
       (let* ((graph (%mir-build-cfg-graph blocks))
              (order (list-ref graph 0))
+             (preds (list-ref graph 1))
              (idoms (list-ref graph 3))
              (def-counts (%mir-gvn-count-defs blocks))
+             (next-epoch-box (cons 1 '()))
+             (fresh-epoch!
+              (lambda ()
+                (let ((e (car next-epoch-box)))
+                  (set-car! next-epoch-box (+ e 1))
+                  e)))
              ;; Build dominator tree children list: ((parent child1 child2 ...) ...)
              (dom-children
               (let ((tbl (map (lambda (b) (cons b '())) order)))
@@ -1195,11 +1202,18 @@
                 tbl))
              (out-blocks-box (cons '() '()))
              (changed-box (cons #f '())))
-        ;; Dominator-tree DFS preserving lexically scoped expr-table and leader-map
+        ;; Dominator-tree DFS preserving lexically scoped expr-table and leader-map.
+        ;; Merge blocks (preds > 1) and loop headers advance the memory epoch so
+        ;; loads before a mutating sibling branch cannot alias stale heap pointers.
         (let dfs ((lbl (car order)) (expr-tbl '()) (leaders '()) (epoch 0))
           (let* ((bnode (let loop ((bs blocks)) (if (eq? (cadar bs) lbl) (car bs) (loop (cdr bs)))))
+                 (ps (let ((pe (assq lbl preds))) (if pe (cdr pe) '())))
+                 (entry-ep (if (or (> (length ps) 1)
+                                   (and (eq? lbl (car order)) (pair? ps)))
+                               (fresh-epoch!)
+                               epoch))
                  (new-insts-box (cons '() '())))
-            (let iloop ((is (cdddr bnode)) (et expr-tbl) (ld leaders) (ep epoch) (acc '()))
+            (let iloop ((is (cdddr bnode)) (et expr-tbl) (ld leaders) (ep entry-ep) (acc '()))
               (if (null? is)
                   (begin
                     (set-car! out-blocks-box
@@ -1218,7 +1232,7 @@
                                        %direct-call %c-call %call-foreign %call-indirect %call-closure
                                        %syscall %atomic-cas! %inline-asm %alloc %managed-alloc
                                        %store-values-buf %dispatch-consumer)))
-                       (iloop (cdr is) et ld (+ ep 1) (cons inst acc)))
+                       (iloop (cdr is) et ld (fresh-epoch!) (cons inst acc)))
                       ;; Copy propagation (%mov dst src) for single-def dst -> leader
                       ((and (eq? op '%mov) (= len 3)
                             (%mir-vreg-id (list-ref inst 1))

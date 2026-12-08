@@ -733,6 +733,19 @@
       (syntax-rules ()
         ((read-bytevector k) (port-read-bytevector k (current-input-port)))
         ((read-bytevector k p) (port-read-bytevector k p))))
+    (define-syntax read-bytevector!
+      (syntax-rules ()
+        ((read-bytevector! bv)
+         (let ((b bv))
+           (port-read-bytevector! b (current-input-port) 0 (bytevector-length b))))
+        ((read-bytevector! bv p)
+         (let ((b bv))
+           (port-read-bytevector! b p 0 (bytevector-length b))))
+        ((read-bytevector! bv p start)
+         (let ((b bv))
+           (port-read-bytevector! b p start (bytevector-length b))))
+        ((read-bytevector! bv p start end)
+         (port-read-bytevector! bv p start end))))
     (define-syntax char-ready?
       (syntax-rules ()
         ((char-ready?) (port-char-ready? (current-input-port)))
@@ -775,6 +788,28 @@
     (define-syntax exact-integer?
       (syntax-rules ()
         ((_ x) (%exact-integer? x))))
+    (define-syntax with-exception-handler
+      (syntax-rules ()
+        ((_ h t) (%r7rs-with-exception-handler h t))))
+    (define-syntax open-input-file
+      (syntax-rules ()
+        ((_ fn) (%r7rs-open-input-file fn))))
+    (define-syntax string-length
+      (syntax-rules ()
+        ((_ s) (%utf8-string-length s))))
+    (define-syntax string-ref
+      (syntax-rules ()
+        ((_ s i) (%utf8-string-ref s i))))
+    (define-syntax map
+      (syntax-rules ()
+        ((_ f l1) (%r7rs-map f l1))
+        ((_ f l1 l2) (%r7rs-map f l1 l2))
+        ((_ f l1 l2 l3 ...) (%r7rs-map f l1 l2 l3 ...))))
+    (define-syntax for-each
+      (syntax-rules ()
+        ((_ f l1) (%r7rs-for-each f l1))
+        ((_ f l1 l2) (%r7rs-for-each f l1 l2))
+        ((_ f l1 l2 l3 ...) (%r7rs-for-each f l1 l2 l3 ...))))
     (define (test-begin . o) #t)
     (define (test-end . o) #t)))
 
@@ -901,6 +936,8 @@
                      fuel-limit tier1-threshold))
               ((or (string=? a "--no-jit") (string=? a "--jit=off"))
                (loop (cdr xs) input-mode target quiet? 'eval fuel-limit tier1-threshold))
+              ((or (string=? a "--pure-aot") (string=? a "--no-fallback"))
+               (loop (cdr xs) input-mode target quiet? 'cng-pure fuel-limit tier1-threshold))
               ((unified-string-starts-with? a "--mode=")
                (let* ((val-str (substring a 7 (string-length a)))
                       (m (unified-parse-mode-str val-str)))
@@ -958,6 +995,7 @@
   (display-string "Options:\n")
   (display-string "  --jit, --jit=on            Enable JIT (default for ulisp-jit: trace, ulisp-cng: cng)\n")
   (display-string "  --no-jit, --jit=off        Disable JIT completely (pure Core ANF interpreter, mmap=0)\n")
+  (display-string "  --pure-aot, --no-fallback  Disable SSOT fallback in CNG (pure AOT compilation only)\n")
   (display-string "  --mode=cng|trace|eval|tiered Select execution engine explicitly\n")
   (display-string "  --tier1-threshold <N>      Set Tier-0 VM -> Tier-1 CNG promotion threshold (default 32)\n")
   (display-string "  --fuel <N>                 Limit evaluation steps (<= 0 means unlimited)\n")
@@ -1000,7 +1038,7 @@
             (else (emit-x86-64 lir 'all)))
           (flush-output-port)))))
 
-(define (run-cng-execute forms quiet?)
+(define (run-cng-execute-opts forms quiet? pure-aot?)
   (if (eq? *cng-pc-counter* 'never-prune-stdlib)
       (list (interaction-environment)
             (scheme-report-environment 5)
@@ -1017,6 +1055,13 @@
             vector-copy-range vector-copy-range! make-vector-fill make-bytevector-fill
             string-downcase string-upcase string-foldcase
             string-ci=? string-ci<? string-ci<=? string-ci>? string-ci>=?
+            string>? string<=? string>=? string-map string-for-each
+            %utf8-string-length %utf8-string-ref
+            char>? char<=? char>=? char-ci=? char-ci<? char-ci>? char-ci<=? char-ci>=?
+            positive? negative? odd? even? abs
+            vector-map vector-for-each make-list-fill string->utf8-range utf8->string-range
+            member-with-pred assoc-with-pred %cng-env-ref %r7rs-map %r7rs-for-each
+            %r7rs-with-exception-handler raise-continuable file-error? %r7rs-open-input-file
             exact-integer-sqrt digit-value nan? infinite? finite?
             make-polar make-rectangular real-part imag-part magnitude angle rationalize square))
   (set-car! *cng-native-exec-enabled* #t)
@@ -1053,7 +1098,7 @@
               (eval expr senv))))
          (_seed (cng-seed-r7rs-core! sess)))
     (set-car! *cng-ssot-session-sticky* #f)
-    (cng-set-ssot-fallback-hook! fallback-fn)
+    (cng-set-ssot-fallback-hook! (if pure-aot? #f fallback-fn))
     (let* ((res (guard (ex (else
                             (set-car! *cng-ssot-session-sticky* #f)
                             (cng-set-ssot-fallback-hook! #f)
@@ -1152,6 +1197,9 @@
                res
                (let ((v (eval (car fs) r7rs-env)))
                  (loop (cdr fs) v)))))))))
+
+(define (run-cng-execute forms quiet?)
+  (run-cng-execute-opts forms quiet? #f))
 
 (define (run-trace-jit-execute forms quiet? fuel-limit)
   (set-car! *cng-native-exec-enabled* #f)
@@ -1351,6 +1399,7 @@
                  (run-aot-compile forms)
                  (cond
                    ((eq? exec-mode 'cng) (run-cng-execute forms quiet?))
+                   ((eq? exec-mode 'cng-pure) (run-cng-execute-opts forms quiet? #t))
                    ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms quiet? fuel-limit))
                    ((eq? exec-mode 'tiered) (run-tiered-jit-execute forms quiet? fuel-limit tier1-threshold))
                    (else (run-trace-jit-execute forms quiet? fuel-limit))))))))))

@@ -138,24 +138,82 @@
 ;; ---------------------------------------------------------------------
 ;; §6.8 Vectors: vector-map / vector-for-each
 ;; ---------------------------------------------------------------------
-(define (vector-map proc vec)
-  (let* ((len (vector-length vec))
-         (res (%make-vector len)))
-    (let loop ((i 0))
-      (if (< i len)
-          (begin
-            (vector-set! res i (proc (vector-ref vec i)))
-            (loop (+ i 1)))
-          res))))
+(define vector-map
+  (case-lambda
+    ((proc vec)
+     (let* ((len (vector-length vec))
+            (res (%make-vector len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (vector-set! res i (proc (vector-ref vec i)))
+               (loop (+ i 1)))
+             res))))
+    ((proc v1 v2)
+     (let* ((l1 (vector-length v1))
+            (l2 (vector-length v2))
+            (len (if (< l1 l2) l1 l2))
+            (res (%make-vector len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (vector-set! res i (proc (vector-ref v1 i) (vector-ref v2 i)))
+               (loop (+ i 1)))
+             res))))
+    ((proc v1 v2 . rest)
+     (let* ((vecs (cons v1 (cons v2 rest)))
+            (len (let min-loop ((xs (cdr vecs)) (m (vector-length (car vecs))))
+                   (if (null? xs)
+                       m
+                       (let ((l (vector-length (car xs))))
+                         (min-loop (cdr xs) (if (< l m) l m))))))
+            (res (%make-vector len)))
+       (let loop ((i 0))
+         (if (< i len)
+             (let ((vals (let collect ((xs vecs))
+                           (if (null? xs)
+                               '()
+                               (cons (vector-ref (car xs) i) (collect (cdr xs)))))))
+               (vector-set! res i (%apply-list proc vals))
+               (loop (+ i 1)))
+             res))))))
 
-(define (vector-for-each proc vec)
-  (let ((len (vector-length vec)))
-    (let loop ((i 0))
-      (if (< i len)
-          (begin
-            (proc (vector-ref vec i))
-            (loop (+ i 1)))
-          63))))
+(define vector-for-each
+  (case-lambda
+    ((proc vec)
+     (let ((len (vector-length vec)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (proc (vector-ref vec i))
+               (loop (+ i 1)))
+             63))))
+    ((proc v1 v2)
+     (let* ((l1 (vector-length v1))
+            (l2 (vector-length v2))
+            (len (if (< l1 l2) l1 l2)))
+       (let loop ((i 0))
+         (if (< i len)
+             (begin
+               (proc (vector-ref v1 i) (vector-ref v2 i))
+               (loop (+ i 1)))
+             63))))
+    ((proc v1 v2 . rest)
+     (let* ((vecs (cons v1 (cons v2 rest)))
+            (len (let min-loop ((xs (cdr vecs)) (m (vector-length (car vecs))))
+                   (if (null? xs)
+                       m
+                       (let ((l (vector-length (car xs))))
+                         (min-loop (cdr xs) (if (< l m) l m)))))))
+       (let loop ((i 0))
+         (if (< i len)
+             (let ((vals (let collect ((xs vecs))
+                           (if (null? xs)
+                               '()
+                               (cons (vector-ref (car xs) i) (collect (cdr xs)))))))
+               (%apply-list proc vals)
+               (loop (+ i 1)))
+             63))))))
 
 ;; ---------------------------------------------------------------------
 ;; §6.8 Vectors: vector->string-range

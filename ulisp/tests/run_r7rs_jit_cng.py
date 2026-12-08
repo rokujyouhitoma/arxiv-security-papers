@@ -330,27 +330,37 @@ def prepare_jobs(binary: str, items: list[SExprItem], def_timeout: float) -> lis
     return jobs
 
 
-def evaluate_engine(name: str, binary: str, items: list[SExprItem], per_test_timeout: float) -> dict:
+def evaluate_engine(name: str, binary: str | tuple[str, list[str]], items: list[SExprItem], per_test_timeout: float) -> dict:
     t0 = time.perf_counter()
     jobs = prepare_jobs(binary, items, per_test_timeout)
     stats = {"PASS": 0, "FAIL": 0, "ERROR": 0, "TIMEOUT": 0}
     section_stats: dict[str, dict[str, int]] = {}
     per_idx: dict[int, str] = {}
+    failures: list[tuple[int, str, str, str, str]] = []
 
-    def _run_job(job: tuple[int, str, list[str], str]) -> tuple[int, str, str]:
+    def _run_job(job: tuple[int, str, list[str], str]) -> tuple[int, str, str, str, str]:
         idx, sec, defs, expr = job
-        st, _ = run_engine_expr(binary, defs, expr, per_test_timeout)
-        return idx, sec, st
+        st, detail = run_engine_expr(binary, defs, expr, per_test_timeout)
+        return idx, sec, st, detail, expr
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        for idx, sec, st in ex.map(_run_job, jobs):
+        for idx, sec, st, detail, expr in ex.map(_run_job, jobs):
             stats[st] += 1
             per_idx[idx] = st
             section_stats.setdefault(sec, {"PASS": 0, "FAIL": 0, "ERROR": 0, "TIMEOUT": 0})
             section_stats[sec][st] += 1
+            if st != "PASS":
+                failures.append((idx, sec, st, detail, expr))
 
     elapsed = time.perf_counter() - t0
-    return {"name": name, "stats": stats, "sections": section_stats, "per_idx": per_idx, "elapsed": elapsed}
+    return {
+        "name": name,
+        "stats": stats,
+        "sections": section_stats,
+        "per_idx": per_idx,
+        "failures": failures,
+        "elapsed": elapsed,
+    }
 
 
 def main() -> int:
@@ -358,13 +368,28 @@ def main() -> int:
     parser.add_argument("--include-vm", action="store_true", help="Also benchmark and compare bin/ulisp-vm.")
     parser.add_argument("--include-no-jit", action="store_true", help="Also evaluate bin/ulisp-jit --no-jit.")
     parser.add_argument(
+        "--include-pure-aot",
+        action="store_true",
+        help="Also evaluate bin/ulisp-cng --pure-aot (SSOT fallback disabled).",
+    )
+    parser.add_argument(
+        "--only-pure-aot",
+        action="store_true",
+        help="Evaluate only bin/ulisp-cng --pure-aot for fast AOT conformance iteration.",
+    )
+    parser.add_argument(
+        "--dump-failures",
+        action="store_true",
+        help="Print detailed failure list for non-PASS test cases.",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Exit non-zero if any evaluated engine has FAIL > 0, ERROR > 0, or TIMEOUT > 0.",
     )
     args = parser.parse_args()
 
-    req_bins = [JIT_BIN, CNG_BIN] + ([VM_BIN] if args.include_vm else [])
+    req_bins = [CNG_BIN] if args.only_pure_aot else ([JIT_BIN, CNG_BIN] + ([VM_BIN] if args.include_vm else []))
     for b in req_bins:
         if not os.path.exists(b):
             print(f"ERROR: Missing binary {b}", file=sys.stderr)
@@ -375,17 +400,31 @@ def main() -> int:
     test_count = sum(1 for it in items if rewrite_test_item(it) is not None)
     print(f"Parsed {len(items)} top-level forms ({test_count} top-level test/test-assert cases) from ilisp/tests/r7rs_tests.scm")
 
-    jit_res = evaluate_engine("bin/ulisp-jit", JIT_BIN, items, per_test_timeout=1.5)
-    cng_res = evaluate_engine("bin/ulisp-cng", CNG_BIN, items, per_test_timeout=3.0)
-    results = [jit_res, cng_res]
-    if args.include_no_jit:
-        nojit_res = evaluate_engine("ulisp-jit --no-jit", (JIT_BIN, ["--no-jit", "-q"]), items, per_test_timeout=1.5)
-        results.append(nojit_res)
-    if args.include_vm:
-        vm_res = evaluate_engine("bin/ulisp-vm", VM_BIN, items, per_test_timeout=1.5)
-        results.append(vm_res)
+    results: list[dict] = []
+    if args.only_pure_aot:
+        pure_aot_res = evaluate_engine("cng --pure-aot", (CNG_BIN, ["--pure-aot", "-q"]), items, per_test_timeout=3.0)
+        results.append(pure_aot_res)
+        jit_res = None
+        cng_res = None
+        nojit_res = None
+        vm_res = None
+    else:
+        jit_res = evaluate_engine("bin/ulisp-jit", JIT_BIN, items, per_test_timeout=1.5)
+        cng_res = evaluate_engine("bin/ulisp-cng", CNG_BIN, items, per_test_timeout=3.0)
+        results = [jit_res, cng_res]
+        nojit_res = None
+        vm_res = None
+        if args.include_no_jit:
+            nojit_res = evaluate_engine("ulisp-jit --no-jit", (JIT_BIN, ["--no-jit", "-q"]), items, per_test_timeout=1.5)
+            results.append(nojit_res)
+        if args.include_vm:
+            vm_res = evaluate_engine("bin/ulisp-vm", VM_BIN, items, per_test_timeout=1.5)
+            results.append(vm_res)
+        if args.include_pure_aot:
+            pure_aot_res = evaluate_engine("cng --pure-aot", (CNG_BIN, ["--pure-aot", "-q"]), items, per_test_timeout=3.0)
+            results.append(pure_aot_res)
 
-    header = "Multi-Engine" if (args.include_vm or args.include_no_jit) else "Dual-Engine"
+    header = "Pure-AOT" if args.only_pure_aot else ("Multi-Engine" if (args.include_vm or args.include_no_jit or args.include_pure_aot) else "Dual-Engine")
     print(f"\n=== R7RS {header} Summary (ilisp/tests/r7rs_tests.scm) ===")
     print(f"{'Engine':<20} {'PASS':>6} {'FAIL':>6} {'ERROR':>6} {'TIMEOUT':>8} {'TOTAL':>7} {'Time(s)':>9}")
     for r in results:
@@ -393,16 +432,17 @@ def main() -> int:
         tot = s["PASS"] + s["FAIL"] + s["ERROR"] + s["TIMEOUT"]
         print(f"{r['name']:<20} {s['PASS']:>6} {s['FAIL']:>6} {s['ERROR']:>6} {s['TIMEOUT']:>8} {tot:>7} {r['elapsed']:>8.2f}s")
 
-    both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) == "PASS")
-    cng_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) != "PASS" and cng_res["per_idx"].get(i) == "PASS")
-    jit_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) != "PASS")
-    print(f"\nDifferential Agreement (jit vs cng): both PASS={both_pass}, ulisp-cng-only PASS={cng_only}, ulisp-jit-only PASS={jit_only}")
-    if args.include_no_jit:
+    if jit_res is not None and cng_res is not None:
+        both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) == "PASS")
+        cng_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) != "PASS" and cng_res["per_idx"].get(i) == "PASS")
+        jit_only = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and cng_res["per_idx"].get(i) != "PASS")
+        print(f"\nDifferential Agreement (jit vs cng): both PASS={both_pass}, ulisp-cng-only PASS={cng_only}, ulisp-jit-only PASS={jit_only}")
+    if nojit_res is not None and jit_res is not None:
         jit_nojit_same = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == nojit_res["per_idx"].get(i))
         jit_nojit_both_pass = sum(1 for i in range(test_count) if jit_res["per_idx"].get(i) == "PASS" and nojit_res["per_idx"].get(i) == "PASS")
         print(f"Differential Agreement (jit vs --no-jit): identical status={jit_nojit_same}/{test_count}, both PASS={jit_nojit_both_pass}")
 
-    if args.include_vm:
+    if vm_res is not None and jit_res is not None and cng_res is not None:
         all3 = sum(
             1
             for i in range(test_count)
@@ -426,25 +466,28 @@ def main() -> int:
 
     print("\n=== Per-Section Breakdown (PASS / TOTAL) ===")
     all_secs = list(dict.fromkeys(sum((list(r["sections"].keys()) for r in results), [])))
-    if args.include_vm:
-        print(f"{'Section':<42} {'ulisp-jit':>12} {'ulisp-cng':>12} {'ulisp-vm':>12}")
-    else:
-        print(f"{'Section':<42} {'ulisp-jit':>12} {'ulisp-cng':>12}")
+    col_hdrs = "".join(f" {r['name'][:14]:>14}" for r in results)
+    print(f"{'Section':<42}{col_hdrs}")
     for sec in all_secs:
-        js = jit_res["sections"].get(sec, {})
-        cs = cng_res["sections"].get(sec, {})
-        j_tot = sum(js.values())
-        c_tot = sum(cs.values())
-        if args.include_vm:
-            vs = vm_res["sections"].get(sec, {})
-            v_tot = sum(vs.values())
-            if j_tot == 0 and c_tot == 0 and v_tot == 0:
-                continue
-            print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7} {vs.get('PASS', 0):>4}/{v_tot:<7}")
-        else:
-            if j_tot == 0 and c_tot == 0:
-                continue
-            print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7}")
+        row_cells = []
+        any_nonzero = False
+        for r in results:
+            rs = r["sections"].get(sec, {})
+            tot = sum(rs.values())
+            if tot > 0:
+                any_nonzero = True
+            cell = f"{rs.get('PASS', 0)}/{tot}"
+            row_cells.append(f" {cell:>14}")
+        if any_nonzero:
+            print(f"{sec[:42]:<42}{''.join(row_cells)}")
+
+    if args.dump_failures:
+        for r in results:
+            if r["failures"]:
+                print(f"\n=== Failures for {r['name']} ({len(r['failures'])}) ===")
+                for idx, sec, st, detail, expr in r["failures"]:
+                    one_line_expr = " ".join(expr.splitlines())[:160]
+                    print(f"#{idx:<4} [{st}] ({sec}) :: {detail} :: {one_line_expr}")
 
     if any(r["stats"]["PASS"] == 0 for r in results):
         return 1

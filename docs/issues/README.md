@@ -8,12 +8,12 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1064** | ULisp AOT コンパイラ本体 R7RS 準拠率計測 ＆ ネイティブ完全準拠ロードマップ策定（フォールバック無し AOT 計測・エイリアシング修正・`/`/`zero?`・マクロ衛生・IEEE-754/UTF-8 移行） | Feature | New | [1064-improve-ulisp-aot-compiler-r7rs-conformance.md](1064-improve-ulisp-aot-compiler-r7rs-conformance.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1064** | ULisp 純粋 AOT コンパイラ本体 (`bin/ulisp-cng --pure-aot`, SSOT フォールバック完全遮断) R7RS-small 準拠率 **100.00% (923/923 PASS, 0 FAIL/0 ERROR/0 TIMEOUT)** 達成（`765` → `923` `+158 PASS`、MIR GVN 合流エポック/`.bss .quad`・`zero?`/`/`・UTF-8/多引数標準手続・衛生的マクロ展開・`test_r7rs_aot` 回帰ゲート化） | Feature | 2026-12-09 | [1064-improve-ulisp-aot-compiler-r7rs-conformance.md](closed/1064-improve-ulisp-aot-compiler-r7rs-conformance.md) |
 | **1063** | `ulisp-jit` / `ulisp-jit --no-jit` / `ulisp-cng` / `ulisp-vm` インタプリタ R7RS 準拠率 **100.00% (全 4 モード 923/923 PASS, 差分 0)** 達成（`make-parameter`/`parameterize`・`char-numeric?`・`10^12` 超越関数/`-0.0`・`write` 循環ラベル・UTF-8 `string-ref`・VM `%vm-cstate-emit!` OOB 修正・CNG SSOT 統合＋回帰ゲート化） | Feature | 2026-12-08 | [1063-improve-ulisp-jit-interpreter-r7rs-conformance.md](closed/1063-improve-ulisp-jit-interpreter-r7rs-conformance.md) |
 | **1062** | Phase V4-5: `typed_lir.scm` 分離論理フレーム規則（`modifies`/`preserves`）＆ Stage 5b 実機ベンチマーク有意性ゲート（**46/46 + 48/48 PASS**, `AXIOM-FRAME-001/002`, Welch t 検定＋`--benchmark-gate`） | Feature | 2026-12-08 | [1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md](closed/1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md) |
 | **1061** | Phase V4-4: 非停止トレース模倣・インタプリタ仕様リファインメント ＆ JIT Deopt 検証統合（**33/33 PASS**, `reactive-actor-obs`, `TracePrefixSimulation`, `deopt-snapshot->equiv-relation`, `AXIOM-REFINE-001`） | Feature | 2026-12-08 | [1061-extend-equivalence-to-trace-simulation-interpreter-refinement-and-jit-deopt.md](closed/1061-extend-equivalence-to-trace-simulation-interpreter-refinement-and-jit-deopt.md) |

@@ -32,6 +32,10 @@
                    (list 'if tmp
                          (list (caddr c) tmp)
                          (desugar-cond (cdr clauses))))))
+          ((null? (cdr c))
+           (let ((tmp (unique-symbol "cond_tmp_")))
+             (list 'let (list (list tmp (car c)))
+                   (list 'if tmp tmp (desugar-cond (cdr clauses))))))
           (else
            (list 'if (car c)
                  (cons 'begin (cdr c))

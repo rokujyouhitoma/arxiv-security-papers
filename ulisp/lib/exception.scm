@@ -57,7 +57,7 @@
 ;; ---------------------------------------------------------------------
 (define *r7rs-handler-stack* (cons '() '()))
 
-(define (with-exception-handler handler thunk)
+(define (%r7rs-with-exception-handler handler thunk)
   (let* ((saved (car *r7rs-handler-stack*))
          (wrapped-handler
           (lambda (exn)
@@ -71,6 +71,9 @@
         (%with-handler wrapped-handler thunk))
       (lambda ()
         (set-car! *r7rs-handler-stack* saved)))))
+
+(define (with-exception-handler handler thunk)
+  (%r7rs-with-exception-handler handler thunk))
 
 (define (raise-continuable obj)
   (let ((cur (car *r7rs-handler-stack*)))

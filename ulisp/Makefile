@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot
 
 .DELETE_ON_ERROR:
 
@@ -2794,6 +2794,13 @@ test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
 
 test_r7rs_vm_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
 	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm --strict
+
+test_r7rs_aot: bin/ulisp-jit bin/ulisp-cng
+	$(PYTHON) tests/run_r7rs_jit_cng.py --only-pure-aot --strict
+	@echo "=== Running Issue #1064 Pure-AOT Regression Suite ==="
+	@out=$$(./bin/ulisp-cng --pure-aot -q tests/test_r7rs_aot_regressions.scm | tail -n 1); \
+	test "$$out" = "PASS" || { echo "FAIL: ulisp-cng --pure-aot -> $$out"; exit 1; }; \
+	echo "  [PASS] ./bin/ulisp-cng --pure-aot -q -> PASS"
 
 run_jit: bin/ulisp-jit
 	@echo "=== [1/2] Verifying ulisp-jit JIT Loop Execution ==="

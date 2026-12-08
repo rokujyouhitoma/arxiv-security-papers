@@ -209,6 +209,10 @@
                 filename
                 #f)))))             ; binary? #f
 
+(define (%r7rs-open-input-file filename)
+  (let ((p (open-input-file filename)))
+    (or p (raise (list 'file-error "open-input-file: cannot open file" filename)))))
+
 (define (open-binary-input-file filename)
   (let ((fd (sys-open filename 0 0)))
     (if (< fd 0)
@@ -236,6 +240,10 @@
                 (cons 0 '())        ; write len
                 filename
                 #f)))))             ; binary? #f
+
+(define (%r7rs-open-input-file filename)
+  (let ((p (open-input-file filename)))
+    (or p (raise (list 'file-error "open-input-file: cannot open file" filename)))))
 
 (define (open-binary-output-file filename)
   (let ((fd (sys-open filename 577 438)))
