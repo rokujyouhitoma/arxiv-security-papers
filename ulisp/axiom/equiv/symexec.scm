@@ -294,3 +294,100 @@
                   (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
                  (else
                   (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) visited #t depth))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Bounded Compositional Region Execution & Effect Collection (Phase V4-3)
+;;; -----------------------------------------------------------------------
+
+(define *axiom-region-max-depth* 64)
+
+(define (axiom-sym-exec-region insts entry-lbl exit-labels init-state lemmas unary-facts fuel-box)
+  (let ((start-tail (axiom-cfg-find-label-tail insts entry-lbl)))
+    (if (not start-tail)
+        (list (list 'missing-label entry-lbl '() init-state))
+        (let exec ((xs start-tail) (st init-state) (visited '()) (stepped? #f) (depth 0))
+          (cond
+            ((<= (car fuel-box) 0)
+             (list (list 'budget-exceeded entry-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((>= depth *axiom-region-max-depth*)
+             (list (list 'budget-exceeded entry-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((null? xs)
+             (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+            (else
+             (let* ((inst (car xs))
+                    (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
+               (cond
+                 ((and (pair? inst) (eq? (car inst) '%label))
+                  (let ((lbl (cadr inst)))
+                    (if (and (member lbl exit-labels) (or stepped? (not (equal? lbl entry-lbl))))
+                        (list (list 'reached lbl (reverse (%sym-state-path-cond st)) st))
+                        (if (or (member lbl visited) (equal? lbl entry-lbl))
+                            (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st)) st))
+                            (exec (cdr xs) st (cons lbl visited) #t depth)))))
+                 ((eq? kind 'jump)
+                  (let ((tgt-lbl (cadr inst)))
+                    (cond
+                      ((member tgt-lbl exit-labels)
+                       (list (list 'reached tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      ((or (member tgt-lbl visited) (equal? tgt-lbl entry-lbl))
+                       (list (list 'uncut-cycle tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      (else
+                       (let ((tgt (axiom-cfg-find-label-tail insts tgt-lbl)))
+                         (if (not tgt)
+                             (list (list 'missing-label tgt-lbl (reverse (%sym-state-path-cond st)) st))
+                             (exec tgt st (cons tgt-lbl visited) #t (+ depth 1))))))))
+                 ((eq? kind 'branch)
+                  (let* ((op (car inst))
+                         (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                         (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                         (guard-e (if (%sym-state-flags st)
+                                      (list 'pred cond-sym (%sym-state-flags st))
+                                      (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                         (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'true guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'false guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (true-leaves
+                          (cond
+                            ((member lbl exit-labels)
+                             (list (list 'reached lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            ((or (member lbl visited) (equal? lbl entry-lbl))
+                             (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            (else
+                             (let ((tgt (axiom-cfg-find-label-tail insts lbl)))
+                               (if (not tgt)
+                                   (list (list 'missing-label lbl (reverse (%sym-state-path-cond st-t)) st-t))
+                                   (exec tgt st-t (cons lbl visited) #t (+ depth 1)))))))
+                         (false-leaves
+                          (exec (cdr xs) st-f visited #t (+ depth 1))))
+                    (append true-leaves false-leaves)))
+                 ((eq? kind 'ret)
+                  (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+                 (else
+                  (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) visited #t depth))))))))))
+
+(define (axiom-region-modified-regs init-state final-state)
+  (let loop ((rs (%sym-state-regs final-state)) (acc '()))
+    (if (null? rs)
+        (reverse acc)
+        (let* ((r (caar rs))
+               (final-v (cdar rs))
+               (init-v (%sym-reg-ref init-state r #f)))
+          (if (or (equal? final-v init-v) (member r acc))
+              (loop (cdr rs) acc)
+              (loop (cdr rs) (cons r acc)))))))
+
+(define (axiom-region-written-addrs mem-expr init-mem)
+  (let loop ((cur mem-expr) (acc '()))
+    (cond
+      ((or (equal? cur init-mem)
+           (not (pair? cur))
+           (not (eq? (car cur) 'sym-store)))
+       (reverse acc))
+      ((>= (length cur) 4)
+       (let ((prev (cadr cur))
+             (addr (caddr cur)))
+         (loop prev (if (member addr acc) acc (cons addr acc)))))
+      (else (reverse acc)))))

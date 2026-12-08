@@ -364,4 +364,302 @@
     (assert-equal "3.5c CWE-807 forged seal rejected" 'rejected (car forged-res))
     (assert-equal "3.5d reason is forged-seal" 'forged-seal (cadr forged-res))))
 
+;;; -----------------------------------------------------------------------
+;;; Group 4: Compositional Region Splitting (Phase V4-3 / Issue #1060)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 4: Compositional Region Splitting (Phase V4-3 / Issue #1060) ---\n")
+
+;; 4.1 3-region compositional proof (r_init, r_loop, r_exit) on pseudo-Lua/C dispatch loop
+(let* ((orig-vm
+        '((%label L_init)
+          (%mov %rax 0)
+          (%mov %rcx %rdx)
+          (%jump L_loop)
+          (%label L_loop)
+          (%cmp %rcx 0)
+          (%jump-cond je L_exit)
+          (%load %r8 %rsi 0)
+          (%cmp %r8 0)
+          (%jump-cond je L_op0)
+          (%load %r9 %rdi 0)
+          (%add %r9 1)
+          (%add %r9 2)
+          (%store %rdi 0 %r9)
+          (%add %rax %r9)
+          (%jump L_next)
+          (%label L_op0)
+          (%load %r9 %rdi 0)
+          (%add %r9 4)
+          (%store %rdi 0 %r9)
+          (%add %rax %r9)
+          (%label L_next)
+          (%sub %rcx 1)
+          (%jump L_loop)
+          (%label L_exit)
+          (%ret)))
+       (opt-vm
+        '((%label R_init)
+          (%xor %rax %rax)
+          (%mov %rcx %rdx)
+          (%jump R_loop)
+          (%label R_loop)
+          (%cmp %rcx 0)
+          (%jump-cond je R_exit)
+          (%load %r8 %rsi 0)
+          (%cmp %r8 0)
+          (%jump-cond je R_op0)
+          (%load %r9 %rdi 0)
+          (%add %r9 3)
+          (%store %rdi 0 %r9)
+          (%add %rax %r9)
+          (%jump R_next)
+          (%label R_op0)
+          (%load %r9 %rdi 0)
+          (%add %r9 4)
+          (%store %rdi 0 %r9)
+          (%add %rax %r9)
+          (%label R_next)
+          (%sub %rcx 1)
+          (%jump R_loop)
+          (%label R_exit)
+          (%ret)))
+       (proof-reg
+        '(equiv-proof
+           (target-fn "lua_vm_compositional_dispatch")
+           (precondition (non-overlapping? %rdi %rsi))
+           (matching-points
+             ((L_init R_init)
+              (relation (equal-machine-state? L R)))
+             ((L_loop R_loop)
+              (relation (and (= L.%rax R.%rax)
+                             (= L.%rcx R.%rcx)
+                             (= L.%rdi R.%rdi)
+                             (= L.%rsi R.%rsi)
+                             (= L.%rbx R.%rbx)
+                             (= L.%r13 R.%r13)
+                             (mem-eq-outside-scratch? L.mem R.mem))))
+             ((L_exit R_exit)
+              (relation (and (= L.%rax R.%rax)
+                             (= L.%rbx R.%rbx)
+                             (= L.%r13 R.%r13)
+                             (mem-eq-outside-scratch? L.mem R.mem)))))
+           (regions
+             ((region r_init
+                (entry (L_init R_init))
+                (exits ((L_loop R_loop)))
+                (frame (preserved-regs (%rdi %rsi %rbx %r13))
+                       (preserved-mem (%rdi %rsi))))
+              (region r_loop
+                (entry (L_loop R_loop))
+                (exits ((L_loop R_loop) (L_exit R_exit)))
+                (frame (preserved-regs (%rdi %rsi %rbx %r13))
+                       (preserved-mem (%rsi))))
+              (region r_exit
+                (entry (L_exit R_exit))
+                (exits ((%return %return)))
+                (frame (preserved-regs (%rax %rbx %r13))
+                       (preserved-mem (%rdi %rsi))))))
+           (obs-spec sysv-amd64-obs)))
+       (parsed (parse-equiv-proof-v2 proof-reg))
+       (sim-res (axiom-verify-simulation proof-reg orig-vm opt-vm '()))
+       (tot-res (axiom-equiv-verify-total 'lua_vm_compositional_dispatch orig-vm opt-vm 'sysv-amd64-obs 64 proof-reg '()))
+       (fresh-res (axiom-verify-fresh 'lua_vm_compositional_dispatch orig-vm opt-vm 'sysv-amd64-obs 64 proof-reg '()))
+       (dumped (axiom-dump-expanded-theorem 'lua_vm_compositional_dispatch proof-reg orig-vm opt-vm 'sysv-amd64-obs))
+       (mb (axiom-model-boundary-report)))
+  (assert-true "4.1a parsed equiv-proof includes 3 regions"
+               (and parsed (= (length (list-ref parsed 7)) 3)))
+  (assert-equal "4.1b compositional simulation proved" 'proved (car sim-res))
+  (assert-equal "4.1c proof tag is CompositionalRegionEquiv" 'CompositionalRegionEquiv (caddr sim-res))
+  (assert-true "4.1d simulation seal carries :compositional-regions"
+               (and (proof-valid-seal? (cadddr sim-res))
+                    (proof-seal-has-attr? (cadddr sim-res) ':compositional-regions)
+                    (proof-seal-has-attr? (cadddr sim-res) ':equiv-verified)))
+  (assert-equal "4.2a TotalEquiv proved via compositional regions" 'proved (car tot-res))
+  (assert-true "4.2b TotalEquiv seal preserves :compositional-regions"
+               (and (proof-valid-seal? (cadddr tot-res))
+                    (proof-seal-has-attr? (cadddr tot-res) ':total-equiv)
+                    (proof-seal-has-attr? (cadddr tot-res) ':compositional-regions)))
+  (assert-equal "4.2c fresh audited verification passes" 'proved (car fresh-res))
+  (assert-true "4.2d pp.all theorem dump records regions"
+               (and (assq 'regions (cdr dumped))
+                    (= (length (cadr (assq 'regions (cdr dumped)))) 3)))
+  (assert-true "4.2e model boundary lists compositional-region-splitting"
+               (and (memq 'compositional-region-splitting (cadr (assq 'verified-scope (cdr mb))))
+                    #t))
+  ;; Direct unit check of effect helpers in symexec.scm
+  (let* ((fuel (cons 256 '()))
+         (st0 (list '((%rax . 0) (%rcx . 5) (%rdi . (sym-in %rdi))) '(sym-mem init) #f '() '()))
+         (rleaves (axiom-sym-exec-region opt-vm 'R_loop '(R_loop R_exit) st0 '() '() fuel))
+         (st-loop (list-ref (cadr rleaves) 3)))
+    (assert-true "4.2f axiom-sym-exec-region produces 3 paths for 2 dispatch branches + exit"
+                 (= (length rleaves) 3))
+    (assert-true "4.2g axiom-region-modified-regs reports modified %r9 without spurious %rbx"
+                 (and (memq '%r9 (axiom-region-modified-regs st0 st-loop))
+                      (not (memq '%rbx (axiom-region-modified-regs st0 st-loop)))))
+    (assert-true "4.2h axiom-region-written-addrs detects %rdi write across branches"
+                 (not (null? (axiom-region-written-addrs (%sym-state-mem st-loop) '(sym-mem init)))))))
+
+;; 4.3 equiv_of_meets composition with compositional regions + define-lir-contract
+(let* ((cL '(define-lir-contract comp_fn
+              (:borrow ((%rdi 64 rw) (%rsi 64 ro)))
+              (:pre (= %rcx 4))))
+       (cR '(define-lir-contract comp_fn
+              (:borrow ((%rdi 64 rw) (%rsi 64 ro)))
+              (:pre (= %rcx 4))))
+       (orig-c
+        '((%label L0) (%mov %rax 1) (%jump L1)
+          (%label L1) (%add %rax 2) (%add %rax 3) (%ret)))
+       (opt-c
+        '((%label R0) (%mov %rax 1) (%jump R1)
+          (%label R1) (%add %rax 5) (%ret)))
+       (proof-c
+        '(equiv-proof
+           (target-fn "comp_fn")
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (and (= L.%rax R.%rax) (mem-eq-outside-scratch? L.mem R.mem)))))
+           (regions
+             ((region reg0 (entry (L0 R0)) (exits ((L1 R1))) (frame (preserved-regs (%rbx)) (preserved-mem (%rsi))))
+              (region reg1 (entry (L1 R1)) (exits ((%return %return))) (frame (preserved-regs (%rbx)) (preserved-mem (%rsi))))))
+           (obs-spec sysv-amd64-obs)))
+       (res (axiom-equiv-of-meets-verify 'comp_fn orig-c opt-c cL cR 'sysv-amd64-obs 64 proof-c)))
+  (assert-equal "4.3 equiv_of_meets composes with compositional regions" 'proved (car res)))
+
+;; 4.4 Negative test: missing exit region (r_exit omitted -> uncovered exit) -> REJECT AXIOM-REGION-001
+(let* ((orig-m '((%label L0) (%mov %rax 1) (%jump L1) (%label L1) (%ret)))
+       (opt-m  '((%label R0) (%mov %rax 1) (%jump R1) (%label R1) (%ret)))
+       (proof-uncov
+        '(equiv-proof
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (equal-machine-state? L R))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((L1 R1))))))
+           (obs-spec sysv-amd64-obs)))
+       (res (axiom-verify-simulation proof-uncov orig-m opt-m '())))
+  (assert-equal "4.4a incomplete region coverage rejected" 'rejected (car res))
+  (assert-equal "4.4b reason is region-coverage-failed" 'region-coverage-failed (cadr res)))
+
+;; 4.5 Negative test: unreachable disconnected fake region + missing entry region -> REJECT AXIOM-REGION-001
+(let* ((orig-u '((%label L0) (%jump L1) (%label L1) (%ret)))
+       (opt-u  '((%label R0) (%jump R1) (%label R1) (%ret)))
+       (proof-unreach
+        '(equiv-proof
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (equal-machine-state? L R))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((L1 R1))))
+              (region r1 (entry (L1 R1)) (exits ((%return %return))))
+              (region r_dup (entry (L1 R1)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res-dup (axiom-verify-simulation proof-unreach orig-u opt-u '()))
+       (proof-no-entry
+        '(equiv-proof
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (equal-machine-state? L R))))
+           (regions
+             ((region r1 (entry (L1 R1)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res-no-entry (axiom-verify-simulation proof-no-entry orig-u opt-u '())))
+  (assert-equal "4.5a duplicate region entry rejected" 'rejected (car res-dup))
+  (assert-equal "4.5b reason is region-coverage-failed" 'region-coverage-failed (cadr res-dup))
+  (assert-equal "4.5c missing entry region rejected" 'rejected (car res-no-entry))
+  (assert-equal "4.5d reason is region-coverage-failed" 'region-coverage-failed (cadr res-no-entry)))
+
+;; 4.6 Negative test: uncut internal loop cycle inside a region -> REJECT uncut-cycle
+(let* ((loop-cfg '((%label L0) (%label L_bad) (%sub %rcx 1) (%cmp %rcx 0) (%jump-cond jne L_bad) (%ret)))
+       (proof-cyc
+        '(equiv-proof
+           (matching-points ((L0 L0) (relation (equal-machine-state? L R))))
+           (regions
+             ((region r0 (entry (L0 L0)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res (axiom-verify-simulation proof-cyc loop-cfg loop-cfg '())))
+  (assert-equal "4.6a uncut cycle inside region rejected" 'rejected (car res))
+  (assert-equal "4.6b reason is uncut-cycle" 'uncut-cycle (cadr res)))
+
+;; 4.7 Negative test: register frame violation (opt clobbers preserved callee-saved %rbx) -> REJECT AXIOM-REGION-002
+(let* ((orig-fr '((%label L0) (%mov %rax 7) (%jump L1) (%label L1) (%ret)))
+       (opt-fr  '((%label R0) (%mov %rbx 999) (%mov %rax 7) (%jump R1) (%label R1) (%ret)))
+       (proof-fr
+        '(equiv-proof
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (and (= L.%rax R.%rax) (mem-eq-outside-scratch? L.mem R.mem)))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((L1 R1))) (frame (preserved-regs (%rbx))))
+              (region r1 (entry (L1 R1)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res (axiom-verify-simulation proof-fr orig-fr opt-fr '())))
+  (assert-equal "4.7a preserved-regs clobber rejected" 'rejected (car res))
+  (assert-equal "4.7b reason is region-frame-violated" 'region-frame-violated (cadr res)))
+
+;; 4.8 Negative test: memory frame violation (direct write to preserved-mem OR write without non-overlapping?)
+(let* ((orig-m0 '((%label L0) (%store %rdi 0 5) (%mov %rax 5) (%jump L1) (%label L1) (%ret)))
+       (opt-m0  '((%label R0) (%store %rdi 0 5) (%mov %rax 5) (%jump R1) (%label R1) (%ret)))
+       (opt-m-bad '((%label R0) (%store %rsi 8 42) (%store %rdi 0 5) (%mov %rax 5) (%jump R1) (%label R1) (%ret)))
+       (proof-m1
+        '(equiv-proof
+           (precondition (non-overlapping? %rdi %rsi))
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (= L.%rax R.%rax))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((L1 R1))) (frame (preserved-mem (%rsi))))
+              (region r1 (entry (L1 R1)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res1 (axiom-verify-simulation proof-m1 orig-m0 opt-m-bad '()))
+       ;; Without (non-overlapping? %rdi %rsi), writing %rdi may alias %rsi!
+       (proof-m2
+        '(equiv-proof
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (= L.%rax R.%rax))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((L1 R1))) (frame (preserved-mem (%rsi))))
+              (region r1 (entry (L1 R1)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res2 (axiom-verify-simulation proof-m2 orig-m0 opt-m0 '())))
+  (assert-equal "4.8a direct write to preserved-mem rejected" 'rejected (car res1))
+  (assert-equal "4.8b reason is region-frame-violated" 'region-frame-violated (cadr res1))
+  (assert-equal "4.8c unproved non-aliasing write against preserved-mem rejected" 'rejected (car res2))
+  (assert-equal "4.8d reason is region-frame-violated" 'region-frame-violated (cadr res2)))
+
+;; 4.9 Negative test: malformed (regions ...) schema (CWE-20), undeclared jump exit, & vacuous precondition
+(let* ((mal-r (axiom-verify-simulation
+               '(equiv-proof
+                  (matching-points ((L0 R0) (relation (equal-machine-state? L R))))
+                  (regions ((bad-region-form)))
+                  (obs-spec sysv-amd64-obs))
+               '((%label L0) (%ret)) '((%label R0) (%ret)) '()))
+       (orig-j '((%label L0) (%jump L1) (%label L1) (%ret)))
+       (opt-j  '((%label R0) (%jump R1) (%label R1) (%ret)))
+       (proof-undec
+        '(equiv-proof
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R)))
+             ((L1 R1) (relation (equal-machine-state? L R))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((%return %return))))
+              (region r1 (entry (L1 R1)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res-undec (axiom-verify-simulation proof-undec orig-j opt-j '()))
+       (proof-vac
+        '(equiv-proof
+           (precondition (and (= %rdi 1) (= %rdi 2)))
+           (matching-points
+             ((L0 R0) (relation (equal-machine-state? L R))))
+           (regions
+             ((region r0 (entry (L0 R0)) (exits ((%return %return))))))
+           (obs-spec sysv-amd64-obs)))
+       (res-vac (axiom-verify-simulation proof-vac '((%label L0) (%ret)) '((%label R0) (%ret)) '())))
+  (assert-equal "4.9a malformed regions rejected (CWE-20)" 'rejected (car mal-r))
+  (assert-equal "4.9b reason is malformed-equiv-proof" 'malformed-equiv-proof (cadr mal-r))
+  (assert-equal "4.9c undeclared region exit jump rejected" 'rejected (car res-undec))
+  (assert-equal "4.9d reason is region-coverage-failed" 'region-coverage-failed (cadr res-undec))
+  (assert-equal "4.9e vacuous precondition in region proof rejected" 'rejected (car res-vac))
+  (assert-equal "4.9f reason is vacuous-precondition" 'vacuous-precondition (cadr res-vac)))
+
 (test-end)

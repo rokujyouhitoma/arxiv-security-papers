@@ -223,8 +223,11 @@
                                        (else
                                         (axiom-equiv-verify orig-insts opt-insts obs-spec-or-regs frame-bytes unary-facts)))))
                          (if (and (pair? eq-res) (eq? (car eq-res) 'proved) (eq? (cadr eq-res) *proof-seal-cap*))
-                             (list 'proved *proof-seal-cap* 'TotalEquiv
-                                   (axiom-equiv-seal! *proof-seal-cap* '(:total-equiv :equiv-verified) opt-insts))
+                             (let ((seal-attrs (if (eq? (caddr eq-res) 'CompositionalRegionEquiv)
+                                                   '(:total-equiv :compositional-regions :equiv-verified)
+                                                   '(:total-equiv :equiv-verified))))
+                               (list 'proved *proof-seal-cap* 'TotalEquiv
+                                     (axiom-equiv-seal! *proof-seal-cap* seal-attrs opt-insts)))
                              eq-res)))))))))))
 
 

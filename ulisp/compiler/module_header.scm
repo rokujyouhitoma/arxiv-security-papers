@@ -1039,6 +1039,12 @@
   axiom-check-precondition-sat
   axiom-dump-expanded-theorem
   axiom-model-boundary-report
+  axiom-sym-exec-region
+  axiom-region-modified-regs
+  axiom-region-written-addrs
+  axiom-verify-region-coverage
+  axiom-verify-region-frame
+  axiom-verify-compositional-regions
   proof-lean4-contains-sorry?
   proof-verify-equiv-file-audited)
 

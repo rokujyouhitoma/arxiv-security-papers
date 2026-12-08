@@ -261,6 +261,7 @@
                         (if hit hit obs-spec-or-regs)))
                      (else obs-spec-or-regs)))
          (expanded-mps (if parsed (list-ref parsed 3) '()))
+         (expanded-regions (if (and parsed (>= (length parsed) 8)) (list-ref parsed 7) '()))
          (fuel1 (cons *proof-equiv-max-steps* '()))
          (fuel2 (cons *proof-equiv-max-steps* '()))
          (st1 (proof-sym-exec-block orig-insts (proof-sym-init-state) '() '() fuel1))
@@ -278,6 +279,7 @@
           (list 'precondition expanded-pre)
           (list 'obs-spec raw-spec)
           (list 'matching-points expanded-mps)
+          (list 'regions expanded-regions)
           (list 'orig-output orig-outs)
           (list 'opt-output opt-outs))))
 
@@ -322,6 +324,7 @@
         (list 'verified-scope
               '(lir-core-semantics-preservation
                 total-and-simulation-equivalence
+                compositional-region-splitting
                 lrat-verified-64bit-bitvector-implication
                 precondition-sat-non-vacuity
                 abi-stack-and-constant-time-security
