@@ -8,12 +8,12 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
-| **1062** | Phase V4-5: `typed_lir.scm` 分離論理フレーム規則（`modifies`/`preserves`）＆ Stage 5b 実機ベンチマーク有意性ゲート | Feature | In Progress | [1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md](1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1062** | Phase V4-5: `typed_lir.scm` 分離論理フレーム規則（`modifies`/`preserves`）＆ Stage 5b 実機ベンチマーク有意性ゲート（**46/46 + 48/48 PASS**, `AXIOM-FRAME-001/002`, Welch t 検定＋`--benchmark-gate`） | Feature | 2026-12-08 | [1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md](closed/1062-add-separation-logic-frame-rule-and-hardware-benchmark-significance-gate.md) |
 | **1061** | Phase V4-4: 非停止トレース模倣・インタプリタ仕様リファインメント ＆ JIT Deopt 検証統合（**33/33 PASS**, `reactive-actor-obs`, `TracePrefixSimulation`, `deopt-snapshot->equiv-relation`, `AXIOM-REFINE-001`） | Feature | 2026-12-08 | [1061-extend-equivalence-to-trace-simulation-interpreter-refinement-and-jit-deopt.md](closed/1061-extend-equivalence-to-trace-simulation-interpreter-refinement-and-jit-deopt.md) |
 | **1060** | Phase V4-3: `equiv-proof` v2 への検証済みプログラム分割（Compositional Region Splitting）導入（**52/52 PASS**, CFG 被覆＋境界フレーム保存＋非整合分割拒否） | Feature | 2026-12-08 | [1060-add-compositional-region-splitting-to-equiv-proof-v2.md](closed/1060-add-compositional-region-splitting-to-equiv-proof-v2.md) |
 | **1050** | Phase T3: SysV AMD64 ABI 相互運用ランダム生成クロスリンクテスト（GCC/Clang ↔ `ulisp-cc`, **6/6 マトリクス × 48 双方向ケース PASS**, LIR 戻り値/スタック引数最適化バグ修正＋`make -C ulisp test` 全 PASS） | Feature | 2026-12-08 | [1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md](closed/1050-implement-sysv-amd64-abi-random-cross-link-test-generator.md) |

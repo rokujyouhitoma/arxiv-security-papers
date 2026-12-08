@@ -17,9 +17,176 @@
 
 (define *axiom-verified-patches* (cons '() '()))
 (define *axiom-patch-prefilter-hook* (cons #f '()))
+(define *axiom-benchmark-gate-config* (cons #f '()))
+(define *axiom-last-benchmark-report* (cons #f '()))
 
 (define (axiom-reset-verified-patches!)
   (set-car! *axiom-verified-patches* '()))
+
+(define (axiom-reset-benchmark-gate!)
+  (set-car! *axiom-benchmark-gate-config* #f)
+  (set-car! *axiom-last-benchmark-report* #f))
+
+;;; -----------------------------------------------------------------------
+;;; 1b. Stage 5b: Statistical Hardware Benchmark Significance Gate (#1062)
+;;; -----------------------------------------------------------------------
+
+(define (%pa-pos-num-list? xs)
+  (and (list? xs)
+       (pair? xs)
+       (let loop ((cur xs))
+         (or (null? cur)
+             (and (number? (car cur))
+                  (> (car cur) 0)
+                  (loop (cdr cur)))))))
+
+(define (%pa-insert-sorted-num x xs)
+  (if (or (null? xs) (<= x (car xs)))
+      (cons x xs)
+      (cons (car xs) (%pa-insert-sorted-num x (cdr xs)))))
+
+(define (%pa-sort-nums xs)
+  (let loop ((rem xs) (acc '()))
+    (if (null? rem)
+        acc
+        (loop (cdr rem) (%pa-insert-sorted-num (car rem) acc)))))
+
+(define (%pa-median-num xs)
+  (let* ((s (%pa-sort-nums xs))
+         (n (length s))
+         (mid (quotient n 2)))
+    (if (= (modulo n 2) 1)
+        (list-ref s mid)
+        (/ (+ (list-ref s (- mid 1)) (list-ref s mid)) 2))))
+
+(define (%pa-mean-num xs)
+  (let ((n (length xs)))
+    (let loop ((cur xs) (sum 0))
+      (if (null? cur)
+          (/ sum n)
+          (loop (cdr cur) (+ sum (car cur)))))))
+
+(define (%pa-sample-var xs mean-val)
+  (let ((n (length xs)))
+    (if (<= n 1)
+        0
+        (let loop ((cur xs) (acc 0))
+          (if (null? cur)
+              (/ acc (- n 1))
+              (let ((d (- (car cur) mean-val)))
+                (loop (cdr cur) (+ acc (* d d)))))))))
+
+(define (axiom-evaluate-benchmark-gate fn baseline-samples candidate-samples min-samples min-speedup-pct min-t-stat)
+  (let* ((eff-min-n (if (and (integer? min-samples) (>= min-samples 5)) min-samples 5))
+         (eff-speedup (if (and (number? min-speedup-pct) (>= min-speedup-pct 0)) min-speedup-pct 2))
+         (eff-t (if (and (number? min-t-stat) (>= min-t-stat 0)) min-t-stat 2)))
+    (cond
+      ((or (not (%pa-pos-num-list? baseline-samples))
+           (not (%pa-pos-num-list? candidate-samples)))
+       (list 'rejected 'benchmark-invalid-samples fn baseline-samples candidate-samples))
+      ((or (< (length baseline-samples) eff-min-n)
+           (< (length candidate-samples) eff-min-n))
+       (list 'rejected 'benchmark-insufficient-samples fn
+             (list 'baseline-n (length baseline-samples) 'candidate-n (length candidate-samples) 'required eff-min-n)))
+      (else
+       (let* ((nb (length baseline-samples))
+              (nc (length candidate-samples))
+              (mean-b (%pa-mean-num baseline-samples))
+              (mean-c (%pa-mean-num candidate-samples))
+              (med-b (%pa-median-num baseline-samples))
+              (med-c (%pa-median-num candidate-samples))
+              (var-b (%pa-sample-var baseline-samples mean-b))
+              (var-c (%pa-sample-var candidate-samples mean-c))
+              (se-sq (+ (/ var-b nb) (/ var-c nc)))
+              (diff (- mean-b mean-c))
+              (speedup-pct (* 100 (/ diff mean-b)))
+              (t-sq (if (> se-sq 0) (/ (* diff diff) se-sq) 999999))
+              (t-req-sq (* eff-t eff-t))
+              (metrics (list 'fn fn
+                             'speedup-pct speedup-pct
+                             't-sq t-sq
+                             'mean-base mean-b
+                             'mean-cand mean-c
+                             'median-base med-b
+                             'median-cand med-c)))
+         (set-car! *axiom-last-benchmark-report* metrics)
+         (cond
+           ((<= diff 0)
+            (list 'rejected 'benchmark-regression fn metrics))
+           ((< (* 100 diff) (* eff-speedup mean-b))
+            (list 'rejected 'benchmark-below-threshold fn metrics))
+           ((and (> se-sq 0) (< t-sq t-req-sq))
+            (list 'rejected 'benchmark-not-significant fn metrics))
+           (else
+            (list 'accepted metrics))))))))
+
+(define (axiom-register-benchmark-gate! cfg)
+  (if (not cfg)
+      (begin (set-car! *axiom-benchmark-gate-config* #f) #t)
+      (if (not (and (list? cfg) (pair? cfg) (memq (car cfg) '(benchmark-gate benchmark-policy))))
+          #f
+          (let* ((fields (cdr cfg))
+                 (ms-f (%pa-field fields 'min-samples))
+                 (sp-f (%pa-field fields 'min-speedup-pct))
+                 (ts-f (%pa-field fields 'min-t-stat))
+                 (sm-f (%pa-field fields 'samples))
+                 (min-n (if (and ms-f (integer? (cadr ms-f)) (>= (cadr ms-f) 5)) (cadr ms-f) 5))
+                 (min-sp (if (and sp-f (number? (cadr sp-f)) (>= (cadr sp-f) 0)) (cadr sp-f) 2))
+                 (min-t (if (and ts-f (number? (cadr ts-f)) (>= (cadr ts-f) 0)) (cadr ts-f) 2))
+                 (samples (if (and sm-f (list? (cadr sm-f))) (cadr sm-f) '())))
+            (set-car! *axiom-benchmark-gate-config* (list min-n min-sp min-t samples))
+            #t))))
+
+(define (%pa-safe-bench-path? path)
+  (and (string? path)
+       (> (string-length path) 0)
+       (sbi-safe-dep-path? path)
+       (diagnostic-safe-output-path? path)
+       (let ((len (string-length path)))
+         (let loop ((i 0))
+           (if (>= i len)
+               #t
+               (let ((ch (string-ref path i)))
+                 (if (or (char=? ch #\;)
+                         (char=? ch #\|)
+                         (char=? ch #\&)
+                         (char=? ch #\`)
+                         (char=? ch #\$)
+                         (char=? ch #\<)
+                         (char=? ch #\>)
+                         (char=? ch #\*))
+                     #f
+                     (loop (+ i 1)))))))))
+
+(define (axiom-load-benchmark-gate-file! path)
+  (if (not (%pa-safe-bench-path? path))
+      (list 'rejected 'AXIOM-BENCH-PATH path)
+      (if (not (file-exists? path))
+          (list 'rejected 'AXIOM-BENCH-MISSING path)
+          (let ((p (open-input-file path)))
+            (if (not p)
+                (list 'rejected 'AXIOM-BENCH-IO path)
+                (let ((form (read p)))
+                  (close-input-port p)
+                  (if (axiom-register-benchmark-gate! form)
+                      (list 'loaded path)
+                      (list 'rejected 'AXIOM-BENCH-SCHEMA form))))))))
+
+(define (%pa-lookup-bench-samples fn fields cfg-samples)
+  (let ((inline-f (%pa-field fields 'benchmark-samples)))
+    (if (and inline-f (list? (cadr inline-f)))
+        (let* ((bf (%pa-field (cadr inline-f) 'baseline))
+               (cf (%pa-field (cadr inline-f) 'candidate)))
+          (if (and bf cf)
+              (cons (cadr bf) (cadr cf))
+              #f))
+        (let loop ((xs cfg-samples))
+          (if (null? xs)
+              #f
+              (let ((e (car xs)))
+                (if (and (list? e) (>= (length e) 3) (eq? (car e) fn))
+                    (cons (cadr e) (caddr e))
+                    (loop (cdr xs)))))))))
 
 (define (axiom-verified-patches-list)
   (car *axiom-verified-patches*))
@@ -127,13 +294,30 @@
                         (if (and (pair? v-res) (eq? (car v-res) 'rejected))
                             v-res
                             (list 'rejected 'verification-failed v-res))
-                        ;; Stage 4 & 5: Verify minted seal & :equiv-verified attr before registry
+                        ;; Stage 4 & 5: Verify minted seal & :equiv-verified attr before Stage 5b gate
                         (let ((sealed (list-ref v-res 3)))
                           (if (and (proof-valid-seal? sealed)
                                    (proof-seal-has-attr? sealed ':equiv-verified))
-                              (let ((entry (list fn orig opt sealed)))
-                                (%pa-register-sealed-patch! entry)
-                                (list 'sealed fn sealed))
+                              (let* ((bg-cfg (car *axiom-benchmark-gate-config*))
+                                     (inline-samples (%pa-lookup-bench-samples fn fields (if bg-cfg (list-ref bg-cfg 3) '()))))
+                                (if (or bg-cfg inline-samples)
+                                    (if (not inline-samples)
+                                        (list 'rejected 'benchmark-gate-failed fn
+                                              (list 'benchmark-missing-samples fn))
+                                        (let* ((min-n (if bg-cfg (list-ref bg-cfg 0) 5))
+                                               (min-sp (if bg-cfg (list-ref bg-cfg 1) 2))
+                                               (min-t (if bg-cfg (list-ref bg-cfg 2) 2))
+                                               (bg-res (axiom-evaluate-benchmark-gate
+                                                        fn (car inline-samples) (cdr inline-samples)
+                                                        min-n min-sp min-t)))
+                                          (if (and (pair? bg-res) (eq? (car bg-res) 'accepted))
+                                              (let ((entry (list fn orig opt sealed)))
+                                                (%pa-register-sealed-patch! entry)
+                                                (list 'sealed fn sealed))
+                                              (list 'rejected 'benchmark-gate-failed fn bg-res))))
+                                    (let ((entry (list fn orig opt sealed)))
+                                      (%pa-register-sealed-patch! entry)
+                                      (list 'sealed fn sealed))))
                               (list 'rejected 'forged-seal 'PROOF-CWE-807)))))))))))
 
 ;;; -----------------------------------------------------------------------

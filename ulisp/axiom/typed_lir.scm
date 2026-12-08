@@ -64,6 +64,22 @@
          (memq (caddr nb) '(ro rw))
          #t)))
 
+(define (%tl-valid-frame-region? r)
+  (and (list? r)
+       (= (length r) 3)
+       (symbol? (car r))
+       (integer? (cadr r))
+       (>= (cadr r) 0)
+       (integer? (caddr r))
+       (> (caddr r) (cadr r))))
+
+(define (%tl-valid-frame-clause? fc)
+  (and (list? (cadr fc))
+       (let loop ((xs (cadr fc)))
+         (or (null? xs)
+             (and (%tl-valid-frame-region? (car xs))
+                  (loop (cdr xs)))))))
+
 (define (axiom-valid-lir-contract? form)
   (if (not (and (list? form)
                 (>= (length form) 3)
@@ -73,6 +89,8 @@
       (let* ((fields (cddr form))
              (rt-c (%tl-clause fields ':reg-types))
              (br-c (%tl-clause fields ':borrow))
+             (mod-c (%tl-clause fields ':modifies))
+             (pre-c (%tl-clause fields ':preserves))
              (dec-c (%tl-clause fields ':decreases)))
         (and (if rt-c
                  (and (list? (cadr rt-c))
@@ -88,6 +106,8 @@
                             (and (%tl-valid-borrow-entry? (car xs))
                                  (loop (cdr xs))))))
                  #t)
+             (if mod-c (%tl-valid-frame-clause? mod-c) #t)
+             (if pre-c (%tl-valid-frame-clause? pre-c) #t)
              (if dec-c
                  (or (symbol? (cadr dec-c)) (pair? (cadr dec-c)))
                  #t)))))
@@ -118,6 +138,14 @@
 (define (lir-contract-decreases c)
   (let ((hit (%tl-clause (cddr c) ':decreases)))
     (if hit (cadr hit) #f)))
+
+(define (lir-contract-modifies c)
+  (let ((hit (%tl-clause (cddr c) ':modifies)))
+    (if hit (cadr hit) '())))
+
+(define (lir-contract-preserves c)
+  (let ((hit (%tl-clause (cddr c) ':preserves)))
+    (if hit (cadr hit) '())))
 
 (define (axiom-register-lir-contract! form)
   (if (not (axiom-valid-lir-contract? form))
@@ -311,6 +339,72 @@
      (or (%tl-contains-meets-forged-sym? (car node))
          (%tl-contains-meets-forged-sym? (cdr node))))))
 
+(define (%tl-regions-overlap? r1 r2)
+  (and (eq? (car r1) (car r2))
+       (< (cadr r1) (caddr r2))
+       (> (caddr r1) (cadr r2))))
+
+(define (%tl-check-frame-disjointness modifies preserves)
+  (let loop-m ((ms modifies))
+    (if (null? ms)
+        (list #t 'ok)
+        (let ((mr (car ms)))
+          (let loop-p ((ps preserves))
+            (if (null? ps)
+                (loop-m (cdr ms))
+                (if (%tl-regions-overlap? mr (car ps))
+                    (list #f (list 'AXIOM-FRAME-001 'overlapping-modifies-preserves mr (car ps)))
+                    (loop-p (cdr ps)))))))))
+
+(define (%tl-check-frame-writes insts modifies preserves has-mod-decl?)
+  (if (and (not has-mod-decl?) (null? preserves))
+      (list #t 'ok)
+      (let loop ((xs insts))
+        (if (null? xs)
+            (list #t 'ok)
+            (let* ((inst (car xs))
+                   (acc (%tl-inst-mem-access inst)))
+              (if (or (not acc) (not (eq? (car acc) 'store)))
+                  (loop (cdr xs))
+                  (let ((base (list-ref acc 1))
+                        (off  (list-ref acc 2))
+                        (w    (list-ref acc 3)))
+                    (if (%tl-stack-reg? base)
+                        (loop (cdr xs))
+                        (if (not (integer? off))
+                            (list #f (list 'AXIOM-FRAME-002 'non-constant-frame-write inst))
+                            (let* ((hi (+ off w))
+                                   (hits-pres?
+                                    (let pchk ((ps preserves))
+                                      (and (pair? ps)
+                                           (or (and (eq? (caar ps) base)
+                                                    (< off (caddr (car ps)))
+                                                    (> hi (cadr (car ps))))
+                                               (pchk (cdr ps)))))))
+                              (cond
+                                (hits-pres?
+                                 (list #f (list 'AXIOM-FRAME-002 'write-to-preserved-region inst)))
+                                (has-mod-decl?
+                                 (let ((in-mod?
+                                        (let mchk ((ms modifies))
+                                          (and (pair? ms)
+                                               (or (and (eq? (caar ms) base)
+                                                        (>= off (cadr (car ms)))
+                                                        (<= hi (caddr (car ms))))
+                                                   (mchk (cdr ms)))))))
+                                   (if in-mod?
+                                       (loop (cdr xs))
+                                       (list #f (list 'AXIOM-FRAME-002 'undeclared-frame-write inst)))))
+                                (else
+                                 (let ((in-pres-base?
+                                        (let bchk ((ps preserves))
+                                          (and (pair? ps)
+                                               (or (eq? (caar ps) base)
+                                                   (bchk (cdr ps)))))))
+                                   (if in-pres-base?
+                                       (loop (cdr xs))
+                                       (list #f (list 'AXIOM-FRAME-002 'undeclared-frame-write inst))))))))))))))))
+
 (define (axiom-check-lir-meets fn-name insts contract unary-facts)
   (cond
     ((or (axiom-forged-ast? insts) (%tl-contains-meets-forged-sym? insts))
@@ -319,20 +413,29 @@
      (list #f (list 'AXIOM-MEETS-001 'invalid-contract contract)))
     (else
      (let* ((borrows (lir-contract-borrows contract))
+            (modifies (lir-contract-modifies contract))
+            (preserves (lir-contract-preserves contract))
+            (has-mod-decl? (and (%tl-clause (cddr contract) ':modifies) #t))
             (ex-chk (%tl-check-borrow-exclusivity borrows)))
        (if (not (car ex-chk))
            ex-chk
-           (let ((mem-chk (%tl-check-mem-accesses insts borrows)))
-             (if (not (car mem-chk))
-                 mem-chk
-                 (let ((dec-chk (%tl-check-decreases insts (lir-contract-decreases contract))))
-                   (if (not (car dec-chk))
-                       dec-chk
-                       (list #t (list 'meets-ok
-                                      fn-name
-                                      (axiom-equiv-seal! *proof-seal-cap*
-                                                         '(:meets-verified)
-                                                         insts))))))))))))
+           (let ((fdis-chk (%tl-check-frame-disjointness modifies preserves)))
+             (if (not (car fdis-chk))
+                 fdis-chk
+                 (let ((mem-chk (%tl-check-mem-accesses insts borrows)))
+                   (if (not (car mem-chk))
+                       mem-chk
+                       (let ((fw-chk (%tl-check-frame-writes insts modifies preserves has-mod-decl?)))
+                         (if (not (car fw-chk))
+                             fw-chk
+                             (let ((dec-chk (%tl-check-decreases insts (lir-contract-decreases contract))))
+                               (if (not (car dec-chk))
+                                   dec-chk
+                                   (list #t (list 'meets-ok
+                                                  fn-name
+                                                  (axiom-equiv-seal! *proof-seal-cap*
+                                                                     '(:meets-verified)
+                                                                     insts))))))))))))))))
 
 (define (%tl-safe-bounds-check-removable? inst borrows)
   (if (not (and (pair? inst)
@@ -390,27 +493,53 @@
   (if (not (axiom-valid-lir-contract? contract))
       '()
       (let* ((borrows (lir-contract-borrows contract))
-             (ex-chk (%tl-check-borrow-exclusivity borrows)))
-        (if (not (car ex-chk))
+             (modifies (lir-contract-modifies contract))
+             (preserves (lir-contract-preserves contract))
+             (ex-chk (%tl-check-borrow-exclusivity borrows))
+             (fdis-chk (%tl-check-frame-disjointness modifies preserves)))
+        (if (or (not (car ex-chk)) (not (car fdis-chk)))
             '()
-            (let outer ((xs borrows) (acc '()))
-              (if (null? xs)
-                  (reverse acc)
-                  (let* ((b1 (car xs))
-                         (r1 (car b1))
-                         (l1 (cadr b1))
-                         (m1 (caddr b1))
-                         (acc2 (let inner ((ys (cdr xs)) (cur acc))
-                                 (if (null? ys)
-                                     cur
-                                     (let* ((b2 (car ys))
-                                            (r2 (car b2))
-                                            (l2 (cadr b2))
-                                            (m2 (caddr b2)))
-                                       (if (and (not (eq? r1 r2))
-                                                (or (eq? m1 'rw) (eq? m2 'rw)))
-                                           (inner (cdr ys)
-                                                  (cons (list 'disjoint-range r1 0 l1 r2 0 l2)
-                                                        (cons (list 'disjoint-base r1 r2) cur)))
-                                           (inner (cdr ys) cur)))))))
-                    (outer (cdr xs) acc2))))))))
+            (let* ((borrow-facts
+                    (let outer ((xs borrows) (acc '()))
+                      (if (null? xs)
+                          (reverse acc)
+                          (let* ((b1 (car xs))
+                                 (r1 (car b1))
+                                 (l1 (cadr b1))
+                                 (m1 (caddr b1))
+                                 (acc2 (let inner ((ys (cdr xs)) (cur acc))
+                                         (if (null? ys)
+                                             cur
+                                             (let* ((b2 (car ys))
+                                                    (r2 (car b2))
+                                                    (l2 (cadr b2))
+                                                    (m2 (caddr b2)))
+                                               (if (and (not (eq? r1 r2))
+                                                        (or (eq? m1 'rw) (eq? m2 'rw)))
+                                                   (inner (cdr ys)
+                                                          (cons (list 'disjoint-range r1 0 l1 r2 0 l2)
+                                                                (cons (list 'disjoint-base r1 r2) cur)))
+                                                   (inner (cdr ys) cur)))))))
+                            (outer (cdr xs) acc2)))))
+                   (pres-facts
+                    (let ploop ((ps preserves) (acc '()))
+                      (if (null? ps)
+                          (reverse acc)
+                          (let ((pr (car ps)))
+                            (ploop (cdr ps)
+                                   (cons (list 'frame-preserved (car pr) (cadr pr) (caddr pr)) acc))))))
+                   (frame-disjoint-facts
+                    (let mloop ((ms modifies) (acc '()))
+                      (if (null? ms)
+                          (reverse acc)
+                          (let ((mr (car ms)))
+                            (let ploop2 ((ps preserves) (cur acc))
+                              (if (null? ps)
+                                  (mloop (cdr ms) cur)
+                                  (let ((pr (car ps)))
+                                    (ploop2 (cdr ps)
+                                            (cons (list 'disjoint-range
+                                                        (car mr) (cadr mr) (caddr mr)
+                                                        (car pr) (cadr pr) (caddr pr))
+                                                  cur))))))))))
+              (append borrow-facts (append pres-facts frame-disjoint-facts)))))))

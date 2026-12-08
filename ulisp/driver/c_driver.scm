@@ -141,12 +141,15 @@
 
 (define *c99-driver-vm-fuel* (cons *lir-vm-default-fuel* '()))
 (define *c99-driver-apply-patch-file* (cons #f '()))
+(define *c99-driver-benchmark-gate-file* (cons #f '()))
 (define *c99-driver-dump-hot-lir-file* (cons #f '()))
 (define *c99-driver-extract-lir-fn* (cons #f '()))
 
 (define (parse-c-driver-args argv)
   (set-car! *c99-driver-vm-fuel* *lir-vm-default-fuel*)
   (set-car! *c99-driver-apply-patch-file* #f)
+  (set-car! *c99-driver-benchmark-gate-file* #f)
+  (axiom-reset-benchmark-gate!)
   (set-car! *c99-driver-dump-hot-lir-file* #f)
   (set-car! *c99-driver-extract-lir-fn* #f)
   (axiom-reset-verified-patches!)
@@ -439,6 +442,22 @@
                                     (string-append "Unsafe --apply-verified-patch path: " val)
                                     "<c-driver>"))
                  (set-car! *c99-driver-apply-patch-file* val)
+                 (loop (cdr rest) inputs inc-dirs sys-dirs defs undefs lib-dirs libs ld-flags prefix-maps)))
+              ((%c-drv-starts-with? arg "--benchmark-gate=")
+               (let ((val (substring arg 17 (string-length arg))))
+                 (if (not (diagnostic-safe-output-path? val))
+                     (%c-drv-error! "AXIOM-PATCH-FAIL"
+                                    (string-append "Unsafe --benchmark-gate path: " val)
+                                    "<c-driver>"))
+                 (set-car! *c99-driver-benchmark-gate-file* val)
+                 (loop rest inputs inc-dirs sys-dirs defs undefs lib-dirs libs ld-flags prefix-maps)))
+              ((string=? arg "--benchmark-gate")
+               (let ((val (req-val "--benchmark-gate" rest)))
+                 (if (not (diagnostic-safe-output-path? val))
+                     (%c-drv-error! "AXIOM-PATCH-FAIL"
+                                    (string-append "Unsafe --benchmark-gate path: " val)
+                                    "<c-driver>"))
+                 (set-car! *c99-driver-benchmark-gate-file* val)
                  (loop (cdr rest) inputs inc-dirs sys-dirs defs undefs lib-dirs libs ld-flags prefix-maps)))
               ((%c-drv-starts-with? arg "--dump-hot-lir=")
                (let ((val (substring arg 15 (string-length arg))))
@@ -1484,6 +1503,12 @@
          (mode (c-drv-mode opts))
          (target (c-drv-target opts))
          (out (c-drv-output opts)))
+    (if (car *c99-driver-benchmark-gate-file*)
+        (let ((bres (axiom-load-benchmark-gate-file! (car *c99-driver-benchmark-gate-file*))))
+          (if (not (and (pair? bres) (eq? (car bres) 'loaded)))
+              (%c-drv-error! "AXIOM-PATCH-FAIL"
+                             "Benchmark gate configuration load failed"
+                             (car *c99-driver-benchmark-gate-file*)))))
     (if (car *c99-driver-apply-patch-file*)
         (if (not (proof-apply-verified-patch-file (car *c99-driver-apply-patch-file*)))
             (%c-drv-error! "AXIOM-PATCH-FAIL"

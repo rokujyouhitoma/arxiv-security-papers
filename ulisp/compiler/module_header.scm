@@ -891,6 +891,10 @@
   proof-verify-equiv-file
   *axiom-verified-patches*
   axiom-reset-verified-patches!
+  axiom-reset-benchmark-gate!
+  axiom-evaluate-benchmark-gate
+  axiom-register-benchmark-gate!
+  axiom-load-benchmark-gate-file!
   axiom-verify-and-seal-patch-bundle
   axiom-apply-verified-patches
   axiom-extract-hot-lir-functions

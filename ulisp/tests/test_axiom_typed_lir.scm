@@ -171,4 +171,64 @@
 (axiom-meets-hooks-clear!)
 (axiom-reset-lir-contracts!)
 
+;;; -----------------------------------------------------------------------
+;;; Group 5: Separation Logic Frame Rule (:modifies / :preserves) (#1062)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 5: Separation Logic Frame Rule (:modifies / :preserves) (#1062) ---\n")
+
+(let* ((frame-ok-c
+        '(define-lir-contract frame_fn_ok
+           (:reg-types ((%rdi ptr) (%rsi ptr)))
+           (:borrow ((%rdi 64 rw) (%rsi 64 ro)))
+           (:modifies ((%rdi 0 32)))
+           (:preserves ((%rsi 0 64) (%rdi 32 64)))))
+       (frame-bad-disj-c
+        '(define-lir-contract frame_fn_overlap
+           (:modifies ((%rdi 0 32)))
+           (:preserves ((%rdi 16 48)))))
+       (ok-body  '((%load %rax %rsi 0) (%store %rdi 0 %rax) (%store %rdi 8 77) (%ret)))
+       (bad-pres '((%store %rsi 8 99) (%ret)))
+       (bad-undec '((%store %rdi 40 99) (%ret)))
+       (bad-other '((%store %rdx 0 11) (%ret)))
+       (res-ok    (axiom-check-lir-meets 'frame_fn_ok ok-body frame-ok-c '()))
+       (res-disj  (axiom-check-lir-meets 'frame_fn_overlap ok-body frame-bad-disj-c '()))
+       (res-pres  (axiom-check-lir-meets 'frame_fn_ok bad-pres frame-ok-c '()))
+       (res-undec (axiom-check-lir-meets 'frame_fn_ok bad-undec frame-ok-c '()))
+       (res-other (axiom-check-lir-meets 'frame_fn_ok bad-other frame-ok-c '())))
+  (assert-true  "5.1a valid :modifies / :preserves contract accepted" (axiom-valid-lir-contract? frame-ok-c))
+  (assert-equal "5.1b extracted modifies region count" 1 (length (lir-contract-modifies frame-ok-c)))
+  (assert-equal "5.1c extracted preserves region count" 2 (length (lir-contract-preserves frame-ok-c)))
+  (assert-true  "5.1d writes strictly within :modifies pass axiom-check-lir-meets" (car res-ok))
+  (assert-false "5.2a overlapping :modifies / :preserves rejected" (car res-disj))
+  (assert-equal "5.2b reason is AXIOM-FRAME-001" 'AXIOM-FRAME-001 (car (cadr res-disj)))
+  (assert-false "5.3a write to :preserves base (%rsi) rejected" (car res-pres))
+  (assert-false "5.3b write to split-preserved tail (%rdi+40 in [32,64)) rejected" (car res-undec))
+  (assert-equal "5.3c reason for :preserves tail write is AXIOM-FRAME-002" 'AXIOM-FRAME-002 (car (cadr res-undec)))
+  (assert-false "5.4a undeclared base (%rdx) write rejected" (car res-other))
+
+  ;; DAG Read-over-Write simplification driven by frame-preserved unary facts
+  (let* ((facts (axiom-contract->unary-facts frame-ok-c))
+         (fuel (cons 256 '()))
+         (st-orig '((%load %rax %rsi 8) (%store %rdi 0 99) (%load %rcx %rsi 8)))
+         (sym-expr '(sym-load
+                      (sym-store
+                        (sym-store (sym-mem init) (sym-addr (sym-in %rdi) 0) 99)
+                        (sym-addr (sym-in %rdi) 16) 55)
+                      (sym-addr (sym-in %rsi) 8)))
+         (sym-tail '(sym-load
+                      (sym-store (sym-mem init) (sym-addr (sym-in %rdi) 0) 99)
+                      (sym-addr (sym-in %rdi) 40)))
+         (norm-rsi (equiv-norm-expr sym-expr '() facts fuel))
+         (norm-tail (equiv-norm-expr sym-tail '() facts fuel)))
+    (assert-true  "5.5a axiom-contract->unary-facts emits frame-preserved facts"
+                  (and (member '(frame-preserved %rsi 0 64) facts)
+                       (member '(frame-preserved %rdi 32 64) facts)
+                       #t))
+    (assert-equal "5.5b Read-over-Write eliminates store to %rdi when reading preserved %rsi"
+                  '(sym-load (sym-mem init) (sym-addr (sym-in %rsi) 8))
+                  norm-rsi)
+    (assert-equal "5.5c Read-over-Write eliminates store to [0,32) when reading preserved [32,64)"
+                  '(sym-load (sym-mem init) (sym-addr (sym-in %rdi) 40))
+                  norm-tail)))
+
 (test-end)

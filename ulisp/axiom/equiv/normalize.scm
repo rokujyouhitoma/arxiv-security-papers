@@ -145,6 +145,17 @@
                                  (%equiv-base-matches? r1 fb2) (>= o1 lo2) (< o1 hi2)))
                         #t
                         (loop (cdr fs)))))
+                 ((and (pair? f) (eq? (car f) 'frame-preserved) (= (length f) 4)
+                       (integer? o1) (integer? o2))
+                  (let ((pbase (list-ref f 1)) (plo (list-ref f 2)) (phi (list-ref f 3)))
+                    (if (or (and (%equiv-base-matches? r1 pbase) (>= o1 plo) (< o1 phi)
+                                 (or (not (%equiv-base-matches? r2 pbase))
+                                     (< o2 plo) (>= o2 phi)))
+                            (and (%equiv-base-matches? r2 pbase) (>= o2 plo) (< o2 phi)
+                                 (or (not (%equiv-base-matches? r1 pbase))
+                                     (< o1 plo) (>= o1 phi))))
+                        #t
+                        (loop (cdr fs)))))
                  (else (loop (cdr fs)))))))))
     (else #f)))
 

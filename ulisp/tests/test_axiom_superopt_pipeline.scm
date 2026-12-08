@@ -308,4 +308,99 @@
 (axiom-reset-verified-patches!)
 (axiom-register-patch-prefilter! #f)
 
+;;; -----------------------------------------------------------------------
+;;; Group 5: Stage 5b Statistical Hardware Benchmark Significance Gate (#1062)
+;;; -----------------------------------------------------------------------
+(display "\n--- Group 5: Stage 5b Hardware Benchmark Significance Gate (#1062) ---\n")
+
+(let ((orig-body '((%mov %rax %rdi) (%add %rax %rdi) (%return)))
+      (opt-body  '((%mov %rax %rdi) (%shl %rax 1) (%return)))
+      (prog (list '%lir-program
+                  (list '%lir-functions
+                        (list '%lir-function 'bench_hot_fn '(params (%rdi)) '(frame-size 0)
+                              (cons 'body '((%mov %rax %rdi) (%add %rax %rdi) (%return)))))
+                  '(%lir-main (frame-size 0) (body (%return))))))
+  ;; 5.1 Statistically significant speedup (>= 5 samples, >= 2% speedup, t >= 2) -> accepted & applied
+  (axiom-reset-verified-patches!)
+  (axiom-reset-benchmark-gate!)
+  (axiom-register-benchmark-gate!
+   '(benchmark-gate
+      (min-samples 5)
+      (min-speedup-pct 5)
+      (min-t-stat 2)
+      (samples ((bench_hot_fn (1000 1005 998 1002 1001) (800 804 796 801 799))))))
+  (let ((res-ok (axiom-verify-and-seal-patch-bundle
+                 (list 'verified-lir-patch
+                       (list 'fn 'bench_hot_fn)
+                       (list 'obs-spec 'sysv-amd64-obs)
+                       (list 'orig orig-body)
+                       (list 'opt opt-body)
+                       (list 'cert #f)
+                       (list 'frame-bytes 0)))))
+    (assert-equal "5.1a significant benchmark speedup seals patch" 'sealed (car res-ok))
+    (assert-equal "5.1b sealed patch applied to IR"
+                  opt-body
+                  (cdr (assq 'body (cddr (cadr (assq '%lir-functions (cdr (axiom-apply-verified-patches prog)))))))))
+
+  ;; 5.2 High variance / within measurement noise (equiv-verified passes, Stage 5b rejects!)
+  (axiom-reset-verified-patches!)
+  (axiom-register-benchmark-gate!
+   '(benchmark-gate
+      (min-samples 5)
+      (min-speedup-pct 2)
+      (min-t-stat 2)
+      (samples ((bench_hot_fn (900 1100 950 1050 1000) (880 1090 930 1040 960))))))
+  (let ((res-noisy (axiom-verify-and-seal-patch-bundle
+                    (list 'verified-lir-patch
+                          (list 'fn 'bench_hot_fn)
+                          (list 'obs-spec 'sysv-amd64-obs)
+                          (list 'orig orig-body)
+                          (list 'opt opt-body)
+                          (list 'cert #f)
+                          (list 'frame-bytes 0)))))
+    (assert-equal "5.2a noisy within-margin patch rejected despite :equiv-verified" 'rejected (car res-noisy))
+    (assert-equal "5.2b reason is benchmark-gate-failed" 'benchmark-gate-failed (cadr res-noisy))
+    (assert-equal "5.2c detail is benchmark-not-significant" 'benchmark-not-significant (cadr (list-ref res-noisy 3)))
+    (assert-true  "5.2d noisy patch NOT added to verified patch registry" (null? (axiom-verified-patches-list))))
+
+  ;; 5.3 Performance regression rejected
+  (axiom-reset-verified-patches!)
+  (let ((reg-res (axiom-evaluate-benchmark-gate
+                  'bench_hot_fn '(500 502 498 501 499) '(560 562 558 561 559) 5 2 2)))
+    (assert-equal "5.3a performance regression rejected" 'rejected (car reg-res))
+    (assert-equal "5.3b reason is benchmark-regression" 'benchmark-regression (cadr reg-res)))
+
+  ;; 5.4 Insufficient sample count (< 5) rejected
+  (let ((insuf-res (axiom-evaluate-benchmark-gate
+                    'bench_hot_fn '(1000 1001 999) '(800 801 799) 5 2 2)))
+    (assert-equal "5.4a insufficient sample count rejected" 'rejected (car insuf-res))
+    (assert-equal "5.4b reason is benchmark-insufficient-samples" 'benchmark-insufficient-samples (cadr insuf-res)))
+
+  ;; 5.5 Monotonic clock measurement smoke test + file loader + CWE-22 path defense
+  (let* ((gate-path "build/test_1062_bench_gate.scm")
+         (out-p (open-output-file gate-path)))
+    (write '(benchmark-gate
+              (min-samples 5)
+              (min-speedup-pct 5)
+              (min-t-stat 2)
+              (samples ((bench_hot_fn (1200 1205 1195 1202 1198) (900 905 895 902 898)))))
+           out-p)
+    (newline out-p)
+    (close-output-port out-p)
+    (axiom-reset-benchmark-gate!)
+    (axiom-reset-verified-patches!)
+    (let* ((t0 (current-jiffy))
+           (ld-res (axiom-load-benchmark-gate-file! gate-path))
+           (t1 (current-jiffy))
+           (bad-path (axiom-load-benchmark-gate-file! "../../etc/passwd"))
+           (bad-ch (axiom-load-benchmark-gate-file! "build/gate;id.scm")))
+      (assert-equal "5.5a safe --benchmark-gate file loads cleanly" 'loaded (car ld-res))
+      (assert-true  "5.5b monotonic jiffy timer works without negative delta" (>= (- t1 t0) 0))
+      (assert-equal "5.5c CWE-22 path traversal rejected" 'AXIOM-BENCH-PATH (cadr bad-path))
+      (assert-equal "5.5d shell metacharacter path rejected" 'AXIOM-BENCH-PATH (cadr bad-ch)))))
+
+(axiom-reset-benchmark-gate!)
+(axiom-reset-verified-patches!)
+(axiom-register-patch-prefilter! #f)
+
 (test-end)
