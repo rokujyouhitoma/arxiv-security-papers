@@ -15,12 +15,10 @@
   (if (file-input-port? p)
       (car (caddr (cddddr p)))
       1))
-(define (port-read-line p)
-  (read-line p))
 
 (define (fixnum->char n) (integer->char n))
 (define (char->fixnum c) (char->integer c))
-(define (char-numeric? c) (let ((n (char->integer c))) (and (>= n 48) (<= n 57))))
+(define (%compiler-char-numeric? c) (let ((n (char->integer c))) (and (>= n 48) (<= n 57))))
 (define (abs x) (if (< x 0) (- 0 x) x))
 (define (safe-car x) (if (pair? x) (car x) '()))
 (define (safe-cdr x) (if (pair? x) (cdr x) '()))
@@ -2448,7 +2446,8 @@
 
 ;; Issue #993: Dual Output Format & SARIF 2.1.0 State
 ;; Issue #1015: Structured ast-path & fix-hint (patch ...) Metadata Table
-(define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sarif
+(define *diagnostic-format-mode* (cons 'human '())) ; 'human | 'sexpr | 'sexpr-pretty | 'sarif
+(define *diagnostic-suppress-output* (cons #f '()))
 (define *diagnostic-sarif-out-path* (cons #f '()))
 (define *diagnostic-collected-list* (cons '() '()))
 (define *diagnostic-sarif-emitted* (cons #f '()))
@@ -2497,9 +2496,16 @@
              ((symbol? mode) mode)
              ((string? mode) (string->symbol mode))
              (else 'human))))
-    (if (memq m '(human sexpr sarif))
+    (if (memq m '(human sexpr sexpr-pretty sarif))
         (set-car! *diagnostic-format-mode* m)
         (set-car! *diagnostic-format-mode* 'human))))
+
+(define (set-diagnostic-suppress-output! flag)
+  (set-car! *diagnostic-suppress-output* (if flag #t #f))
+  (car *diagnostic-suppress-output*))
+
+(define (diagnostic-suppress-output?)
+  (car *diagnostic-suppress-output*))
 
 (define (diagnostic-format-mode)
   (car *diagnostic-format-mode*))
@@ -3035,16 +3041,21 @@
        (set-car! *diagnostic-error-count* (+ (car *diagnostic-error-count*) 1)))
       ((eq? lvl 'warning)
        (set-car! *diagnostic-warning-count* (+ (car *diagnostic-warning-count*) 1))))
-    (cond
-      ((eq? fmt 'sexpr)
-       (let ((p (diagnostic-default-error-port)))
-         (display (format-diagnostic-sexpr diag) p)
-         (newline p)))
-      ((eq? fmt 'sarif)
-       ;; Deferred single-document JSON emission via finalize-diagnostics!
-       #t)
-      (else
-       (render-diagnostic diag (diagnostic-default-error-port))))))
+    (if (not (car *diagnostic-suppress-output*))
+        (cond
+          ((eq? fmt 'sexpr)
+           (let ((p (diagnostic-default-error-port)))
+             (display (format-diagnostic-sexpr diag) p)
+             (newline p)))
+          ((eq? fmt 'sexpr-pretty)
+           (let ((p (diagnostic-default-error-port)))
+             (display (format-diagnostic-sexpr-pretty diag) p)
+             (newline p)))
+          ((eq? fmt 'sarif)
+           ;; Deferred single-document JSON emission via finalize-diagnostics!
+           #t)
+          (else
+           (render-diagnostic diag (diagnostic-default-error-port)))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 5b. S-Expression & OASIS SARIF 2.1.0 Formatters (Issue #993)
@@ -3062,7 +3073,7 @@
         (cadr entry)
         "")))
 
-(define (format-diagnostic-sexpr diag)
+(define (%build-diagnostic-sexpr diag)
   (let* ((code (diagnostic-code diag))
          (cwe (%diag-rule-cwe code))
          (lvl (diagnostic-level diag))
@@ -3092,13 +3103,30 @@
                             (list 'help helps)))
          (extra-fields (let* ((e1 (if fix-hint (list (list 'fix-hint fix-hint)) '()))
                               (e2 (if ast-path (cons (list 'ast-path ast-path) e1) e1)))
-                         e2))
-         (sexpr (if (null? extra-fields)
-                    base-fields
-                    (append base-fields extra-fields)))
-         (p (open-output-string)))
+                         e2)))
+    (if (null? extra-fields)
+        base-fields
+        (append base-fields extra-fields))))
+
+(define (format-diagnostic-sexpr diag)
+  (let ((sexpr (%build-diagnostic-sexpr diag))
+        (p (open-output-string)))
     (write sexpr p)
     (get-output-string p)))
+
+(define (format-diagnostic-sexpr-pretty diag)
+  (let ((sexpr (%build-diagnostic-sexpr diag))
+        (p (open-output-string)))
+    (display "(diagnostic" p)
+    (let loop ((fields (cdr sexpr)))
+      (if (null? fields)
+          (begin
+            (display ")" p)
+            (get-output-string p))
+          (begin
+            (display "\n  " p)
+            (write (car fields) p)
+            (loop (cdr fields)))))))
 
 (define *sarif-hex-digits* "0123456789abcdef")
 
@@ -3815,7 +3843,16 @@
 (define (lir-op-spec-pure-eval-fn s) (vector-ref s 10))
 (define (lir-op-spec-summary s) (vector-ref s 11))
 
+(define *lir-op-registry-initialized* (cons #f '()))
+
+(define (%ensure-lir-op-registry-initialized!)
+  (if (not (car *lir-op-registry-initialized*))
+      (begin
+        (set-car! *lir-op-registry-initialized* #t)
+        (%init-all-lir-op-specs!))))
+
 (define (register-lir-op! spec)
+  (%ensure-lir-op-registry-initialized!)
   (if (not (lir-op-spec? spec))
       (error "register-lir-op!: expected lir-op-spec" spec))
   (let* ((name (lir-op-spec-name spec))
@@ -3837,6 +3874,7 @@
     spec))
 
 (define (lookup-lir-op op)
+  (%ensure-lir-op-registry-initialized!)
   (let* ((bucket (vector-ref *lir-op-hash-buckets* (%lir-op-bucket-idx op)))
          (entry (assq op bucket)))
     (if entry (cdr entry) #f)))
@@ -3845,6 +3883,7 @@
   (if (lookup-lir-op op) #t #f))
 
 (define (all-lir-op-specs)
+  (%ensure-lir-op-registry-initialized!)
   (map (lambda (e) (cdr e)) (reverse (car *lir-op-registry*))))
 
 (define (%lir-op-no-writes inst) '())
@@ -4261,6 +4300,7 @@
 ;;; 7. Canonical LIR Opcode Definitions (`define-lir-op` Registry)
 ;;; -----------------------------------------------------------------------
 
+(define (%init-all-lir-op-specs!)
 ;; --- Control Flow & Debug ---
 (define-lir-op %nop
   (:category 'misc)
@@ -5393,6 +5433,7 @@
   (:clobbers 'none)
   (:mem-effect 'barrier)
   (:summary "多値返却バッファへのストア"))
+  #t)
 
 ;;; -----------------------------------------------------------------------
 ;;; 4. Symbolic Execution Algebra Projection (Issue #1016 / DSN-33-46)
@@ -5422,6 +5463,179 @@
     ((eq? op '%return) 'ret)
     ((eq? op '%nop) 'nop)
     (else 'opaque)))
+
+;;; -----------------------------------------------------------------------
+;;; 5. W-Bit Parameterized Semantics, Refinement & Peephole Verif Registry
+;;;    Conforms to DSN-33-42 §5, §8 & Issue #1048 (Phase T1)
+;;; -----------------------------------------------------------------------
+
+(define (lir-sem-uW w n)
+  (modulo n (lir-sem-pow2 w)))
+
+(define (lir-sem-sW w n)
+  (let* ((twoW (lir-sem-pow2 w))
+         (signW (lir-sem-pow2 (- w 1)))
+         (u (modulo n twoW)))
+    (if (>= u signW)
+        (- u twoW)
+        u)))
+
+(define (lir-sem-bit-xor-w w a b)
+  (let ((ua (lir-sem-uW w a))
+        (ub (lir-sem-uW w b)))
+    (- (bitwise-ior ua ub) (bitwise-and ua ub))))
+
+(define (lir-sem-bit-not-w w a)
+  (- (- (lir-sem-pow2 w) 1) (lir-sem-uW w a)))
+
+(define (lir-sem-refines-w? w src-val dst-val)
+  (cond
+    ((lir-ub? src-val) #t)
+    ((lir-poison? src-val) (not (lir-ub? dst-val)))
+    (else
+     (and (lir-concrete-val? dst-val)
+          (= (lir-sem-uW w src-val) (lir-sem-uW w dst-val))))))
+
+(define (lir-sem-eval-op-w w op args strict-ub?)
+  (let ((ab (%lir-sem-first-abnormal args)))
+    (if ab
+        ab
+        (cond
+          ((memq op '(add %add %raw-add))
+           (lir-sem-sW w (+ (car args) (cadr args))))
+          ((memq op '(sub %sub %raw-sub))
+           (lir-sem-sW w (- (car args) (cadr args))))
+          ((memq op '(mul %imul %raw-mul))
+           (lir-sem-sW w (* (car args) (cadr args))))
+          ((memq op '(and %and))
+           (lir-sem-sW w (bitwise-and (lir-sem-uW w (car args)) (lir-sem-uW w (cadr args)))))
+          ((memq op '(or %or))
+           (lir-sem-sW w (bitwise-ior (lir-sem-uW w (car args)) (lir-sem-uW w (cadr args)))))
+          ((memq op '(xor %xor))
+           (lir-sem-sW w (lir-sem-bit-xor-w w (car args) (cadr args))))
+          ((memq op '(neg %neg))
+           (lir-sem-sW w (- 0 (car args))))
+          ((memq op '(not %not))
+           (lir-sem-sW w (lir-sem-bit-not-w w (car args))))
+          ((memq op '(shl %shl))
+           (let ((a (car args)) (b (cadr args)))
+             (if (and strict-ub? (or (< b 0) (>= b w)))
+                 (lir-poison-val 'shift-oob)
+                 (let ((c (modulo b w)))
+                   (lir-sem-sW w (* (lir-sem-uW w a) (lir-sem-pow2 c)))))))
+          ((memq op '(shr %shr))
+           (let ((a (car args)) (b (cadr args)))
+             (if (and strict-ub? (or (< b 0) (>= b w)))
+                 (lir-poison-val 'shift-oob)
+                 (let ((c (modulo b w)))
+                   (lir-sem-sW w (quotient (lir-sem-uW w a) (lir-sem-pow2 c)))))))
+          ((memq op '(sar %sar))
+           (let ((a (car args)) (b (cadr args)))
+             (if (and strict-ub? (or (< b 0) (>= b w)))
+                 (lir-poison-val 'shift-oob)
+                 (let ((c (modulo b w))
+                       (s (lir-sem-sW w a)))
+                   (if (= c 0)
+                       s
+                       (let ((d (lir-sem-pow2 c)))
+                         (if (>= s 0)
+                             (quotient s d)
+                             (let ((q (quotient s d)))
+                               (if (= (* q d) s) q (- q 1))))))))))
+          ((memq op '(sdiv %sdiv))
+           (let ((sa (lir-sem-sW w (car args)))
+                 (sb (lir-sem-sW w (cadr args)))
+                 (min-s (- 0 (lir-sem-pow2 (- w 1)))))
+             (cond
+               ((= sb 0) (lir-ub-val 'div-zero op))
+               ((and (= sa min-s) (= sb -1)) (lir-ub-val 'sdiv-overflow op))
+               (else (lir-sem-sW w (quotient sa sb))))))
+          ((memq op '(udiv %udiv))
+           (let ((ua (lir-sem-uW w (car args)))
+                 (ub (lir-sem-uW w (cadr args))))
+             (if (= ub 0)
+                 (lir-ub-val 'div-zero op)
+                 (lir-sem-sW w (quotient ua ub)))))
+          ((eq? op 'zext-half)
+           (let ((half (let ((h (quotient w 2))) (if (< h 1) 1 h))))
+             (lir-sem-sW w (lir-sem-uW half (car args)))))
+          ((eq? op 'sext-half)
+           (let ((half (let ((h (quotient w 2))) (if (< h 1) 1 h))))
+             (lir-sem-sW w (lir-sem-sW half (car args)))))
+          ((eq? op 'cmp-eq)
+           (if (= (lir-sem-uW w (car args)) (lir-sem-uW w (cadr args))) 1 0))
+          ((eq? op 'cmp-lt)
+           (if (< (lir-sem-sW w (car args)) (lir-sem-sW w (cadr args))) 1 0))
+          ((eq? op 'cmp-ult)
+           (if (< (lir-sem-uW w (car args)) (lir-sem-uW w (cadr args))) 1 0))
+          (else (lir-ub-val 'unknown-op op))))))
+
+(define *peephole-verif-rules* (cons '() '()))
+
+(define (register-peephole-verif-rule! name kind arity live-flags lhs-prog rhs-prog)
+  (let* ((spec (list name kind arity live-flags lhs-prog rhs-prog))
+         (filtered
+          (let loop ((xs (car *peephole-verif-rules*)) (acc '()))
+            (cond
+              ((null? xs) (reverse acc))
+              ((eq? (car (car xs)) name) (loop (cdr xs) acc))
+              (else (loop (cdr xs) (cons (car xs) acc)))))))
+    (set-car! *peephole-verif-rules* (append filtered (list spec)))
+    spec))
+
+(define (get-registered-peephole-verif-rules)
+  (car *peephole-verif-rules*))
+
+;;; -----------------------------------------------------------------------
+;;; 7. Interpreter <-> LIR/ELF Trace Refinement Verifier (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define (%ref-field trace-rec key default)
+  (if (and (pair? trace-rec) (list? (cdr trace-rec)))
+      (let ((hit (assq key (cdr trace-rec))))
+        (if hit (cdr hit) default))
+      default))
+
+(define (axiom-verify-interpreter-refinement ref-trace impl-trace-or-val bitwidth)
+  ;; Compares high-level reference interpreter trace ('interp-trace ...)
+  ;; against low-level LIR VM / native ELF execution trace or result:
+  ;;   - impl-trace-or-val may be ('impl-trace (status . ok/error) (value . v) (events . es))
+  ;;     or a raw scalar value.
+  ;; Detects silent integer wraparound/truncation, error propagation divergence,
+  ;; and observable event sequence mismatch (AXIOM-REFINE-001).
+  (if (not (and (pair? ref-trace) (eq? (car ref-trace) 'interp-trace)))
+      (list 'rejected 'AXIOM-REFINE-001 (list 'malformed-ref-trace ref-trace))
+      (let* ((ref-status (%ref-field ref-trace 'status 'error))
+             (ref-val    (%ref-field ref-trace 'value #f))
+             (ref-evs    (%ref-field ref-trace 'events '()))
+             (is-impl-rec? (and (pair? impl-trace-or-val) (eq? (car impl-trace-or-val) 'impl-trace)))
+             (impl-status (if is-impl-rec? (%ref-field impl-trace-or-val 'status 'ok) 'ok))
+             (impl-val    (if is-impl-rec? (%ref-field impl-trace-or-val 'value #f) impl-trace-or-val))
+             (impl-evs    (if is-impl-rec? (%ref-field impl-trace-or-val 'events #f) #f))
+             (w (if (and (integer? bitwidth) (> bitwidth 0)) bitwidth 64))
+             (min-s (- 0 (lir-sem-pow2 (- w 1))))
+             (max-s (- (lir-sem-pow2 (- w 1)) 1)))
+        (cond
+          ((not (eq? ref-status impl-status))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'status-divergence ref-status impl-status ref-val impl-val)))
+          ((and (eq? ref-status 'ok)
+                (integer? ref-val)
+                (or (< ref-val min-s) (> ref-val max-s))
+                (integer? impl-val)
+                (= impl-val (lir-sem-sW w ref-val))
+                (not (= impl-val ref-val)))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'integer-wrap-truncation w ref-val impl-val)))
+          ((and (eq? ref-status 'ok) (not (equal? ref-val impl-val)))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'value-mismatch ref-val impl-val)))
+          ((and (list? impl-evs) (not (equal? ref-evs impl-evs)))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'trace-event-divergence ref-evs impl-evs)))
+          (else
+           (list 'refined 'RefinementOk
+                 (list 'bitwidth w 'value impl-val 'event-count (length ref-evs))))))))
 ;;; =======================================================================
 ;;; ULisp Compiler: Nanopass Framework Metadata & Reflection Engine
 ;;; Conforms to DSN-33 Architecture Specification & Keep & Dybvig (2013)
@@ -6702,24 +6916,31 @@
              (proc (rule-proc desc))
              (b-idx (nanopass-rule-bucket-idx name))
              (bucket (vector-ref *nanopass-rule-buckets* b-idx))
-             (filt-bucket (let loop ((rem bucket))
-                            (cond ((null? rem) '())
-                                  ((eq? (caar rem) name) (loop (cdr rem)))
-                                  (else (cons (car rem) (loop (cdr rem))))))))
-        (vector-set! *nanopass-rule-buckets* b-idx (cons (cons name desc) filt-bucket))
-        (if proc
-            (let ((filt-procs (let loop ((rem (car *nanopass-rule-procs*)))
+             (existing (assq name bucket)))
+        (if (not existing)
+            (begin
+              (vector-set! *nanopass-rule-buckets* b-idx (cons (cons name desc) bucket))
+              (if proc
+                  (set-car! *nanopass-rule-procs* (cons (cons proc desc) (car *nanopass-rule-procs*))))
+              (set-car! *nanopass-rules* (cons (cons name desc) (car *nanopass-rules*))))
+            (let ((filt-bucket (let loop ((rem bucket))
+                                 (cond ((null? rem) '())
+                                       ((eq? (caar rem) name) (loop (cdr rem)))
+                                       (else (cons (car rem) (loop (cdr rem))))))))
+              (vector-set! *nanopass-rule-buckets* b-idx (cons (cons name desc) filt-bucket))
+              (if proc
+                  (let ((filt-procs (let loop ((rem (car *nanopass-rule-procs*)))
+                                      (cond ((null? rem) '())
+                                            ((or (eq? (caar rem) proc)
+                                                 (eq? (rule-name (cdar rem)) name))
+                                             (loop (cdr rem)))
+                                            (else (cons (car rem) (loop (cdr rem))))))))
+                    (set-car! *nanopass-rule-procs* (cons (cons proc desc) filt-procs))))
+              (let ((filt-all (let loop ((rem (car *nanopass-rules*)))
                                 (cond ((null? rem) '())
-                                      ((or (eq? (caar rem) proc)
-                                           (eq? (rule-name (cdar rem)) name))
-                                       (loop (cdr rem)))
+                                      ((eq? (caar rem) name) (loop (cdr rem)))
                                       (else (cons (car rem) (loop (cdr rem))))))))
-              (set-car! *nanopass-rule-procs* (cons (cons proc desc) filt-procs))))
-        (let ((filt-all (let loop ((rem (car *nanopass-rules*)))
-                          (cond ((null? rem) '())
-                                ((eq? (caar rem) name) (loop (cdr rem)))
-                                (else (cons (car rem) (loop (cdr rem))))))))
-          (set-car! *nanopass-rules* (cons (cons name desc) filt-all)))
+                (set-car! *nanopass-rules* (cons (cons name desc) filt-all)))))
         name)))
 
 (define (nanopass-lookup-rule-opt name-or-proc)
@@ -13317,6 +13538,6176 @@
                   (let ((new-goals (append (cadr res) rest-goals)))
                     (loop (cdr ts) (proof-state-with-goals st new-goals)))))))))))))
 ;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: Fixed ABI Observational Equivalence Specs
+;;; Conforms to DSN-33-46 §3.4, §5.1 & Issue #1038 (Phase F1)
+;;; =======================================================================
+;;; Provides:
+;;;   - define-obs-spec parser / validator / registry (CWE-20 hardened)
+;;;   - Built-in fixed ABI templates: sysv-amd64-obs & aapcs64-obs
+;;;   - mem-eq-outside-scratch? (filters self-frame scratch stores [-frame, 0))
+;;;   - obs-spec-check-states (outs, callee-saved, memory, %c-call/%syscall trace)
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - Zero dependencies on CLI, stats, or theorem/define-total DSL
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *axiom-obs-specs* (cons '() '()))
+
+(define (%obs-all-symbols? xs)
+  (and (list? xs)
+       (let loop ((cur xs))
+         (if (null? cur)
+             #t
+             (and (symbol? (car cur)) (loop (cdr cur)))))))
+
+(define (axiom-valid-obs-spec? spec)
+  (and (list? spec)
+       (= (length spec) 7)
+       (eq? (list-ref spec 0) '%obs-spec)
+       (symbol? (list-ref spec 1))
+       (%obs-all-symbols? (list-ref spec 2))
+       (%obs-all-symbols? (list-ref spec 3))
+       (symbol? (list-ref spec 4))
+       (integer? (list-ref spec 5))
+       (>= (list-ref spec 5) 0)
+       (%obs-all-symbols? (list-ref spec 6))))
+
+(define (axiom-make-obs-spec name outs callee-saved stack-reg scratch-frame-bytes trace-ops)
+  (let ((spec (list '%obs-spec name outs callee-saved stack-reg scratch-frame-bytes trace-ops)))
+    (if (axiom-valid-obs-spec? spec)
+        spec
+        #f)))
+
+(define (obs-spec-name spec)                (list-ref spec 1))
+(define (obs-spec-outs spec)                (list-ref spec 2))
+(define (obs-spec-callee-saved spec)        (list-ref spec 3))
+(define (obs-spec-stack-reg spec)           (list-ref spec 4))
+(define (obs-spec-scratch-frame-bytes spec) (list-ref spec 5))
+(define (obs-spec-trace-ops spec)           (list-ref spec 6))
+
+(define (axiom-register-obs-spec! spec)
+  (if (axiom-valid-obs-spec? spec)
+      (let* ((name (obs-spec-name spec))
+             (filtered (let loop ((xs (car *axiom-obs-specs*)) (acc '()))
+                         (if (null? xs)
+                             (reverse acc)
+                             (if (eq? (caar xs) name)
+                                 (loop (cdr xs) acc)
+                                 (loop (cdr xs) (cons (car xs) acc)))))))
+        (set-car! *axiom-obs-specs* (cons (cons name spec) filtered))
+        spec)
+      #f))
+
+(define (lookup-obs-spec name)
+  (if (symbol? name)
+      (let ((hit (assq name (car *axiom-obs-specs*))))
+        (if hit (cdr hit) #f))
+      #f))
+
+(define (%obs-clause-val fields key)
+  (let loop ((xs fields))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) key) (pair? (cdar xs)))
+       (cdar xs))
+      (else (loop (cdr xs))))))
+
+(define (expand-define-obs-spec form)
+  (if (not (and (pair? form)
+                (eq? (car form) 'define-obs-spec)
+                (pair? (cdr form))
+                (symbol? (cadr form))
+                (list? (cddr form))))
+      #f
+      (let* ((name (cadr form))
+             (fields (cddr form))
+             (outs-c (%obs-clause-val fields ':outs))
+             (callee-c (%obs-clause-val fields ':callee-saved))
+             (stack-c (%obs-clause-val fields ':stack-reg))
+             (frame-c (%obs-clause-val fields ':scratch-frame-bytes))
+             (trace-c (%obs-clause-val fields ':trace-ops)))
+        (if (or (not outs-c)
+                (not callee-c)
+                (not stack-c)
+                (not (pair? stack-c))
+                (not (symbol? (car stack-c)))
+                (not (null? (cdr stack-c)))
+                (not trace-c))
+            #f
+            (let* ((outs (if (and (= (length outs-c) 1) (list? (car outs-c))) (car outs-c) outs-c))
+                   (callee (if (and (= (length callee-c) 1) (list? (car callee-c))) (car callee-c) callee-c))
+                   (trace-ops (if (and (= (length trace-c) 1) (list? (car trace-c))) (car trace-c) trace-c))
+                   (frame-bytes (if (and frame-c (pair? frame-c) (integer? (car frame-c)) (null? (cdr frame-c)))
+                                    (car frame-c)
+                                    (if frame-c -1 64))))
+              (if (or (null? outs) (null? trace-ops) (< frame-bytes 0))
+                  #f
+                  (let ((spec (axiom-make-obs-spec name outs callee (car stack-c) frame-bytes trace-ops)))
+                    (if spec
+                        (axiom-register-obs-spec! spec)
+                        #f))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Built-in Fixed ABI Templates (SysV AMD64 & ARM AAPCS64)
+;;; -----------------------------------------------------------------------
+
+(axiom-register-obs-spec!
+ (axiom-make-obs-spec
+  'sysv-amd64-obs
+  '(%rax %rdx %xmm0)
+  '(%rbx %rbp %r12 %r13 %r14 %r15)
+  '%rsp
+  64
+  '(%c-call %syscall)))
+
+(axiom-register-obs-spec!
+ (axiom-make-obs-spec
+  'aapcs64-obs
+  '(x0 x1 v0)
+  '(x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30)
+  'sp
+  64
+  '(%c-call %syscall)))
+
+(axiom-register-obs-spec!
+ (axiom-make-obs-spec
+  'reactive-actor-obs
+  '(%rax %rdx %xmm0 %ret x0)
+  '(%rbx %rbp %r12 %r13 %r14 %r15 %tmp2 %tmp3 %hp %hlim %env %fp)
+  '%rsp
+  256
+  '(%syscall %c-call %channel-send %channel-recv %yield)))
+
+;;; -----------------------------------------------------------------------
+;;; Scratch-Frame Memory Filtering (mem-eq-outside-scratch?)
+;;; -----------------------------------------------------------------------
+
+(define (%obs-signed-i64-off n)
+  (if (>= n *lir-sem-sign64*)
+      (- n *lir-sem-two64*)
+      n))
+
+(define (%obs-stack-base? expr stack-reg)
+  (or (eq? expr stack-reg)
+      (eq? expr '%stack)
+      (and (pair? expr)
+           (= (length expr) 2)
+           (eq? (car expr) 'sym-in)
+           (eq? (cadr expr) stack-reg))))
+
+(define (%obs-extract-stack-offset addr stack-reg)
+  (cond
+    ((not (pair? addr)) #f)
+    ;; (sym-addr base off) or (%mem base off)
+    ((and (memq (car addr) '(sym-addr %mem))
+          (= (length addr) 3)
+          (%obs-stack-base? (cadr addr) stack-reg)
+          (integer? (caddr addr)))
+     (%obs-signed-i64-off (caddr addr)))
+    ;; (+ base off) or (sym-add base off)
+    ((and (memq (car addr) '(+ sym-add)) (= (length addr) 3))
+     (let ((a (cadr addr))
+           (b (caddr addr)))
+       (cond
+         ((and (%obs-stack-base? a stack-reg) (integer? b))
+          (%obs-signed-i64-off b))
+         ((and (%obs-stack-base? b stack-reg) (integer? a))
+          (%obs-signed-i64-off a))
+         (else #f))))
+    ;; (lin-sum const ((1 . (sym-in %rsp))))
+    ((and (eq? (car addr) 'lin-sum)
+          (= (length addr) 3)
+          (integer? (cadr addr))
+          (pair? (caddr addr))
+          (null? (cdr (caddr addr)))
+          (pair? (caaddr addr))
+          (= (caar (caddr addr)) 1)
+          (%obs-stack-base? (cdar (caddr addr)) stack-reg))
+     (%obs-signed-i64-off (cadr addr)))
+    (else #f)))
+
+(define (%obs-addr-in-scratch-frame? addr stack-reg frame-bytes)
+  (if (<= frame-bytes 0)
+      #f
+      (let ((off (%obs-extract-stack-offset addr stack-reg)))
+        (and (integer? off)
+             (< off 0)
+             (>= off (- 0 frame-bytes))))))
+
+(define (%obs-strip-scratch-stores mem-expr stack-reg frame-bytes)
+  (if (<= frame-bytes 0)
+      mem-expr
+      (let strip ((m mem-expr))
+        (if (and (pair? m)
+                 (memq (car m) '(sym-store mem-store store))
+                 (= (length m) 4))
+            (let ((prev (strip (cadr m)))
+                  (addr (caddr m))
+                  (val (cadddr m)))
+              (if (%obs-addr-in-scratch-frame? addr stack-reg frame-bytes)
+                  prev
+                  (list (car m) prev addr val)))
+            m))))
+
+(define (mem-eq-outside-scratch? m1 m2 stack-reg frame-bytes norm-fn)
+  (let* ((s1 (%obs-strip-scratch-stores m1 stack-reg frame-bytes))
+         (s2 (%obs-strip-scratch-stores m2 stack-reg frame-bytes))
+         (n1 (norm-fn s1))
+         (n2 (norm-fn s2)))
+    (equal? n1 n2)))
+
+;;; -----------------------------------------------------------------------
+;;; Unified Observational Equivalence Checker
+;;; -----------------------------------------------------------------------
+
+(define (%obs-norm-trace-events trace trace-ops norm-fn)
+  (let loop ((xs trace) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (let ((ev (car xs)))
+          (if (and (pair? ev) (memq (car ev) trace-ops))
+              (let ((norm-args (let aloop ((as (cdr ev)) (aacc '()))
+                                 (if (null? as)
+                                     (reverse aacc)
+                                     (aloop (cdr as) (cons (norm-fn (car as)) aacc))))))
+                (loop (cdr xs) (cons (cons (car ev) norm-args) acc)))
+              (loop (cdr xs) acc))))))
+
+(define (obs-spec-check-states-with-eq spec-or-name st1 st2 frame-bytes norm-fn eq-fn reg-ref-fn mem-fn trace-fn)
+  (let ((spec (if (symbol? spec-or-name)
+                  (lookup-obs-spec spec-or-name)
+                  spec-or-name)))
+    (cond
+      ((symbol? spec-or-name)
+       (if (not spec)
+           (list #f (list 'unknown-obs-spec spec-or-name))
+           (obs-spec-check-states-with-eq spec st1 st2 frame-bytes norm-fn eq-fn reg-ref-fn mem-fn trace-fn)))
+      ((not (axiom-valid-obs-spec? spec))
+       (list #f (list 'invalid-obs-spec spec)))
+      (else
+       (let* ((eff-frame (if (and (integer? frame-bytes) (>= frame-bytes 0))
+                             frame-bytes
+                             (obs-spec-scratch-frame-bytes spec)))
+              (outs-chk
+               (let oloop ((rs (obs-spec-outs spec)))
+                 (if (null? rs)
+                     #t
+                     (let* ((r (car rs))
+                            (v1 (norm-fn (reg-ref-fn st1 r #f)))
+                            (v2 (norm-fn (reg-ref-fn st2 r #f)))
+                            (eqr (eq-fn v1 v2)))
+                       (cond
+                         ((eq? eqr #t) (oloop (cdr rs)))
+                         ((and (pair? eqr) (eq? (car eqr) 'valid)) (oloop (cdr rs)))
+                         ((and (pair? eqr) (memq (car eqr) '(invalid unknown)))
+                          (list #f (list 'reg-mismatch r v1 v2 eqr)))
+                         (else (list #f (list 'reg-mismatch r v1 v2)))))))))
+         (if (not (eq? outs-chk #t))
+             outs-chk
+             (let ((cs-chk
+                    (let cloop ((rs (obs-spec-callee-saved spec)))
+                      (if (null? rs)
+                          #t
+                          (let* ((r (car rs))
+                                 (v1 (norm-fn (reg-ref-fn st1 r #f)))
+                                 (v2 (norm-fn (reg-ref-fn st2 r #f)))
+                                 (eqr (eq-fn v1 v2)))
+                            (cond
+                              ((eq? eqr #t) (cloop (cdr rs)))
+                              ((and (pair? eqr) (eq? (car eqr) 'valid)) (cloop (cdr rs)))
+                              ((and (pair? eqr) (memq (car eqr) '(invalid unknown)))
+                               (list #f (list 'callee-saved-mismatch r v1 v2 eqr)))
+                              (else (list #f (list 'callee-saved-mismatch r v1 v2)))))))))
+               (if (not (eq? cs-chk #t))
+                   cs-chk
+                   (if (not (mem-eq-outside-scratch? (mem-fn st1)
+                                                     (mem-fn st2)
+                                                     (obs-spec-stack-reg spec)
+                                                     eff-frame
+                                                     norm-fn))
+                       (let ((nm1 (norm-fn (%obs-strip-scratch-stores (mem-fn st1) (obs-spec-stack-reg spec) eff-frame)))
+                             (nm2 (norm-fn (%obs-strip-scratch-stores (mem-fn st2) (obs-spec-stack-reg spec) eff-frame))))
+                         (list #f (list 'mem-mismatch nm1 nm2)))
+                       (let ((t1 (%obs-norm-trace-events (trace-fn st1) (obs-spec-trace-ops spec) norm-fn))
+                             (t2 (%obs-norm-trace-events (trace-fn st2) (obs-spec-trace-ops spec) norm-fn)))
+                         (if (equal? t1 t2)
+                             (list #t 'ok)
+                             (list #f (list 'trace-mismatch t1 t2)))))))))))))
+
+(define (obs-spec-check-states spec-or-name st1 st2 frame-bytes norm-fn reg-ref-fn mem-fn trace-fn)
+  (obs-spec-check-states-with-eq
+   spec-or-name st1 st2 frame-bytes norm-fn
+   (lambda (a b) (equal? a b))
+   reg-ref-fn mem-fn trace-fn))
+
+;;; -----------------------------------------------------------------------
+;;; Reactive / Non-Terminating Event Trace Prefix Verification (Issue #1061)
+;;; -----------------------------------------------------------------------
+
+(define (obs-spec-check-trace-prefix spec-or-name trace1 trace2 norm-fn)
+  (let ((spec (if (symbol? spec-or-name)
+                  (lookup-obs-spec spec-or-name)
+                  spec-or-name)))
+    (cond
+      ((and (symbol? spec-or-name) (not spec))
+       (list #f (list 'unknown-obs-spec spec-or-name)))
+      ((not (axiom-valid-obs-spec? spec))
+       (list #f (list 'invalid-obs-spec spec)))
+      ((or (not (list? trace1)) (not (list? trace2)))
+       (list #f (list 'invalid-trace-sequence trace1 trace2)))
+      (else
+       (let* ((ops (obs-spec-trace-ops spec))
+              (t1 (%obs-norm-trace-events trace1 ops norm-fn))
+              (t2 (%obs-norm-trace-events trace2 ops norm-fn)))
+         (let loop ((xs1 t1) (xs2 t2) (idx 0))
+           (cond
+             ((and (null? xs1) (null? xs2))
+              (list #t (list 'trace-prefix-ok idx)))
+             ((or (null? xs1) (null? xs2))
+              (list #f (list 'trace-length-mismatch (length t1) (length t2) t1 t2)))
+             ((not (equal? (car xs1) (car xs2)))
+              (list #f (list 'trace-prefix-mismatch idx (car xs1) (car xs2))))
+             (else
+              (loop (cdr xs1) (cdr xs2) (+ idx 1))))))))))
+;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: Hash-Consed DAG, mod 2^64 & RoW Normalizer
+;;; Conforms to DSN-33-46 §3.2, §3.5, §5.1 & Issue #1039 (Phase F2)
+;;; =======================================================================
+;;; Provides:
+;;;   - *proof-equiv-max-nodes*, *proof-equiv-max-steps*, *proof-rewrite-lemmas*
+;;;   - Hash-consed Term DAG (%equiv-intern) & mod 2^64 arithmetic/carry normalization
+;;;   - Read-over-Write memory simplification (%equiv-mem-non-alias? + disjoint-base)
+;;;   - Assumption-guided implication checker & Phase F3 solver hook
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO references to CLI, stats, define/total DSL, Lean4 export, file I/O
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *proof-equiv-max-nodes* 2048)
+(define *proof-equiv-max-steps* 4096)
+(define *proof-rewrite-lemmas* (cons '() '()))
+(define *axiom-implication-solver* (cons #f '()))
+
+(define (axiom-register-implication-solver! proc)
+  (if (procedure? proc)
+      (begin
+        (set-car! *axiom-implication-solver* proc)
+        #t)
+      (begin
+        (set-car! *axiom-implication-solver* #f)
+        #f)))
+
+(define (%equiv-fuel-tick! fuel-box)
+  (let ((rem (car fuel-box)))
+    (if (<= rem 0)
+        #f
+        (begin
+          (set-car! fuel-box (- rem 1))
+          #t))))
+
+(define (proof-register-rewrite-lemma! name lhs rhs)
+  (let* ((cur (car *proof-rewrite-lemmas*))
+         (filtered (let loop ((xs cur) (acc '()))
+                     (if (null? xs)
+                         (reverse acc)
+                         (if (eq? (caar xs) name)
+                             (loop (cdr xs) acc)
+                             (loop (cdr xs) (cons (car xs) acc))))))
+         (entry (list name lhs rhs)))
+    (set-car! *proof-rewrite-lemmas* (cons entry filtered))
+    entry))
+
+(define (%equiv-pow2-u64 k)
+  (if (or (not (integer? k)) (< k 0) (>= k 64))
+      #f
+      (let loop ((i 0) (acc 1))
+        (if (= i k)
+            (lir-sem-u64 acc)
+            (loop (+ i 1) (* acc 2))))))
+
+(define (%equiv-sexpr->key e)
+  (let ((p (open-output-string)))
+    (write e p)
+    (get-output-string p)))
+
+(define (%equiv-expr<? a b)
+  (cond
+    ((and (integer? a) (not (integer? b))) #t)
+    ((and (not (integer? a)) (integer? b)) #f)
+    ((and (integer? a) (integer? b)) (< a b))
+    ((and (symbol? a) (symbol? b))
+     (string<? (symbol->string a) (symbol->string b)))
+    ((and (symbol? a) (not (symbol? b))) #t)
+    ((and (not (symbol? a)) (symbol? b)) #f)
+    (else (string<? (%equiv-sexpr->key a) (%equiv-sexpr->key b)))))
+
+(define (%equiv-intern dag-box expr)
+  (let* ((k (%equiv-sexpr->key expr))
+         (tbl (car dag-box))
+         (hit (assoc k tbl)))
+    (if hit
+        (cdr hit)
+        (if (>= (length tbl) *proof-equiv-max-nodes*)
+            expr
+            (begin
+              (set-car! dag-box (cons (cons k expr) tbl))
+              expr)))))
+
+(define (%equiv-addr-root-base addr)
+  (cond
+    ((not (pair? addr)) addr)
+    ((eq? (car addr) 'sym-addr) (%equiv-addr-root-base (cadr addr)))
+    ((and (memq (car addr) '(sym-add +)) (= (length addr) 3))
+     (cond
+       ((integer? (cadr addr)) (%equiv-addr-root-base (caddr addr)))
+       ((integer? (caddr addr)) (%equiv-addr-root-base (cadr addr)))
+       (else (%equiv-addr-root-base (cadr addr)))))
+    (else addr)))
+
+(define (%equiv-base-matches? root fact-base)
+  (or (equal? root fact-base)
+      (and (pair? root) (eq? (car root) 'sym-in) (pair? (cdr root))
+           (equal? (cadr root) fact-base))
+      (and (pair? fact-base) (eq? (car fact-base) 'sym-in) (pair? (cdr fact-base))
+           (equal? root (cadr fact-base)))))
+
+(define (%equiv-mem-non-alias? a1 a2 unary-facts)
+  (cond
+    ((equal? a1 a2) #f)
+    ((and (pair? a1) (pair? a2)
+          (eq? (car a1) 'sym-addr) (eq? (car a2) 'sym-addr)
+          (= (length a1) 3) (= (length a2) 3)
+          (equal? (cadr a1) (cadr a2))
+          (integer? (caddr a1)) (integer? (caddr a2))
+          (not (= (caddr a1) (caddr a2))))
+     #t)
+    ((and (pair? a1) (pair? a2)
+          (eq? (car a1) 'sym-addr) (eq? (car a2) 'sym-addr)
+          (= (length a1) 3) (= (length a2) 3))
+     (let ((b1 (cadr a1)) (o1 (caddr a1))
+           (b2 (cadr a2)) (o2 (caddr a2))
+           (r1 (%equiv-addr-root-base a1))
+           (r2 (%equiv-addr-root-base a2)))
+       (let loop ((fs unary-facts))
+         (if (null? fs)
+             #f
+             (let ((f (car fs)))
+               (cond
+                 ((and (pair? f) (eq? (car f) 'non-alias) (= (length f) 5)
+                       (or (and (equal? (list-ref f 1) b1) (equal? (list-ref f 2) o1)
+                                (equal? (list-ref f 3) b2) (equal? (list-ref f 4) o2))
+                           (and (equal? (list-ref f 1) b2) (equal? (list-ref f 2) o2)
+                                (equal? (list-ref f 3) b1) (equal? (list-ref f 4) o1))))
+                  #t)
+                 ((and (pair? f) (eq? (car f) 'disjoint-base) (= (length f) 3)
+                       (or (and (%equiv-base-matches? r1 (cadr f))
+                                (%equiv-base-matches? r2 (caddr f)))
+                           (and (%equiv-base-matches? r2 (cadr f))
+                                (%equiv-base-matches? r1 (caddr f)))))
+                  #t)
+                 ((and (pair? f) (eq? (car f) 'disjoint-range) (= (length f) 7)
+                       (integer? o1) (integer? o2))
+                  (let ((fb1 (list-ref f 1)) (lo1 (list-ref f 2)) (hi1 (list-ref f 3))
+                        (fb2 (list-ref f 4)) (lo2 (list-ref f 5)) (hi2 (list-ref f 6)))
+                    (if (or (and (%equiv-base-matches? r1 fb1) (>= o1 lo1) (< o1 hi1)
+                                 (%equiv-base-matches? r2 fb2) (>= o2 lo2) (< o2 hi2))
+                            (and (%equiv-base-matches? r2 fb1) (>= o2 lo1) (< o2 hi1)
+                                 (%equiv-base-matches? r1 fb2) (>= o1 lo2) (< o1 hi2)))
+                        #t
+                        (loop (cdr fs)))))
+                 ((and (pair? f) (eq? (car f) 'frame-preserved) (= (length f) 4)
+                       (integer? o1) (integer? o2))
+                  (let ((pbase (list-ref f 1)) (plo (list-ref f 2)) (phi (list-ref f 3)))
+                    (if (or (and (%equiv-base-matches? r1 pbase) (>= o1 plo) (< o1 phi)
+                                 (or (not (%equiv-base-matches? r2 pbase))
+                                     (< o2 plo) (>= o2 phi)))
+                            (and (%equiv-base-matches? r2 pbase) (>= o2 plo) (< o2 phi)
+                                 (or (not (%equiv-base-matches? r1 pbase))
+                                     (< o1 plo) (>= o1 phi))))
+                        #t
+                        (loop (cdr fs)))))
+                 (else (loop (cdr fs)))))))))
+    (else #f)))
+
+(define (%equiv-match-pattern pat expr env)
+  (cond
+    ((and (symbol? pat)
+          (let ((s (symbol->string pat)))
+            (and (> (string-length s) 1) (char=? (string-ref s 0) #\?))))
+     (let ((hit (assq pat env)))
+       (if hit
+           (if (equal? (cdr hit) expr) env #f)
+           (cons (cons pat expr) env))))
+    ((pair? pat)
+     (if (pair? expr)
+         (let ((e1 (%equiv-match-pattern (car pat) (car expr) env)))
+           (if e1
+               (%equiv-match-pattern (cdr pat) (cdr expr) e1)
+               #f))
+         #f))
+    (else
+     (if (equal? pat expr) env #f))))
+
+(define (%equiv-subst-pattern tmpl env)
+  (cond
+    ((symbol? tmpl)
+     (let ((hit (assq tmpl env)))
+       (if hit (cdr hit) tmpl)))
+    ((pair? tmpl)
+     (cons (%equiv-subst-pattern (car tmpl) env)
+           (%equiv-subst-pattern (cdr tmpl) env)))
+    (else tmpl)))
+
+(define (%equiv-apply-lemmas expr lemmas)
+  (let loop ((ls lemmas))
+    (if (null? ls)
+        expr
+        (let* ((lem (car ls))
+               (lhs (cadr lem))
+               (rhs (caddr lem))
+               (m (%equiv-match-pattern lhs expr '())))
+          (if m
+              (%equiv-subst-pattern rhs m)
+              (loop (cdr ls)))))))
+
+(define (%equiv-norm-core-d expr dag-box lemmas unary-facts fuel-box lemma-depth)
+  (if (not (%equiv-fuel-tick! fuel-box))
+      (list 'sym-budget-exceeded expr)
+      (cond
+        ((integer? expr)
+         (lir-sem-u64 expr))
+        ((not (pair? expr))
+         expr)
+        (else
+         (let* ((op (car expr))
+                (raw-args (cdr expr))
+                (args (map (lambda (a) (%equiv-norm-core-d a dag-box lemmas unary-facts fuel-box lemma-depth)) raw-args))
+                (reduced
+                 (cond
+                   ((and (eq? op 'sym-add) (= (length args) 2))
+                    (let ((a (car args)) (b (cadr args)))
+                      (cond
+                        ((and (integer? a) (integer? b)) (lir-sem-u64 (+ a b)))
+                        ((equal? a 0) b)
+                        ((equal? b 0) a)
+                        ((equal? a b) (%equiv-norm-core-d (list 'sym-mul a 2) dag-box lemmas unary-facts fuel-box lemma-depth))
+                        ((and (pair? a) (eq? (car a) 'sym-mul) (= (length a) 3)
+                              (pair? b) (eq? (car b) 'sym-mul) (= (length b) 3)
+                              (equal? (cadr a) (cadr b))
+                              (integer? (caddr a)) (integer? (caddr b)))
+                         (%equiv-norm-core-d (list 'sym-mul (cadr a) (lir-sem-u64 (+ (caddr a) (caddr b))))
+                                             dag-box lemmas unary-facts fuel-box lemma-depth))
+                        ((and (integer? a) (pair? b) (eq? (car b) 'sym-add) (= (length b) 3) (integer? (cadr b)))
+                         (%equiv-norm-core-d (list 'sym-add (lir-sem-u64 (+ a (cadr b))) (caddr b))
+                                             dag-box lemmas unary-facts fuel-box lemma-depth))
+                        ((and (pair? a) (eq? (car a) 'sym-add) (= (length a) 3)
+                              (integer? (caddr a)) (integer? b))
+                         (%equiv-norm-core-d (list 'sym-add (cadr a) (lir-sem-u64 (+ (caddr a) b)))
+                                             dag-box lemmas unary-facts fuel-box lemma-depth))
+                        ((%equiv-expr<? b a) (list 'sym-add b a))
+                        (else (list 'sym-add a b)))))
+
+                   ((and (eq? op 'sym-sub) (= (length args) 2))
+                    (let ((a (car args)) (b (cadr args)))
+                      (cond
+                        ((and (integer? a) (integer? b)) (lir-sem-u64 (- a b)))
+                        ((equal? b 0) a)
+                        ((equal? a b) 0)
+                        (else (list 'sym-sub a b)))))
+
+                   ((and (eq? op 'sym-mul) (= (length args) 2))
+                    (let ((a (car args)) (b (cadr args)))
+                      (cond
+                        ((and (integer? a) (integer? b)) (lir-sem-u64 (* a b)))
+                        ((or (equal? a 0) (equal? b 0)) 0)
+                        ((equal? a 1) b)
+                        ((equal? b 1) a)
+                        ((and (integer? a) (pair? b) (eq? (car b) 'sym-mul) (= (length b) 3) (integer? (cadr b)))
+                         (%equiv-norm-core-d (list 'sym-mul (lir-sem-u64 (* a (cadr b))) (caddr b))
+                                             dag-box lemmas unary-facts fuel-box lemma-depth))
+                        ((and (pair? a) (eq? (car a) 'sym-mul) (= (length a) 3)
+                              (integer? (caddr a)) (integer? b))
+                         (%equiv-norm-core-d (list 'sym-mul (cadr a) (lir-sem-u64 (* (caddr a) b)))
+                                             dag-box lemmas unary-facts fuel-box lemma-depth))
+                        ((%equiv-expr<? b a) (list 'sym-mul b a))
+                        (else (list 'sym-mul a b)))))
+
+                   ((and (eq? op 'sym-shl) (= (length args) 2))
+                    (let ((a (car args)) (k (cadr args)))
+                      (let ((p2 (%equiv-pow2-u64 k)))
+                        (if p2
+                            (%equiv-norm-core-d (list 'sym-mul a p2) dag-box lemmas unary-facts fuel-box lemma-depth)
+                            (list 'sym-shl a k)))))
+
+                   ((and (eq? op 'sym-xor) (= (length args) 2))
+                    (let ((a (car args)) (b (cadr args)))
+                      (cond
+                        ((equal? a b) 0)
+                        ((equal? a 0) b)
+                        ((equal? b 0) a)
+                        ((%equiv-expr<? b a) (list 'sym-xor b a))
+                        (else (list 'sym-xor a b)))))
+
+                   ((and (eq? op 'sym-and) (= (length args) 2))
+                    (let ((a (car args)) (b (cadr args)))
+                      (cond
+                        ((or (equal? a 0) (equal? b 0)) 0)
+                        ((equal? a b) a)
+                        ((%equiv-expr<? b a) (list 'sym-and b a))
+                        (else (list 'sym-and a b)))))
+
+                   ((and (eq? op 'sym-or) (= (length args) 2))
+                    (let ((a (car args)) (b (cadr args)))
+                      (cond
+                        ((equal? a 0) b)
+                        ((equal? b 0) a)
+                        ((equal? a b) a)
+                        ((%equiv-expr<? b a) (list 'sym-or b a))
+                        (else (list 'sym-or a b)))))
+
+                   ((and (eq? op 'sym-neg) (= (length args) 1))
+                    (let ((a (car args)))
+                      (cond
+                        ((integer? a) (lir-sem-u64 (- 0 a)))
+                        ((and (pair? a) (eq? (car a) 'sym-neg) (= (length a) 2)) (cadr a))
+                        (else (list 'sym-neg a)))))
+
+                   ((and (eq? op 'sym-not) (= (length args) 1))
+                    (let ((a (car args)))
+                      (cond
+                        ((integer? a) (lir-sem-u64 (- (- 0 a) 1)))
+                        ((and (pair? a) (eq? (car a) 'sym-not) (= (length a) 2)) (cadr a))
+                        (else (list 'sym-not a)))))
+
+                   ((and (eq? op 'sym-load) (= (length args) 2))
+                    (let ((m (car args)) (addr (cadr args)))
+                      (let loop ((cur-m m))
+                        (if (and (pair? cur-m) (eq? (car cur-m) 'sym-store) (= (length cur-m) 4))
+                            (let ((prev-m (cadr cur-m))
+                                  (s-addr (caddr cur-m))
+                                  (s-val (cadddr cur-m)))
+                              (cond
+                                ((equal? addr s-addr) s-val)
+                                ((%equiv-mem-non-alias? addr s-addr unary-facts)
+                                 (loop prev-m))
+                                (else (list 'sym-load cur-m addr))))
+                            (list 'sym-load cur-m addr)))))
+
+                   ((and (eq? op 'sym-store) (= (length args) 3))
+                    (let ((prev-m (car args)) (a2 (cadr args)) (v2 (caddr args)))
+                      (if (and (pair? prev-m) (eq? (car prev-m) 'sym-store) (= (length prev-m) 4)
+                               (%equiv-mem-non-alias? (caddr prev-m) a2 unary-facts)
+                               (%equiv-expr<? a2 (caddr prev-m)))
+                          (%equiv-norm-core-d
+                           (list 'sym-store
+                                 (list 'sym-store (cadr prev-m) a2 v2)
+                                 (caddr prev-m)
+                                 (cadddr prev-m))
+                           dag-box lemmas unary-facts fuel-box lemma-depth)
+                          (list 'sym-store prev-m a2 v2))))
+
+                   (else (cons op args))))
+                (rewritten (if (> lemma-depth 0)
+                               (%equiv-apply-lemmas reduced lemmas)
+                               reduced)))
+           (let ((final (if (or (equal? rewritten reduced) (<= lemma-depth 0))
+                            reduced
+                            (%equiv-norm-core-d rewritten dag-box lemmas unary-facts fuel-box (- lemma-depth 1)))))
+             (%equiv-intern dag-box final)))))))
+
+(define (%equiv-norm-core expr dag-box lemmas unary-facts fuel-box)
+  (%equiv-norm-core-d expr dag-box lemmas unary-facts fuel-box 8))
+
+(define (equiv-norm-expr expr lemmas unary-facts fuel-box)
+  (let ((dag-box (cons '() '()))
+        (all-lemmas (append lemmas (car *proof-rewrite-lemmas*))))
+    (%equiv-norm-core expr dag-box all-lemmas unary-facts fuel-box)))
+
+;;; -----------------------------------------------------------------------
+;;; Assumption-Guided Equality Closure & Phase F3 Implication Solver Hook
+;;; -----------------------------------------------------------------------
+
+(define (%axiom-extract-pc-equalities assumptions norm-fn)
+  (let loop ((xs assumptions) (eqs '()))
+    (if (null? xs)
+        eqs
+        (let ((a (car xs)))
+          (cond
+            ((and (pair? a) (eq? (car a) 'true) (pair? (cdr a))
+                  (pair? (cadr a)) (eq? (caadr a) 'pred)
+                  (>= (length (cadr a)) 3)
+                  (memq (cadr (cadr a)) '(je %je = eq))
+                  (pair? (caddr (cadr a))) (eq? (car (caddr (cadr a))) 'sym-cmp)
+                  (= (length (caddr (cadr a))) 3))
+             (let* ((cmp-e (caddr (cadr a)))
+                    (lhs (norm-fn (cadr cmp-e)))
+                    (rhs (norm-fn (caddr cmp-e))))
+               (loop (cdr xs) (cons (cons lhs rhs) eqs))))
+            ((and (pair? a) (eq? (car a) 'false) (pair? (cdr a))
+                  (pair? (cadr a)) (eq? (caadr a) 'pred)
+                  (>= (length (cadr a)) 3)
+                  (memq (cadr (cadr a)) '(jne %jne))
+                  (pair? (caddr (cadr a))) (eq? (car (caddr (cadr a))) 'sym-cmp)
+                  (= (length (caddr (cadr a))) 3))
+             (let* ((cmp-e (caddr (cadr a)))
+                    (lhs (norm-fn (cadr cmp-e)))
+                    (rhs (norm-fn (caddr cmp-e))))
+               (loop (cdr xs) (cons (cons lhs rhs) eqs))))
+            ((and (pair? a) (eq? (car a) '=) (= (length a) 3))
+             (loop (cdr xs) (cons (cons (norm-fn (cadr a)) (norm-fn (caddr a))) eqs)))
+            (else (loop (cdr xs) eqs)))))))
+
+(define (%axiom-subst-eqs expr eqs)
+  (let ((hit (let loop ((ps eqs))
+               (cond
+                 ((null? ps) #f)
+                 ((equal? expr (caar ps)) (cdar ps))
+                 ((equal? expr (cdar ps)) (caar ps))
+                 (else (loop (cdr ps)))))))
+    (cond
+      (hit hit)
+      ((pair? expr)
+       (cons (%axiom-subst-eqs (car expr) eqs)
+             (%axiom-subst-eqs (cdr expr) eqs)))
+      (else expr))))
+
+(define (axiom-check-implication assumptions lhs rhs lemmas unary-facts fuel-box)
+  (let* ((norm-fn (lambda (e) (equiv-norm-expr e lemmas unary-facts fuel-box)))
+         (nl (norm-fn lhs))
+         (nr (norm-fn rhs)))
+    (if (equal? nl nr)
+        (list 'valid nl nr)
+        (let* ((eqs (%axiom-extract-pc-equalities assumptions norm-fn))
+               (sl (norm-fn (%axiom-subst-eqs nl eqs)))
+               (sr (norm-fn (%axiom-subst-eqs nr eqs))))
+          (cond
+            ((or (equal? sl nr) (equal? nl sr) (equal? sl sr))
+             (list 'valid sl sr))
+            ((car *axiom-implication-solver*)
+             ((car *axiom-implication-solver*) assumptions nl nr lemmas unary-facts fuel-box))
+            (else
+             (list 'invalid (list 'mismatch nl nr))))))))
+;;; =======================================================================
+;;; ULisp Axiom Minimal TCB Kernel: Pure-Scheme LRAT Proof Checker
+;;; Conforms to DSN-33-46 §1.1, §3.5, §5.1 & Issue #1058 (Phase V4-1)
+;;; =======================================================================
+;;; Provides:
+;;;   - Standalone, zero-dependency RUP / RAT LRAT certificate verifier
+;;;   - Strict 1-based clause ID monotonicity, range, deletion & bounds checks
+;;;   - Step budget cap (CWE-400/CWE-835) and fail-closed verification
+;;;   - Literal encoding: pos(v) = 2*v, neg(v) = 2*v+1 for variable v >= 1
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO external Lean4/Z3/CDCL/process/file/CLI dependencies
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *lrat-max-steps* (cons 262144 '()))
+
+(define (lrat-max-steps)
+  (car *lrat-max-steps*))
+
+(define (lrat-set-max-steps! n)
+  (if (and (integer? n) (> n 0))
+      (begin
+        (set-car! *lrat-max-steps* n)
+        #t)
+      #f))
+
+(define (%lrat-lit-var l)  (quotient l 2))
+(define (%lrat-lit-sign l) (remainder l 2))
+(define (%lrat-lit-neg l)
+  (if (= (remainder l 2) 0)
+      (+ l 1)
+      (- l 1)))
+
+(define (%lrat-lit-valid? l num-vars)
+  (and (integer? l)
+       (>= l 2)
+       (<= (%lrat-lit-var l) num-vars)))
+
+(define (%lrat-lit-val assign l)
+  (let ((a (vector-ref assign (%lrat-lit-var l))))
+    (cond
+      ((= a 0) 0)
+      ((= (%lrat-lit-sign l) 0) a)
+      (else (- 0 a)))))
+
+(define (%lrat-proper-list? x)
+  (let loop ((cur x))
+    (cond
+      ((null? cur) #t)
+      ((pair? cur) (loop (cdr cur)))
+      (else #f))))
+
+(define (%lrat-ensure-cap! tbl-box min-idx)
+  (let* ((v (car tbl-box))
+         (cap (vector-length v)))
+    (if (>= min-idx cap)
+        (let calc ((nc (+ cap cap)))
+          (if (<= nc min-idx)
+              (calc (+ nc nc))
+              (let ((nv (make-vector nc #f)))
+                (let cp ((i 0))
+                  (if (< i cap)
+                      (begin
+                        (vector-set! nv i (vector-ref v i))
+                        (cp (+ i 1)))))
+                (set-car! tbl-box nv)))))))
+
+(define (%lrat-table-ref tbl-box cid)
+  (let ((v (car tbl-box)))
+    (if (and (integer? cid) (>= cid 1) (< cid (vector-length v)))
+        (vector-ref v cid)
+        #f)))
+
+(define (%lrat-table-set! tbl-box cid val)
+  (%lrat-ensure-cap! tbl-box cid)
+  (vector-set! (car tbl-box) cid val))
+
+(define (%lrat-assign-lit! assign trail-box lit)
+  (let* ((v (%lrat-lit-var lit))
+         (want (if (= (%lrat-lit-sign lit) 0) 1 -1))
+         (cur (vector-ref assign v)))
+    (cond
+      ((= cur want) 'already)
+      ((= cur 0)
+       (vector-set! assign v want)
+       (set-car! trail-box (cons v (car trail-box)))
+       'assigned)
+      (else 'conflict))))
+
+(define (%lrat-undo-to! assign trail-box target-len)
+  (let loop ((cur-len (length (car trail-box))))
+    (if (> cur-len target-len)
+        (let ((tl (car trail-box)))
+          (if (pair? tl)
+              (begin
+                (vector-set! assign (car tl) 0)
+                (set-car! trail-box (cdr tl))
+                (loop (- cur-len 1))))))))
+
+(define (%lrat-validate-lits-list lits num-vars)
+  (if (not (%lrat-proper-list? lits))
+      #f
+      (let loop ((xs lits))
+        (cond
+          ((null? xs) #t)
+          ((%lrat-lit-valid? (car xs) num-vars) (loop (cdr xs)))
+          (else #f)))))
+
+(define (%lrat-clause-contains-lit? cvec target)
+  (let ((n (vector-length cvec)))
+    (let loop ((i 0))
+      (cond
+        ((>= i n) #f)
+        ((= (vector-ref cvec i) target) #t)
+        (else (loop (+ i 1)))))))
+
+;; Split hints into (cons positive-rup-hints rat-groups) or #f on invalid hints.
+;; Each RAT group starts at a negative hint (- d) followed by non-negative unit hints.
+(define (%lrat-split-hints hints)
+  (if (not (%lrat-proper-list? hints))
+      #f
+      (let loop ((xs hints) (rup-rev '()) (groups-rev '()) (in-rat? #f) (cur-grp-rev '()))
+        (cond
+          ((null? xs)
+           (let ((final-groups (if in-rat?
+                                   (reverse (cons (reverse cur-grp-rev) groups-rev))
+                                   (reverse groups-rev))))
+             (cons (reverse rup-rev) final-groups)))
+          ((not (and (integer? (car xs)) (not (= (car xs) 0))))
+           #f)
+          ((> (car xs) 0)
+           (if in-rat?
+               (loop (cdr xs) rup-rev groups-rev #t (cons (car xs) cur-grp-rev))
+               (loop (cdr xs) (cons (car xs) rup-rev) groups-rev #f '())))
+          (else
+           ;; Negative integer (- d): starts a new RAT witness group
+           (let ((next-groups (if in-rat?
+                                  (cons (reverse cur-grp-rev) groups-rev)
+                                  groups-rev)))
+             (loop (cdr xs) rup-rev next-groups #t (list (car xs)))))))))
+
+;; Evaluate a single hint clause under assign.
+;; Returns 'conflict, 'hint-satisfied, 'hint-not-unit, 'missing-clause, or (cons 'unit lit).
+(define (%lrat-eval-hint-clause tbl-box assign hid)
+  (let ((cvec (%lrat-table-ref tbl-box hid)))
+    (if (not cvec)
+        'missing-clause
+        (let ((n (vector-length cvec)))
+          (let loop ((i 0) (sat? #f) (unassigned-lit -1) (multi-unassigned? #f))
+            (cond
+              (sat? 'hint-satisfied)
+              (multi-unassigned? 'hint-not-unit)
+              ((>= i n)
+               (if (= unassigned-lit -1)
+                   'conflict
+                   (cons 'unit unassigned-lit)))
+              (else
+               (let* ((l (vector-ref cvec i))
+                      (v (%lrat-lit-val assign l)))
+                 (cond
+                   ((= v 1) (loop (+ i 1) #t unassigned-lit multi-unassigned?))
+                   ((= v -1) (loop (+ i 1) #f unassigned-lit multi-unassigned?))
+                   ((= unassigned-lit -1)
+                    (loop (+ i 1) #f l #f))
+                   ((= unassigned-lit l)
+                    (loop (+ i 1) #f unassigned-lit #f))
+                   (else
+                    (loop (+ i 1) #f unassigned-lit #t)))))))))))
+
+;; Replay positive RUP hint IDs under current assign.
+;; Returns (list #t 'conflict) or (list #f reason detail).
+(define (%lrat-replay-rup tbl-box assign trail-box rup-hints)
+  (let loop ((xs rup-hints))
+    (if (null? xs)
+        (list #f 'lrat-no-conflict '())
+        (let* ((hid (car xs))
+               (st (%lrat-eval-hint-clause tbl-box assign hid)))
+          (cond
+            ((eq? st 'conflict)
+             (list #t 'conflict))
+            ((pair? st)
+             (%lrat-assign-lit! assign trail-box (cdr st))
+             (loop (cdr xs)))
+            ((eq? st 'missing-clause)
+             (list #f 'lrat-missing-hint-clause hid))
+            ((eq? st 'hint-satisfied)
+             (list #f 'lrat-hint-satisfied hid))
+            (else
+             (list #f 'lrat-hint-not-unit hid)))))))
+
+;; Assume negation of all literals in lits (skipping skip-lit if >= 0).
+;; Returns 'ok or 'tautology (when assuming ~l conflicts with an earlier assumed literal).
+(define (%lrat-assume-negated! assign trail-box lits skip-lit)
+  (let loop ((xs lits))
+    (if (null? xs)
+        'ok
+        (let ((l (car xs)))
+          (if (and (>= skip-lit 0) (= l skip-lit))
+              (loop (cdr xs))
+              (let ((res (%lrat-assign-lit! assign trail-box (%lrat-lit-neg l))))
+                (if (eq? res 'conflict)
+                    'tautology
+                    (loop (cdr xs)))))))))
+
+(define (%lrat-rat-group-has-cid? groups cid)
+  (let loop ((gs groups))
+    (cond
+      ((null? gs) #f)
+      ((= (- 0 (caar gs)) cid) #t)
+      (else (loop (cdr gs))))))
+
+(define (%lrat-verify-rat-groups tbl-box max-cid assign trail-box lits rat-groups)
+  (if (null? lits)
+      (list #f 'lrat-rat-empty-clause '())
+      (let* ((pivot (car lits))
+             (neg-pivot (%lrat-lit-neg pivot)))
+        ;; Every active clause containing ~pivot must have a matching negative RAT group
+        (let cl-chk ((c 1) (cover-err #f))
+          (cond
+            (cover-err cover-err)
+            ((> c max-cid)
+             ;; Now check each RAT group (- d-cid h1 ...)
+             (let grp-loop ((gs rat-groups) (grp-err #f))
+               (cond
+                 (grp-err grp-err)
+                 ((null? gs) (list #t 'rat-verified))
+                 (else
+                  (let* ((g (car gs))
+                         (dcid (- 0 (car g)))
+                         (dhints (cdr g))
+                         (dvec (%lrat-table-ref tbl-box dcid)))
+                    (if (or (not dvec) (not (%lrat-clause-contains-lit? dvec neg-pivot)))
+                        (grp-loop '() (list #f 'lrat-invalid-rat-clause dcid))
+                        (let ((saved-len (length (car trail-box)))
+                              (dlits (vector->list dvec)))
+                          (let ((asm (%lrat-assume-negated! assign trail-box dlits neg-pivot)))
+                            (if (eq? asm 'tautology)
+                                (begin
+                                  (%lrat-undo-to! assign trail-box saved-len)
+                                  (grp-loop (cdr gs) #f))
+                                (let ((rup (%lrat-replay-rup tbl-box assign trail-box dhints)))
+                                  (%lrat-undo-to! assign trail-box saved-len)
+                                  (if (car rup)
+                                      (grp-loop (cdr gs) #f)
+                                      (grp-loop '() (list #f 'lrat-rat-check-failed
+                                                          (list dcid (cadr rup) (caddr rup)))))))))))))))
+            (else
+             (let ((cv (%lrat-table-ref tbl-box c)))
+               (if (and cv (%lrat-clause-contains-lit? cv neg-pivot)
+                        (not (%lrat-rat-group-has-cid? rat-groups c)))
+                   (cl-chk (+ c 1) (list #f 'lrat-rat-missing-witness c))
+                   (cl-chk (+ c 1) #f)))))))))
+
+(define (%lrat-apply-del-step! tbl-box max-cid ids)
+  (if (not (%lrat-proper-list? ids))
+      (list #f 'lrat-invalid-del-syntax ids)
+      (let loop ((xs ids))
+        (if (null? xs)
+            (list #t 'del-ok)
+            (let ((cid (car xs)))
+              (if (not (and (integer? cid) (>= cid 1) (<= cid max-cid) (%lrat-table-ref tbl-box cid)))
+                  (list #f 'lrat-invalid-del-cid cid)
+                  (begin
+                    (%lrat-table-set! tbl-box cid #f)
+                    (loop (cdr xs)))))))))
+
+(define (%lrat-verify-add-step! tbl-box num-vars max-cid assign trail-box cid lits hints)
+  (cond
+    ((not (and (integer? cid) (> cid max-cid)))
+     (list #f 'lrat-non-monotonic-cid cid))
+    ((not (%lrat-validate-lits-list lits num-vars))
+     (list #f 'lrat-invalid-clause-lits lits))
+    (else
+     (let ((split (%lrat-split-hints hints)))
+       (if (not split)
+           (list #f 'lrat-invalid-hints hints)
+           (let* ((rup-hints (car split))
+                  (rat-groups (cdr split))
+                  (saved-len (length (car trail-box)))
+                  (asm (%lrat-assume-negated! assign trail-box lits -1)))
+             (if (eq? asm 'tautology)
+                 (begin
+                   (%lrat-undo-to! assign trail-box saved-len)
+                   (list #f 'lrat-tautology cid))
+                 (let ((rup-res (%lrat-replay-rup tbl-box assign trail-box rup-hints)))
+                   (cond
+                     ((car rup-res)
+                      (%lrat-undo-to! assign trail-box saved-len)
+                      (%lrat-table-set! tbl-box cid (list->vector lits))
+                      (list #t (null? lits)))
+                     ((null? rat-groups)
+                      (%lrat-undo-to! assign trail-box saved-len)
+                      (list #f (cadr rup-res) (list cid (caddr rup-res))))
+                     (else
+                      (let ((rat-res (%lrat-verify-rat-groups tbl-box max-cid assign trail-box lits rat-groups)))
+                        (%lrat-undo-to! assign trail-box saved-len)
+                        (if (car rat-res)
+                            (begin
+                              (%lrat-table-set! tbl-box cid (list->vector lits))
+                              (list #t (null? lits)))
+                            rat-res))))))))))))
+
+(define (lrat-verify-unsat-detailed num-vars init-clauses lrat-proof)
+  (cond
+    ((not (and (integer? num-vars) (>= num-vars 0)))
+     (list #f 'lrat-invalid-num-vars num-vars))
+    ((not (%lrat-proper-list? init-clauses))
+     (list #f 'lrat-invalid-init-clauses init-clauses))
+    ((not (%lrat-proper-list? lrat-proof))
+     (list #f 'lrat-invalid-proof-list lrat-proof))
+    ((null? lrat-proof)
+     (list #f 'lrat-empty-proof '()))
+    (else
+     (let* ((init-len (length init-clauses))
+            (tbl-box (cons (make-vector (if (> init-len 32) (+ init-len init-len) 64) #f) '()))
+            (assign (make-vector (+ num-vars 1) 0))
+            (trail-box (cons '() '()))
+            (max-steps (car *lrat-max-steps*))
+            (load-err-box (cons #f '())))
+       ;; Load initial CNF clauses with 1-based IDs 1 .. m
+       (let iloop ((cs init-clauses) (cid 1))
+         (if (and (pair? cs) (not (car load-err-box)))
+             (if (not (%lrat-validate-lits-list (car cs) num-vars))
+                 (set-car! load-err-box (list #f 'lrat-invalid-init-clause cid))
+                 (begin
+                   (%lrat-table-set! tbl-box cid (list->vector (car cs)))
+                   (iloop (cdr cs) (+ cid 1))))))
+       (if (car load-err-box)
+           (car load-err-box)
+           (let sloop ((steps lrat-proof) (max-cid init-len) (step-n 0) (empty-derived? #f))
+             (cond
+               ((null? steps)
+                (if empty-derived?
+                    (list #t 'lrat-verified step-n)
+                    (list #f 'lrat-missing-empty-clause '())))
+               ((>= step-n max-steps)
+                (list #f 'lrat-step-budget-exceeded step-n))
+               (else
+                (let ((st (car steps)))
+                  (cond
+                    ((not (and (pair? st) (%lrat-proper-list? st)))
+                     (list #f 'lrat-malformed-step st))
+                    ((eq? (car st) 'add)
+                     (if (not (= (length st) 4))
+                         (list #f 'lrat-malformed-add st)
+                         (let* ((cid (cadr st))
+                                (lits (caddr st))
+                                (hints (cadddr st))
+                                (res (%lrat-verify-add-step! tbl-box num-vars max-cid assign trail-box cid lits hints)))
+                           (if (not (car res))
+                               res
+                               (sloop (cdr steps) cid (+ step-n 1) (or empty-derived? (cadr res)))))))
+                    ((eq? (car st) 'del)
+                     (let* ((ids (cond
+                                   ((and (= (length st) 2) (%lrat-proper-list? (cadr st))) (cadr st))
+                                   (else (cdr st))))
+                            (dres (%lrat-apply-del-step! tbl-box max-cid ids)))
+                       (if (not (car dres))
+                           dres
+                           (sloop (cdr steps) max-cid (+ step-n 1) empty-derived?))))
+                    (else
+                     (list #f 'lrat-unknown-step-op (car st)))))))))))))
+
+(define (lrat-verify-unsat num-vars init-clauses lrat-proof)
+  (let ((res (lrat-verify-unsat-detailed num-vars init-clauses lrat-proof)))
+    (and (pair? res) (eq? (car res) #t))))
+;;; =======================================================================
+;;; ULisp Axiom Untrusted Search Layer: CDCL SAT Solver + LRAT Proof Emitter
+;;; Conforms to DSN-33-46 §1.1, §3.5, §5.1 & Issue #1058 (Phase V4-1)
+;;; =======================================================================
+;;; Provides:
+;;;   - Pure-Scheme CDCL SAT solver (2WL + 1-UIP + Backjump + VSIDS)
+;;;   - Untrusted LRAT proof trace emission for every UNSAT outcome:
+;;;       '(add <cid> (<lit> ...) (<hint-cid> ...))
+;;;   - Strictly OUTSIDE TCB: every UNSAT certificate must be verified by
+;;;     lrat-verify-unsat in lrat_checker.scm before acceptance.
+;;;
+;;; Literal encoding for var v >= 1:
+;;;   pos(v) = 2 * v, neg(v) = 2 * v + 1
+;;;   Watch list for literal p stores clause IDs containing (~p) in slot 0 or 1.
+;;;
+;;; Self-hosting constraints:
+;;;   - ZERO external Lean4/Z3/process/file/CLI/stats dependencies
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define (%cdcl-lit-var l)  (quotient l 2))
+(define (%cdcl-lit-sign l) (remainder l 2))
+(define (%cdcl-lit-neg l)
+  (if (= (remainder l 2) 0)
+      (+ l 1)
+      (- l 1)))
+
+(define (%cdcl-lit-val assign l)
+  (let ((a (vector-ref assign (%cdcl-lit-var l))))
+    (cond
+      ((= a 0) 0)
+      ((= (remainder l 2) 0) a)
+      (else (- 0 a)))))
+
+(define (%cdcl-vec-push! vec-box count-box val)
+  (let* ((v (car vec-box))
+         (n (car count-box))
+         (cap (vector-length v)))
+    (if (< n cap)
+        (begin
+          (vector-set! v n val)
+          (set-car! count-box (+ n 1))
+          n)
+        (let* ((new-cap (+ cap cap))
+               (nv (make-vector new-cap #f)))
+          (let cp ((i 0))
+            (if (< i n)
+                (begin
+                  (vector-set! nv i (vector-ref v i))
+                  (cp (+ i 1)))))
+          (vector-set! nv n val)
+          (set-car! vec-box nv)
+          (set-car! count-box (+ n 1))
+          n))))
+
+(define (%cdcl-vec-push-pair! cls-box map-box count-box c-vec lrat-id)
+  (let* ((v (car cls-box))
+         (mv (car map-box))
+         (n (car count-box))
+         (cap (vector-length v)))
+    (if (< n cap)
+        (begin
+          (vector-set! v n c-vec)
+          (vector-set! mv n lrat-id)
+          (set-car! count-box (+ n 1))
+          n)
+        (let* ((new-cap (+ cap cap))
+               (nv (make-vector new-cap #f))
+               (nmv (make-vector new-cap 0)))
+          (let cp ((i 0))
+            (if (< i n)
+                (begin
+                  (vector-set! nv i (vector-ref v i))
+                  (vector-set! nmv i (vector-ref mv i))
+                  (cp (+ i 1)))))
+          (vector-set! nv n c-vec)
+          (vector-set! nmv n lrat-id)
+          (set-car! cls-box nv)
+          (set-car! map-box nmv)
+          (set-car! count-box (+ n 1))
+          n))))
+
+(define (%cdcl-enqueue! assign level reason reason-lrat phase trail trail-pos-box dlevel lit reason-cid lrat-cid)
+  (let* ((v (%cdcl-lit-var lit))
+         (cur (vector-ref assign v))
+         (want (if (= (%cdcl-lit-sign lit) 0) 1 -1)))
+    (cond
+      ((not (= cur 0))
+       (= cur want))
+      (else
+       (vector-set! assign v want)
+       (vector-set! level v dlevel)
+       (vector-set! reason v reason-cid)
+       (vector-set! reason-lrat v lrat-cid)
+       (vector-set! phase v want)
+       (let ((tp (car trail-pos-box)))
+         (vector-set! trail tp lit)
+         (set-car! trail-pos-box (+ tp 1)))
+       #t))))
+
+(define (%cdcl-attach-clause! watches cls-box map-box nclauses-box c-vec lrat-id)
+  (let ((cid (%cdcl-vec-push-pair! cls-box map-box nclauses-box c-vec lrat-id))
+        (l0 (vector-ref c-vec 0))
+        (l1 (vector-ref c-vec 1)))
+    (let ((w0 (%cdcl-lit-neg l0))
+          (w1 (%cdcl-lit-neg l1)))
+      (vector-set! watches w0 (cons cid (vector-ref watches w0)))
+      (vector-set! watches w1 (cons cid (vector-ref watches w1))))
+    cid))
+
+(define (%cdcl-propagate! assign level reason reason-lrat phase trail trail-pos-box qhead-box dlevel watches cls-box map-box)
+  (let ((cmap (car map-box)))
+    (let loop ()
+      (let ((qh (car qhead-box))
+            (tp (car trail-pos-box)))
+        (if (>= qh tp)
+            -1
+            (let ((p (vector-ref trail qh)))
+              (set-car! qhead-box (+ qh 1))
+              (let* ((false-lit (%cdcl-lit-neg p))
+                     (ws (vector-ref watches p))
+                     (kept-box (cons '() '()))
+                     (cls (car cls-box))
+                     (confl-box (cons -1 '())))
+                (let wloop ((cur ws))
+                  (if (pair? cur)
+                      (let* ((cid (car cur))
+                             (c (vector-ref cls cid))
+                             (c0 (vector-ref c 0))
+                             (c1 (vector-ref c 1))
+                             (c-len (vector-length c)))
+                        ;; Ensure false-lit sits at slot 1
+                        (if (= c0 false-lit)
+                            (begin
+                              (vector-set! c 0 c1)
+                              (vector-set! c 1 false-lit)))
+                        (let ((first (vector-ref c 0)))
+                          (if (= (%cdcl-lit-val assign first) 1)
+                              ;; Clause already satisfied
+                              (begin
+                                (set-car! kept-box (cons cid (car kept-box)))
+                                (wloop (cdr cur)))
+                              ;; Look for replacement literal at j >= 2
+                              (let ((rep-j
+                                     (let jloop ((j 2))
+                                       (if (>= j c-len)
+                                           -1
+                                           (if (not (= (%cdcl-lit-val assign (vector-ref c j)) -1))
+                                               j
+                                               (jloop (+ j 1)))))))
+                                (if (>= rep-j 0)
+                                    (let ((rlit (vector-ref c rep-j)))
+                                      (vector-set! c 1 rlit)
+                                      (vector-set! c rep-j false-lit)
+                                      (let ((nw (%cdcl-lit-neg rlit)))
+                                        (vector-set! watches nw (cons cid (vector-ref watches nw))))
+                                      (wloop (cdr cur)))
+                                    ;; Cannot replace watch: keep in watches[p] and check unit/conflict
+                                    (begin
+                                      (set-car! kept-box (cons cid (car kept-box)))
+                                      (if (not (%cdcl-enqueue! assign level reason reason-lrat phase
+                                                               trail trail-pos-box dlevel
+                                                               first cid (vector-ref cmap cid)))
+                                          (begin
+                                            (set-car! confl-box cid)
+                                            ;; Preserve remaining unvisited watches
+                                            (let tail-keep ((rest (cdr cur)))
+                                              (if (pair? rest)
+                                                  (begin
+                                                    (set-car! kept-box (cons (car rest) (car kept-box)))
+                                                    (tail-keep (cdr rest))))))
+                                          (wloop (cdr cur)))))))))
+                      #f))
+                (vector-set! watches p (reverse (car kept-box)))
+                (if (>= (car confl-box) 0)
+                    (car confl-box)
+                    (loop)))))))))
+
+(define (%cdcl-bump-var! activity var inc-box)
+  (let ((nact (+ (vector-ref activity var) (car inc-box))))
+    (vector-set! activity var nact)
+    (if (> nact 1000000000)
+        (let ((n (vector-length activity)))
+          (let rescale ((i 1))
+            (if (< i n)
+                (begin
+                  (vector-set! activity i (quotient (vector-ref activity i) 1000000))
+                  (rescale (+ i 1)))))
+          (set-car! inc-box (quotient (car inc-box) 1000000))))))
+
+;; Walk level-0 trail backward from (- l0-end 1) to 0 to collect transitive
+;; LRAT clause IDs in exact forward unit-propagation order.
+(define (%cdcl-collect-level0-hints need-l0 level reason reason-lrat cls trail l0-end)
+  (let loop ((t (- l0-end 1)) (hints '()))
+    (if (< t 0)
+        hints
+        (let ((v (%cdcl-lit-var (vector-ref trail t))))
+          (if (not (vector-ref need-l0 v))
+              (loop (- t 1) hints)
+              (begin
+                (vector-set! need-l0 v #f)
+                (let ((rc (vector-ref reason v))
+                      (rl (vector-ref reason-lrat v)))
+                  (if (>= rc 0)
+                      (let* ((c (vector-ref cls rc))
+                             (clen (vector-length c)))
+                        (let mloop ((k 0))
+                          (if (< k clen)
+                              (let ((kv (%cdcl-lit-var (vector-ref c k))))
+                                (if (and (not (= kv v)) (= (vector-ref level kv) 0))
+                                    (vector-set! need-l0 kv #t))
+                                (mloop (+ k 1)))))))
+                  (loop (- t 1) (cons rl hints)))))))))
+
+(define (%cdcl-analyze! assign level reason reason-lrat trail trail-pos-box trail-lim dlevel cls-box map-box activity var-inc-box seen need-l0 start-cid)
+  (let ((cls (car cls-box))
+        (cmap (car map-box))
+        (learnt-box (cons '() '()))
+        (res-hints-box (cons '() '()))
+        (path-c-box (cons 0 '()))
+        (p-box (cons -1 '()))
+        (cid-box (cons start-cid '()))
+        (idx-box (cons (- (car trail-pos-box) 1) '()))
+        (seen-clear-box (cons '() '())))
+    (let cloop ()
+      (let* ((cur-cid (car cid-box))
+             (c (vector-ref cls cur-cid))
+             (clen (vector-length c))
+             (j0 (if (= (car p-box) -1) 0 1)))
+        (set-car! res-hints-box (cons (vector-ref cmap cur-cid) (car res-hints-box)))
+        (let jloop ((j j0))
+          (if (< j clen)
+              (let* ((q (vector-ref c j))
+                     (qv (%cdcl-lit-var q))
+                     (qlvl (vector-ref level qv)))
+                (cond
+                  ((= qlvl 0)
+                   (vector-set! need-l0 qv #t))
+                  ((not (vector-ref seen qv))
+                   (vector-set! seen qv #t)
+                   (set-car! seen-clear-box (cons qv (car seen-clear-box)))
+                   (%cdcl-bump-var! activity qv var-inc-box)
+                   (if (= qlvl dlevel)
+                       (set-car! path-c-box (+ (car path-c-box) 1))
+                       (set-car! learnt-box (cons q (car learnt-box))))))
+                (jloop (+ j 1)))))
+        ;; Find next seen variable on trail
+        (let tloop ()
+          (let* ((ti (car idx-box))
+                 (tl (vector-ref trail ti))
+                 (tv (%cdcl-lit-var tl)))
+            (set-car! idx-box (- ti 1))
+            (if (vector-ref seen tv)
+                (begin
+                  (set-car! p-box tl)
+                  (vector-set! seen tv #f)
+                  (set-car! path-c-box (- (car path-c-box) 1))
+                  (set-car! cid-box (vector-ref reason tv)))
+                (tloop))))
+        (if (> (car path-c-box) 0)
+            (cloop))))
+    ;; Clear remaining seen markers
+    (let clr ((xs (car seen-clear-box)))
+      (if (pair? xs)
+          (begin
+            (vector-set! seen (car xs) #f)
+            (clr (cdr xs)))))
+    (let* ((l0-end (vector-ref trail-lim 0))
+           (l0-hints (%cdcl-collect-level0-hints need-l0 level reason reason-lrat cls trail l0-end))
+           (all-hints (append l0-hints (car res-hints-box)))
+           (uip-lit (%cdcl-lit-neg (car p-box)))
+           (rest (reverse (car learnt-box)))
+           (all-lits (cons uip-lit rest))
+           (lvec (list->vector all-lits))
+           (llen (vector-length lvec)))
+      (if (= llen 1)
+          (vector lvec 0 all-hints)
+          ;; Place highest decision level literal in slot 1 for 2WL invariant
+          (let ((best-i-box (cons 1 '()))
+                (best-lvl-box (cons (vector-ref level (%cdcl-lit-var (vector-ref lvec 1))) '())))
+            (let bloop ((k 2))
+              (if (< k llen)
+                  (let ((kl (vector-ref level (%cdcl-lit-var (vector-ref lvec k)))))
+                    (if (> kl (car best-lvl-box))
+                        (begin
+                          (set-car! best-lvl-box kl)
+                          (set-car! best-i-box k)))
+                    (bloop (+ k 1)))))
+            (let ((bi (car best-i-box)))
+              (if (not (= bi 1))
+                  (let ((tmp (vector-ref lvec 1)))
+                    (vector-set! lvec 1 (vector-ref lvec bi))
+                    (vector-set! lvec bi tmp))))
+            (vector lvec (car best-lvl-box) all-hints))))))
+
+(define (%cdcl-backtrack! assign level reason reason-lrat trail trail-pos-box qhead-box dlevel-box trail-lim target-lvl)
+  (if (> (car dlevel-box) target-lvl)
+      (let* ((lim (vector-ref trail-lim target-lvl))
+             (tp (car trail-pos-box)))
+        (let uloop ((c (- tp 1)))
+          (if (>= c lim)
+              (let ((v (%cdcl-lit-var (vector-ref trail c))))
+                (vector-set! assign v 0)
+                (vector-set! level v -1)
+                (vector-set! reason v -1)
+                (vector-set! reason-lrat v 0)
+                (uloop (- c 1)))))
+        (set-car! trail-pos-box lim)
+        (set-car! qhead-box lim)
+        (set-car! dlevel-box target-lvl))))
+
+(define (%cdcl-pick-branch-lit assign activity phase num-vars)
+  (let ((best-v-box (cons 0 '()))
+        (best-s-box (cons -1 '())))
+    (let loop ((v 1))
+      (if (<= v num-vars)
+          (begin
+            (if (= (vector-ref assign v) 0)
+                (let ((sc (vector-ref activity v)))
+                  (if (> sc (car best-s-box))
+                      (begin
+                        (set-car! best-s-box sc)
+                        (set-car! best-v-box v)))))
+            (loop (+ v 1)))))
+    (let ((bv (car best-v-box)))
+      (if (= bv 0)
+          0
+          (let ((ph (vector-ref phase bv)))
+            (if (= ph 1)
+                (* 2 bv)
+                (+ (* 2 bv) 1)))))))
+
+(define (%cdcl-make-empty-step lrat-id hints)
+  (list 'add lrat-id '() hints))
+
+(define (bv-search-solve num-vars clauses max-conflicts)
+  (let* ((n-lits (* 2 (+ num-vars 1)))
+         (assign (make-vector (+ num-vars 1) 0))
+         (level (make-vector (+ num-vars 1) -1))
+         (reason (make-vector (+ num-vars 1) -1))
+         (reason-lrat (make-vector (+ num-vars 1) 0))
+         (activity (make-vector (+ num-vars 1) 1))
+         (phase (make-vector (+ num-vars 1) -1))
+         (seen (make-vector (+ num-vars 1) #f))
+         (need-l0 (make-vector (+ num-vars 1) #f))
+         (trail (make-vector (+ num-vars 1) 0))
+         (trail-lim (make-vector (+ num-vars 2) 0))
+         (trail-pos-box (cons 0 '()))
+         (qhead-box (cons 0 '()))
+         (dlevel-box (cons 0 '()))
+         (watches (make-vector n-lits '()))
+         (cls-box (cons (make-vector 256 #f) '()))
+         (map-box (cons (make-vector 256 0) '()))
+         (nclauses-box (cons 0 '()))
+         (conflicts-box (cons 0 '()))
+         (var-inc-box (cons 100 '()))
+         (init-m (length clauses))
+         (proof-cid-box (cons (+ init-m 1) '()))
+         (proof-rev-box (cons '() '()))
+         (top-unsat-box (cons #f '())))
+    ;; Load initial clauses (1-based LRAT IDs: 1 .. init-m)
+    (let load ((cs clauses) (in-cid 1))
+      (if (and (pair? cs) (not (car top-unsat-box)))
+          (let* ((cl (car cs))
+                 (len (length cl)))
+            (cond
+              ((= len 0)
+               (let ((eid (car proof-cid-box)))
+                 (set-car! proof-cid-box (+ eid 1))
+                 (set-car! proof-rev-box (cons (%cdcl-make-empty-step eid (list in-cid))
+                                               (car proof-rev-box)))
+                 (set-car! top-unsat-box #t)))
+              ((= len 1)
+               (let ((u (car cl)))
+                 (if (not (%cdcl-enqueue! assign level reason reason-lrat phase
+                                          trail trail-pos-box 0 u -1 in-cid))
+                     (let* ((uv (%cdcl-lit-var u))
+                            (_ (vector-set! need-l0 uv #t))
+                            (l0-hints (%cdcl-collect-level0-hints need-l0 level reason reason-lrat
+                                                                  (car cls-box) trail (car trail-pos-box)))
+                            (eid (car proof-cid-box)))
+                       (set-car! proof-cid-box (+ eid 1))
+                       (set-car! proof-rev-box
+                                 (cons (%cdcl-make-empty-step eid (append l0-hints (list in-cid)))
+                                       (car proof-rev-box)))
+                       (set-car! top-unsat-box #t)))))
+              (else
+               (%cdcl-attach-clause! watches cls-box map-box nclauses-box (list->vector cl) in-cid)))
+            (load (cdr cs) (+ in-cid 1)))))
+    (if (car top-unsat-box)
+        (list 'unsat (reverse (car proof-rev-box)))
+        (let search ()
+          (let ((confl (%cdcl-propagate! assign level reason reason-lrat phase
+                                         trail trail-pos-box qhead-box (car dlevel-box)
+                                         watches cls-box map-box)))
+            (cond
+              ((>= confl 0)
+               (set-car! conflicts-box (+ (car conflicts-box) 1))
+               (cond
+                 ((= (car dlevel-box) 0)
+                  (let* ((cls (car cls-box))
+                         (c (vector-ref cls confl))
+                         (clen (vector-length c)))
+                    (let mloop ((k 0))
+                      (if (< k clen)
+                          (let ((kv (%cdcl-lit-var (vector-ref c k))))
+                            (vector-set! need-l0 kv #t)
+                            (mloop (+ k 1)))))
+                    (let* ((l0-hints (%cdcl-collect-level0-hints need-l0 level reason reason-lrat
+                                                                 cls trail (car trail-pos-box)))
+                           (confl-lrat (vector-ref (car map-box) confl))
+                           (eid (car proof-cid-box)))
+                      (set-car! proof-cid-box (+ eid 1))
+                      (set-car! proof-rev-box
+                                (cons (%cdcl-make-empty-step eid (append l0-hints (list confl-lrat)))
+                                      (car proof-rev-box)))
+                      (list 'unsat (reverse (car proof-rev-box))))))
+                 ((>= (car conflicts-box) max-conflicts)
+                  (list 'unknown 'conflict-budget-exceeded))
+                 (else
+                  (let* ((ana (%cdcl-analyze! assign level reason reason-lrat trail trail-pos-box
+                                              trail-lim (car dlevel-box) cls-box map-box
+                                              activity var-inc-box seen need-l0 confl))
+                         (lvec (vector-ref ana 0))
+                         (bt-lvl (vector-ref ana 1))
+                         (hints (vector-ref ana 2))
+                         (new-lrat (car proof-cid-box)))
+                    (set-car! proof-cid-box (+ new-lrat 1))
+                    (set-car! proof-rev-box
+                              (cons (list 'add new-lrat (vector->list lvec) hints)
+                                    (car proof-rev-box)))
+                    (%cdcl-backtrack! assign level reason reason-lrat trail trail-pos-box
+                                      qhead-box dlevel-box trail-lim bt-lvl)
+                    (if (= (vector-length lvec) 1)
+                        (let ((u (vector-ref lvec 0)))
+                          (if (not (%cdcl-enqueue! assign level reason reason-lrat phase
+                                                   trail trail-pos-box 0 u -1 new-lrat))
+                              (let* ((uv (%cdcl-lit-var u))
+                                     (_ (vector-set! need-l0 uv #t))
+                                     (l0-hints (%cdcl-collect-level0-hints need-l0 level reason reason-lrat
+                                                                           (car cls-box) trail (car trail-pos-box)))
+                                     (eid (car proof-cid-box)))
+                                (set-car! proof-cid-box (+ eid 1))
+                                (set-car! proof-rev-box
+                                          (cons (%cdcl-make-empty-step eid (append l0-hints (list new-lrat)))
+                                                (car proof-rev-box)))
+                                (list 'unsat (reverse (car proof-rev-box))))
+                              (begin
+                                (set-car! var-inc-box (+ (quotient (* (car var-inc-box) 105) 100) 1))
+                                (search))))
+                        (let ((new-cid (%cdcl-attach-clause! watches cls-box map-box nclauses-box lvec new-lrat)))
+                          (%cdcl-enqueue! assign level reason reason-lrat phase
+                                          trail trail-pos-box bt-lvl (vector-ref lvec 0) new-cid new-lrat)
+                          (set-car! var-inc-box (+ (quotient (* (car var-inc-box) 105) 100) 1))
+                          (search)))))))
+              (else
+               (let ((dec-lit (%cdcl-pick-branch-lit assign activity phase num-vars)))
+                 (if (= dec-lit 0)
+                     (list 'sat assign)
+                     (begin
+                       (vector-set! trail-lim (car dlevel-box) (car trail-pos-box))
+                       (set-car! dlevel-box (+ (car dlevel-box) 1))
+                       (%cdcl-enqueue! assign level reason reason-lrat phase
+                                       trail trail-pos-box (car dlevel-box) dec-lit -1 0)
+                       (search)))))))))))
+;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: Bitvector Bit-Blaster & LRAT-Verified Bridge
+;;; Conforms to DSN-33-46 §3.5, §5.1, Issue #1040 (F3) & Issue #1058 (V4-1)
+;;; =======================================================================
+;;; Provides:
+;;;   - Bitvector bit-blaster & Tseitin CSE encoder (constant propagation)
+;;;   - Untrusted SAT search delegation (bv-search-solve in bv_search.scm)
+;;;   - Mandatory minimal-TCB LRAT verification (lrat-verify-unsat-detailed
+;;;     in lrat_checker.scm) for EVERY UNSAT claim (never trusts solver)
+;;;   - Staged refutation (8-bit fast CEX verified at 64-bit) + exact 64-bit
+;;;     LRAT-checked UNSAT proof (CWE-681 & CWE-345 sound)
+;;;   - Fail-closed 'unknown on conflict budget or LRAT rejection (CWE-400)
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO external Lean4/Z3/process/file/CLI/stats dependencies
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *axiom-bv-max-conflicts* (cons 4096 '()))
+(define *axiom-bv-search-proc* (cons bv-search-solve '()))
+
+(define (axiom-bv-max-conflicts)
+  (car *axiom-bv-max-conflicts*))
+
+(define (axiom-bv-set-max-conflicts! n)
+  (if (and (integer? n) (> n 0))
+      (begin
+        (set-car! *axiom-bv-max-conflicts* n)
+        #t)
+      #f))
+
+(define (axiom-bv-set-search-proc! proc)
+  (if (procedure? proc)
+      (begin
+        (set-car! *axiom-bv-search-proc* proc)
+        #t)
+      #f))
+
+(define (axiom-bv-reset-search-proc!)
+  (set-car! *axiom-bv-search-proc* bv-search-solve)
+  #t)
+
+;;; -----------------------------------------------------------------------
+;;; 1. Tseitin Gate Encoder with Constant Propagation & Hash-Consed CSE
+;;;    (CDCL solver extracted to untrusted bv_search.scm; checked by lrat_checker.scm)
+;;; -----------------------------------------------------------------------
+
+;; Constant boolean literals for bit-blaster (never passed into CDCL directly):
+;;   *bv-true-lit*  = -1
+;;   *bv-false-lit* = -2
+
+(define *bv-true-lit* -1)
+(define *bv-false-lit* -2)
+
+(define (%bv-make-ctx width)
+  ;; #(width next-var-box clauses-box unsat-box var-map-box gate-cache-box)
+  (vector width (cons 1 '()) (cons '() '()) (cons #f '()) (cons '() '()) (cons '() '())))
+
+(define (%bv-ctx-width ctx)      (vector-ref ctx 0))
+(define (%bv-ctx-next-box ctx)   (vector-ref ctx 1))
+(define (%bv-ctx-clauses ctx)    (vector-ref ctx 2))
+(define (%bv-ctx-unsat? ctx)     (car (vector-ref ctx 3)))
+(define (%bv-ctx-set-unsat! ctx) (set-car! (vector-ref ctx 3) #t))
+(define (%bv-ctx-varmap ctx)     (vector-ref ctx 4))
+(define (%bv-ctx-gates ctx)      (vector-ref ctx 5))
+
+(define (%bv-new-lit! ctx)
+  (let* ((b (vector-ref ctx 1))
+         (v (car b)))
+    (set-car! b (+ v 1))
+    (* 2 v)))
+
+(define (%bv-lit-not l)
+  (cond
+    ((= l *bv-true-lit*) *bv-false-lit*)
+    ((= l *bv-false-lit*) *bv-true-lit*)
+    (else (%cdcl-lit-neg l))))
+
+(define (%bv-emit! ctx raw-lits)
+  (let loop ((xs raw-lits) (acc '()) (taut? #f))
+    (if taut?
+        #t
+        (if (null? xs)
+            (if (null? acc)
+                (begin
+                  (%bv-ctx-set-unsat! ctx)
+                  (let ((cbox (%bv-ctx-clauses ctx)))
+                    (set-car! cbox (cons '() (car cbox)))))
+                (let ((cbox (%bv-ctx-clauses ctx)))
+                  (set-car! cbox (cons (reverse acc) (car cbox)))))
+            (let ((l (car xs)))
+              (cond
+                ((= l *bv-true-lit*) (loop '() acc #t))
+                ((= l *bv-false-lit*) (loop (cdr xs) acc #f))
+                (else (loop (cdr xs) (cons l acc) #f))))))))
+
+(define (%bv-gate-lookup ctx op a b)
+  (let ((key (list op a b)))
+    (let ((hit (assoc key (car (%bv-ctx-gates ctx)))))
+      (if hit (cdr hit) #f))))
+
+(define (%bv-gate-save! ctx op a b out)
+  (let ((gbox (%bv-ctx-gates ctx)))
+    (if (< (length (car gbox)) 4096)
+        (set-car! gbox (cons (cons (list op a b) out) (car gbox)))))
+  out)
+
+(define (%bv-gate-and ctx a b)
+  (cond
+    ((or (= a *bv-false-lit*) (= b *bv-false-lit*)) *bv-false-lit*)
+    ((= a *bv-true-lit*) b)
+    ((= b *bv-true-lit*) a)
+    ((= a b) a)
+    ((= a (%bv-lit-not b)) *bv-false-lit*)
+    (else
+     (let* ((la (if (< a b) a b))
+            (lb (if (< a b) b a))
+            (hit (%bv-gate-lookup ctx 'and la lb)))
+       (if hit
+           hit
+           (let ((out (%bv-new-lit! ctx)))
+             (%bv-emit! ctx (list (%bv-lit-not out) la))
+             (%bv-emit! ctx (list (%bv-lit-not out) lb))
+             (%bv-emit! ctx (list out (%bv-lit-not la) (%bv-lit-not lb)))
+             (%bv-gate-save! ctx 'and la lb out)))))))
+
+(define (%bv-gate-or ctx a b)
+  (cond
+    ((or (= a *bv-true-lit*) (= b *bv-true-lit*)) *bv-true-lit*)
+    ((= a *bv-false-lit*) b)
+    ((= b *bv-false-lit*) a)
+    ((= a b) a)
+    ((= a (%bv-lit-not b)) *bv-true-lit*)
+    (else
+     (let* ((la (if (< a b) a b))
+            (lb (if (< a b) b a))
+            (hit (%bv-gate-lookup ctx 'or la lb)))
+       (if hit
+           hit
+           (let ((out (%bv-new-lit! ctx)))
+             (%bv-emit! ctx (list (%bv-lit-not la) out))
+             (%bv-emit! ctx (list (%bv-lit-not lb) out))
+             (%bv-emit! ctx (list (%bv-lit-not out) la lb))
+             (%bv-gate-save! ctx 'or la lb out)))))))
+
+(define (%bv-gate-xor ctx a b)
+  (cond
+    ((= a *bv-false-lit*) b)
+    ((= b *bv-false-lit*) a)
+    ((= a *bv-true-lit*) (%bv-lit-not b))
+    ((= b *bv-true-lit*) (%bv-lit-not a))
+    ((= a b) *bv-false-lit*)
+    ((= a (%bv-lit-not b)) *bv-true-lit*)
+    (else
+     (let* ((la (if (< a b) a b))
+            (lb (if (< a b) b a))
+            (hit (%bv-gate-lookup ctx 'xor la lb)))
+       (if hit
+           hit
+           (let ((out (%bv-new-lit! ctx)))
+             (%bv-emit! ctx (list (%bv-lit-not la) (%bv-lit-not lb) (%bv-lit-not out)))
+             (%bv-emit! ctx (list la lb (%bv-lit-not out)))
+             (%bv-emit! ctx (list la (%bv-lit-not lb) out))
+             (%bv-emit! ctx (list (%bv-lit-not la) lb out))
+             (%bv-gate-save! ctx 'xor la lb out)))))))
+
+(define (%bv-gate-ite ctx c t e)
+  (cond
+    ((= c *bv-true-lit*) t)
+    ((= c *bv-false-lit*) e)
+    ((= t e) t)
+    ((and (= t *bv-true-lit*) (= e *bv-false-lit*)) c)
+    ((and (= t *bv-false-lit*) (= e *bv-true-lit*)) (%bv-lit-not c))
+    ((= t *bv-true-lit*) (%bv-gate-or ctx c e))
+    ((= e *bv-false-lit*) (%bv-gate-and ctx c t))
+    (else
+     (let ((out (%bv-new-lit! ctx)))
+       (%bv-emit! ctx (list (%bv-lit-not c) (%bv-lit-not t) out))
+       (%bv-emit! ctx (list (%bv-lit-not c) t (%bv-lit-not out)))
+       (%bv-emit! ctx (list c (%bv-lit-not e) out))
+       (%bv-emit! ctx (list c e (%bv-lit-not out)))
+       out))))
+
+(define (%bv-gate-eq ctx a b)
+  (%bv-lit-not (%bv-gate-xor ctx a b)))
+
+;;; -----------------------------------------------------------------------
+;;; 3. Bitvector Word Operations & Predicate Encoding (width w)
+;;; -----------------------------------------------------------------------
+
+(define (%bv-const w val)
+  (let ((vec (make-vector w *bv-false-lit*)))
+    (let loop ((i 0) (cur val))
+      (if (< i w)
+          (begin
+            (vector-set! vec i (if (= (remainder cur 2) 0) *bv-false-lit* *bv-true-lit*))
+            (loop (+ i 1) (quotient cur 2)))))
+    vec))
+
+(define (%bv-var! ctx term)
+  (let* ((vm (%bv-ctx-varmap ctx))
+         (hit (assoc term (car vm))))
+    (if hit
+        (cdr hit)
+        (let* ((w (%bv-ctx-width ctx))
+               (vec (make-vector w *bv-false-lit*)))
+          (let loop ((i 0))
+            (if (< i w)
+                (begin
+                  (vector-set! vec i (%bv-new-lit! ctx))
+                  (loop (+ i 1)))))
+          (set-car! vm (cons (cons term vec) (car vm)))
+          vec))))
+
+(define (%bv-vec-not v)
+  (let* ((w (vector-length v))
+         (res (make-vector w *bv-false-lit*)))
+    (let loop ((i 0))
+      (if (< i w)
+          (begin
+            (vector-set! res i (%bv-lit-not (vector-ref v i)))
+            (loop (+ i 1)))))
+    res))
+
+(define (%bv-vec-map2 ctx fn v1 v2)
+  (let* ((w (vector-length v1))
+         (res (make-vector w *bv-false-lit*)))
+    (let loop ((i 0))
+      (if (< i w)
+          (begin
+            (vector-set! res i (fn ctx (vector-ref v1 i) (vector-ref v2 i)))
+            (loop (+ i 1)))))
+    res))
+
+(define (%bv-vec-ite ctx c v1 v2)
+  (let* ((w (vector-length v1))
+         (res (make-vector w *bv-false-lit*)))
+    (let loop ((i 0))
+      (if (< i w)
+          (begin
+            (vector-set! res i (%bv-gate-ite ctx c (vector-ref v1 i) (vector-ref v2 i)))
+            (loop (+ i 1)))))
+    res))
+
+(define (%bv-vec-add ctx v1 v2 carry0)
+  (let* ((w (vector-length v1))
+         (res (make-vector w *bv-false-lit*)))
+    (let loop ((i 0) (cin carry0))
+      (if (< i w)
+          (let* ((a (vector-ref v1 i))
+                 (b (vector-ref v2 i))
+                 (s1 (%bv-gate-xor ctx a b))
+                 (sum (%bv-gate-xor ctx s1 cin))
+                 (g1 (%bv-gate-and ctx a b))
+                 (g2 (%bv-gate-and ctx s1 cin))
+                 (cout (%bv-gate-or ctx g1 g2)))
+            (vector-set! res i sum)
+            (loop (+ i 1) cout))))
+    res))
+
+(define (%bv-vec-neg ctx v)
+  (%bv-vec-add ctx (%bv-vec-not v) (%bv-const (vector-length v) 0) *bv-true-lit*))
+
+(define (%bv-vec-sub ctx v1 v2)
+  (%bv-vec-add ctx v1 (%bv-vec-not v2) *bv-true-lit*))
+
+(define (%bv-vec-shl-const v k)
+  (let* ((w (vector-length v))
+         (res (make-vector w *bv-false-lit*)))
+    (if (or (< k 0) (>= k w))
+        res
+        (let loop ((i 0))
+          (if (< i w)
+              (begin
+                (if (>= i k)
+                    (vector-set! res i (vector-ref v (- i k))))
+                (loop (+ i 1))))
+          res))))
+
+(define (%bv-vec-shr-const v k)
+  (let* ((w (vector-length v))
+         (res (make-vector w *bv-false-lit*)))
+    (if (or (< k 0) (>= k w))
+        res
+        (let loop ((i 0))
+          (if (< i (- w k))
+              (begin
+                (vector-set! res i (vector-ref v (+ i k)))
+                (loop (+ i 1))))
+          res))))
+
+(define (%bv-vec-sar-const v k)
+  (let* ((w (vector-length v))
+         (sign-lit (vector-ref v (- w 1)))
+         (res (make-vector w sign-lit)))
+    (if (and (>= k 0) (< k w))
+        (let loop ((i 0))
+          (if (< i (- w k))
+              (begin
+                (vector-set! res i (vector-ref v (+ i k)))
+                (loop (+ i 1))))))
+    res))
+
+(define (%bv-vec-eq ctx v1 v2)
+  (let ((w (vector-length v1)))
+    (let loop ((i 0) (acc *bv-true-lit*))
+      (if (>= i w)
+          acc
+          (if (= acc *bv-false-lit*)
+              *bv-false-lit*
+              (loop (+ i 1) (%bv-gate-and ctx acc (%bv-gate-eq ctx (vector-ref v1 i) (vector-ref v2 i)))))))))
+
+(define (%bv-vec-ult ctx v1 v2)
+  ;; unsigned v1 < v2 iff borrow out of v1 - v2 = (~cout of v1 + ~v2 + 1)
+  (let ((w (vector-length v1)))
+    (let loop ((i 0) (cin *bv-true-lit*))
+      (if (>= i w)
+          (%bv-lit-not cin)
+          (let* ((a (vector-ref v1 i))
+                 (b (%bv-lit-not (vector-ref v2 i)))
+                 (s1 (%bv-gate-xor ctx a b))
+                 (g1 (%bv-gate-and ctx a b))
+                 (g2 (%bv-gate-and ctx s1 cin))
+                 (cout (%bv-gate-or ctx g1 g2)))
+            (loop (+ i 1) cout))))))
+
+(define (%bv-vec-slt ctx v1 v2)
+  ;; signed v1 < v2 iff flip MSB and compare unsigned
+  (let* ((w (vector-length v1))
+         (f1 (make-vector w *bv-false-lit*))
+         (f2 (make-vector w *bv-false-lit*)))
+    (let loop ((i 0))
+      (if (< i (- w 1))
+          (begin
+            (vector-set! f1 i (vector-ref v1 i))
+            (vector-set! f2 i (vector-ref v2 i))
+            (loop (+ i 1)))))
+    (vector-set! f1 (- w 1) (%bv-lit-not (vector-ref v1 (- w 1))))
+    (vector-set! f2 (- w 1) (%bv-lit-not (vector-ref v2 (- w 1))))
+    (%bv-vec-ult ctx f1 f2)))
+
+(define (%bv-vec-barrel-shift ctx v cnt mode)
+  ;; mode = 'shl | 'shr | 'sar
+  (let* ((w (%bv-ctx-width ctx))
+         (fill (if (eq? mode 'sar) (vector-ref v (- w 1)) *bv-false-lit*))
+         (zeros (make-vector w fill)))
+    ;; If any upper bit >= log2(w) is 1, result is all-fill
+    (let ((logw (cond ((<= w 8) 3) ((<= w 16) 4) ((<= w 32) 5) (else 6))))
+      (let* ((stage0
+              (let sloop ((b 0) (cur v))
+                (if (>= b logw)
+                    cur
+                    (let* ((step (let p2 ((i 0) (acc 1)) (if (= i b) acc (p2 (+ i 1) (* acc 2)))))
+                           (shifted (cond
+                                      ((eq? mode 'shl) (%bv-vec-shl-const cur step))
+                                      ((eq? mode 'shr) (%bv-vec-shr-const cur step))
+                                      (else (%bv-vec-sar-const cur step))))
+                           (cbit (vector-ref cnt b)))
+                      (sloop (+ b 1) (%bv-vec-ite ctx cbit shifted cur))))))
+             (ovf (let oloop ((b logw) (acc *bv-false-lit*))
+                    (if (>= b w)
+                        acc
+                        (oloop (+ b 1) (%bv-gate-or ctx acc (vector-ref cnt b)))))))
+        (%bv-vec-ite ctx ovf zeros stage0)))))
+
+(define (%bv-vec-mul-const ctx v k)
+  (let ((w (%bv-ctx-width ctx)))
+    (let loop ((i 0) (rem k) (acc (%bv-const w 0)))
+      (if (or (>= i w) (= rem 0))
+          acc
+          (let ((next-acc (if (= (remainder rem 2) 1)
+                              (%bv-vec-add ctx acc (%bv-vec-shl-const v i) *bv-false-lit*)
+                              acc)))
+            (loop (+ i 1) (quotient rem 2) next-acc))))))
+
+(define (%bv-vec-mul ctx v1 v2)
+  (let* ((w (%bv-ctx-width ctx))
+         (zeros (%bv-const w 0)))
+    (let loop ((i 0) (acc zeros))
+      (if (>= i w)
+          acc
+          (let ((b (vector-ref v2 i)))
+            (if (= b *bv-false-lit*)
+                (loop (+ i 1) acc)
+                (let* ((shifted (%bv-vec-shl-const v1 i))
+                       (masked (%bv-vec-ite ctx b shifted zeros))
+                       (next-acc (%bv-vec-add ctx acc masked *bv-false-lit*)))
+                  (loop (+ i 1) next-acc))))))))
+
+(define (%bv-const-int-value e)
+  (if (integer? e) e #f))
+
+(define (%bv-encode-expr ctx expr)
+  (let ((w (%bv-ctx-width ctx)))
+    (cond
+      ((integer? expr)
+       (%bv-const w (lir-sem-u64 expr)))
+      ((and (pair? expr) (eq? (car expr) 'sym-in) (= (length expr) 2))
+       (%bv-var! ctx expr))
+      ((not (pair? expr))
+       (%bv-var! ctx expr))
+      (else
+       (let ((op (car expr)))
+         (cond
+           ((and (memq op '(sym-add +)) (= (length expr) 3))
+            (%bv-vec-add ctx (%bv-encode-expr ctx (cadr expr))
+                         (%bv-encode-expr ctx (caddr expr)) *bv-false-lit*))
+           ((and (memq op '(sym-sub -)) (= (length expr) 3))
+            (%bv-vec-sub ctx (%bv-encode-expr ctx (cadr expr))
+                         (%bv-encode-expr ctx (caddr expr))))
+           ((and (memq op '(sym-neg -)) (= (length expr) 2))
+            (%bv-vec-neg ctx (%bv-encode-expr ctx (cadr expr))))
+           ((and (memq op '(sym-not bit-not)) (= (length expr) 2))
+            (%bv-vec-not (%bv-encode-expr ctx (cadr expr))))
+           ((and (memq op '(sym-and bit-and)) (= (length expr) 3))
+            (%bv-vec-map2 ctx %bv-gate-and
+                          (%bv-encode-expr ctx (cadr expr))
+                          (%bv-encode-expr ctx (caddr expr))))
+           ((and (memq op '(sym-or bit-or)) (= (length expr) 3))
+            (%bv-vec-map2 ctx %bv-gate-or
+                          (%bv-encode-expr ctx (cadr expr))
+                          (%bv-encode-expr ctx (caddr expr))))
+           ((and (memq op '(sym-xor bit-xor)) (= (length expr) 3))
+            (%bv-vec-map2 ctx %bv-gate-xor
+                          (%bv-encode-expr ctx (cadr expr))
+                          (%bv-encode-expr ctx (caddr expr))))
+           ((and (memq op '(sym-shl shl)) (= (length expr) 3))
+            (let ((v (%bv-encode-expr ctx (cadr expr)))
+                  (kc (%bv-const-int-value (caddr expr))))
+              (if kc
+                  (%bv-vec-shl-const v kc)
+                  (%bv-vec-barrel-shift ctx v (%bv-encode-expr ctx (caddr expr)) 'shl))))
+           ((and (memq op '(sym-shr shr)) (= (length expr) 3))
+            (let ((v (%bv-encode-expr ctx (cadr expr)))
+                  (kc (%bv-const-int-value (caddr expr))))
+              (if kc
+                  (%bv-vec-shr-const v (if (>= kc 63) (if (>= w 64) kc (- w 1)) kc))
+                  (%bv-vec-barrel-shift ctx v (%bv-encode-expr ctx (caddr expr)) 'shr))))
+           ((and (memq op '(sym-sar sar)) (= (length expr) 3))
+            (let ((v (%bv-encode-expr ctx (cadr expr)))
+                  (kc (%bv-const-int-value (caddr expr))))
+              (if kc
+                  (%bv-vec-sar-const v (if (>= kc w) (- w 1) kc))
+                  (%bv-vec-barrel-shift ctx v (%bv-encode-expr ctx (caddr expr)) 'sar))))
+           ((and (memq op '(sym-mul *)) (= (length expr) 3))
+            (let ((k1 (%bv-const-int-value (cadr expr)))
+                  (k2 (%bv-const-int-value (caddr expr))))
+              (cond
+                (k2 (%bv-vec-mul-const ctx (%bv-encode-expr ctx (cadr expr)) k2))
+                (k1 (%bv-vec-mul-const ctx (%bv-encode-expr ctx (caddr expr)) k1))
+                (else (%bv-vec-mul ctx (%bv-encode-expr ctx (cadr expr)) (%bv-encode-expr ctx (caddr expr)))))))
+           ((and (eq? op 'ite) (= (length expr) 4))
+            (%bv-vec-ite ctx (%bv-encode-pred ctx (cadr expr))
+                         (%bv-encode-expr ctx (caddr expr))
+                         (%bv-encode-expr ctx (cadddr expr))))
+           ((and (eq? op 'zero-extend) (= (length expr) 3) (integer? (caddr expr)))
+            (let* ((from-bits (caddr expr))
+                   (sub (%bv-encode-expr ctx (cadr expr)))
+                   (res (make-vector w *bv-false-lit*)))
+              (let loop ((i 0))
+                (if (and (< i w) (< i from-bits))
+                    (begin
+                      (vector-set! res i (vector-ref sub i))
+                      (loop (+ i 1)))))
+              res))
+           ((and (eq? op 'sign-extend) (= (length expr) 3) (integer? (caddr expr)))
+            (let* ((from-bits (caddr expr))
+                   (sub (%bv-encode-expr ctx (cadr expr)))
+                   (s-idx (if (> from-bits 0) (if (< (- from-bits 1) w) (- from-bits 1) (- w 1)) 0))
+                   (slit (vector-ref sub s-idx))
+                   (res (make-vector w slit)))
+              (let loop ((i 0))
+                (if (and (< i w) (< i from-bits))
+                    (begin
+                      (vector-set! res i (vector-ref sub i))
+                      (loop (+ i 1)))))
+              res))
+           (else
+            (%bv-var! ctx expr))))))))
+
+(define (%bv-encode-cmp ctx cc a-expr b-expr)
+  (let ((va (%bv-encode-expr ctx a-expr))
+        (vb (%bv-encode-expr ctx b-expr)))
+    (cond
+      ((memq cc '(= je %je eq))           (%bv-vec-eq ctx va vb))
+      ((memq cc '(!= jne %jne))           (%bv-lit-not (%bv-vec-eq ctx va vb)))
+      ((memq cc '(<u jb %jb))             (%bv-vec-ult ctx va vb))
+      ((memq cc '(<=u jbe %jbe))          (%bv-lit-not (%bv-vec-ult ctx vb va)))
+      ((memq cc '(>u ja %ja))             (%bv-vec-ult ctx vb va))
+      ((memq cc '(>=u jae %jae))          (%bv-lit-not (%bv-vec-ult ctx va vb)))
+      ((memq cc '(< <s jl %jl))           (%bv-vec-slt ctx va vb))
+      ((memq cc '(<= <=s jle %jle))       (%bv-lit-not (%bv-vec-slt ctx vb va)))
+      ((memq cc '(> >s jg %jg))           (%bv-vec-slt ctx vb va))
+      ((memq cc '(>= >=s jge %jge))       (%bv-lit-not (%bv-vec-slt ctx va vb)))
+      (else (%bv-new-lit! ctx)))))
+
+(define (%bv-encode-pred ctx pred)
+  (cond
+    ((eq? pred #t) *bv-true-lit*)
+    ((eq? pred #f) *bv-false-lit*)
+    ((not (pair? pred)) (%bv-new-lit! ctx))
+    (else
+     (let ((op (car pred)))
+       (cond
+         ((and (eq? op 'true) (= (length pred) 2))
+          (%bv-encode-pred ctx (cadr pred)))
+         ((and (eq? op 'false) (= (length pred) 2))
+          (%bv-lit-not (%bv-encode-pred ctx (cadr pred))))
+         ((and (eq? op 'not) (= (length pred) 2))
+          (%bv-lit-not (%bv-encode-pred ctx (cadr pred))))
+         ((eq? op 'and)
+          (let loop ((xs (cdr pred)) (acc *bv-true-lit*))
+            (if (null? xs)
+                acc
+                (loop (cdr xs) (%bv-gate-and ctx acc (%bv-encode-pred ctx (car xs)))))))
+         ((eq? op 'or)
+          (let loop ((xs (cdr pred)) (acc *bv-false-lit*))
+            (if (null? xs)
+                acc
+                (loop (cdr xs) (%bv-gate-or ctx acc (%bv-encode-pred ctx (car xs)))))))
+         ((and (eq? op '<=>) (= (length pred) 3))
+          (%bv-gate-eq ctx (%bv-encode-pred ctx (cadr pred)) (%bv-encode-pred ctx (caddr pred))))
+         ((and (eq? op '=>) (= (length pred) 3))
+          (%bv-gate-or ctx (%bv-lit-not (%bv-encode-pred ctx (cadr pred))) (%bv-encode-pred ctx (caddr pred))))
+         ((and (eq? op 'pred) (>= (length pred) 3)
+               (pair? (caddr pred)) (eq? (car (caddr pred)) 'sym-cmp) (= (length (caddr pred)) 3))
+          (%bv-encode-cmp ctx (cadr pred) (cadr (caddr pred)) (caddr (caddr pred))))
+         ((and (memq op '(= != <u <=u >u >=u < <s <= <=s > >s >= >=s)) (= (length pred) 3))
+          (%bv-encode-cmp ctx op (cadr pred) (caddr pred)))
+         (else (%bv-new-lit! ctx)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Concrete 64-bit Evaluator, Counterexample Decoder & Staged Solver
+;;; -----------------------------------------------------------------------
+
+(define (%bv-lookup-model model key)
+  (let ((hit (assoc key model)))
+    (if hit (cdr hit) 0)))
+
+(define (%bv-eval-u64 expr model)
+  (cond
+    ((integer? expr) (lir-sem-u64 expr))
+    ((and (pair? expr) (eq? (car expr) 'sym-in) (= (length expr) 2))
+     (lir-sem-u64 (%bv-lookup-model model expr)))
+    ((not (pair? expr))
+     (lir-sem-u64 (%bv-lookup-model model expr)))
+    (else
+     (let ((op (car expr)))
+       (cond
+         ((and (memq op '(sym-add +)) (= (length expr) 3))
+          (lir-sem-u64 (+ (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model))))
+         ((and (memq op '(sym-sub -)) (= (length expr) 3))
+          (lir-sem-u64 (- (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model))))
+         ((and (memq op '(sym-neg -)) (= (length expr) 2))
+          (lir-sem-u64 (- 0 (%bv-eval-u64 (cadr expr) model))))
+         ((and (memq op '(sym-not bit-not)) (= (length expr) 2))
+          (lir-sem-u64-not (%bv-eval-u64 (cadr expr) model)))
+         ((and (memq op '(sym-and bit-and)) (= (length expr) 3))
+          (lir-sem-u64-and (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model)))
+         ((and (memq op '(sym-or bit-or)) (= (length expr) 3))
+          (lir-sem-u64-ior (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model)))
+         ((and (memq op '(sym-xor bit-xor)) (= (length expr) 3))
+          (lir-sem-u64-xor (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model)))
+         ((and (memq op '(sym-shl shl)) (= (length expr) 3))
+          (lir-sem-shl64 (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model)))
+         ((and (memq op '(sym-shr shr)) (= (length expr) 3))
+          (lir-sem-shr64 (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model)))
+         ((and (memq op '(sym-sar sar)) (= (length expr) 3))
+          (lir-sem-sar64 (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model)))
+         ((and (memq op '(sym-mul *)) (= (length expr) 3))
+          (lir-sem-u64 (* (%bv-eval-u64 (cadr expr) model) (%bv-eval-u64 (caddr expr) model))))
+         ((and (eq? op 'ite) (= (length expr) 4))
+          (if (%bv-eval-pred (cadr expr) model)
+              (%bv-eval-u64 (caddr expr) model)
+              (%bv-eval-u64 (cadddr expr) model)))
+         ((and (eq? op 'zero-extend) (= (length expr) 3) (integer? (caddr expr)))
+          (let ((mask (- (lir-sem-pow2 (caddr expr)) 1)))
+            (lir-sem-u64-and (%bv-eval-u64 (cadr expr) model) mask)))
+         ((and (eq? op 'sign-extend) (= (length expr) 3) (integer? (caddr expr)))
+          (let* ((k (caddr expr))
+                 (p2 (lir-sem-pow2 k))
+                 (half (lir-sem-pow2 (- k 1)))
+                 (raw (lir-sem-u64-and (%bv-eval-u64 (cadr expr) model) (- p2 1))))
+            (if (>= raw half)
+                (lir-sem-u64 (- raw p2))
+                raw)))
+         (else
+          (lir-sem-u64 (%bv-lookup-model model expr))))))))
+
+(define (%bv-eval-cmp cc a b)
+  (let ((ua (lir-sem-u64 a))
+        (ub (lir-sem-u64 b))
+        (sa (lir-sem-s64 a))
+        (sb (lir-sem-s64 b)))
+    (cond
+      ((memq cc '(= je %je eq))      (= ua ub))
+      ((memq cc '(!= jne %jne))      (not (= ua ub)))
+      ((memq cc '(<u jb %jb))        (< ua ub))
+      ((memq cc '(<=u jbe %jbe))     (<= ua ub))
+      ((memq cc '(>u ja %ja))        (> ua ub))
+      ((memq cc '(>=u jae %jae))     (>= ua ub))
+      ((memq cc '(< <s jl %jl))      (< sa sb))
+      ((memq cc '(<= <=s jle %jle))  (<= sa sb))
+      ((memq cc '(> >s jg %jg))      (> sa sb))
+      ((memq cc '(>= >=s jge %jge))  (>= sa sb))
+      (else #f))))
+
+(define (%bv-eval-pred pred model)
+  (cond
+    ((eq? pred #t) #t)
+    ((eq? pred #f) #f)
+    ((not (pair? pred)) #f)
+    (else
+     (let ((op (car pred)))
+       (cond
+         ((and (eq? op 'true) (= (length pred) 2)) (%bv-eval-pred (cadr pred) model))
+         ((and (eq? op 'false) (= (length pred) 2)) (not (%bv-eval-pred (cadr pred) model)))
+         ((and (eq? op 'not) (= (length pred) 2)) (not (%bv-eval-pred (cadr pred) model)))
+         ((eq? op 'and)
+          (let loop ((xs (cdr pred)))
+            (or (null? xs) (and (%bv-eval-pred (car xs) model) (loop (cdr xs))))))
+         ((eq? op 'or)
+          (let loop ((xs (cdr pred)))
+            (and (pair? xs) (or (%bv-eval-pred (car xs) model) (loop (cdr xs))))))
+         ((and (eq? op '<=>) (= (length pred) 3))
+          (eq? (%bv-eval-pred (cadr pred) model) (%bv-eval-pred (caddr pred) model)))
+         ((and (eq? op '=>) (= (length pred) 3))
+          (or (not (%bv-eval-pred (cadr pred) model)) (%bv-eval-pred (caddr pred) model)))
+         ((and (eq? op 'pred) (>= (length pred) 3)
+               (pair? (caddr pred)) (eq? (car (caddr pred)) 'sym-cmp) (= (length (caddr pred)) 3))
+          (%bv-eval-cmp (cadr pred)
+                        (%bv-eval-u64 (cadr (caddr pred)) model)
+                        (%bv-eval-u64 (caddr (caddr pred)) model)))
+         ((and (memq op '(= != <u <=u >u >=u < <s <= <=s > >s >= >=s)) (= (length pred) 3))
+          (%bv-eval-cmp op (%bv-eval-u64 (cadr pred) model) (%bv-eval-u64 (caddr pred) model)))
+         (else #f))))))
+
+(define (%bv-decode-model ctx assign)
+  (let* ((w (%bv-ctx-width ctx))
+         (vm (car (%bv-ctx-varmap ctx))))
+    (let loop ((xs (reverse vm)) (acc '()))
+      (if (null? xs)
+          (reverse acc)
+          (let* ((term (caar xs))
+                 (vec (cdar xs))
+                 (val (let bloop ((i (- w 1)) (cur 0))
+                        (if (< i 0)
+                            cur
+                            (let* ((lit (vector-ref vec i))
+                                   (bit (cond
+                                          ((= lit *bv-true-lit*) 1)
+                                          ((= lit *bv-false-lit*) 0)
+                                          ((= (%cdcl-lit-val assign lit) 1) 1)
+                                          (else 0))))
+                              (bloop (- i 1) (+ (* cur 2) bit)))))))
+            (loop (cdr xs) (cons (cons term val) acc)))))))
+
+(define (%bv-pretty-cex-model raw-model)
+  (let loop ((xs raw-model) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (let* ((term (caar xs))
+               (val (cdar xs))
+               (key (if (and (pair? term) (eq? (car term) 'sym-in) (= (length term) 2))
+                        (cadr term)
+                        term)))
+          (loop (cdr xs) (cons (cons key val) acc))))))
+
+(define (%bv-has-64bit-literal-shift? expr)
+  (cond
+    ((integer? expr) (>= expr 256))
+    ((not (pair? expr)) #f)
+    (else (or (%bv-has-64bit-literal-shift? (car expr))
+              (%bv-has-64bit-literal-shift? (cdr expr))))))
+
+(define (%bv-verify-search-result num-vars clauses res)
+  (if (and (pair? res) (eq? (car res) 'unsat))
+      (let* ((proof (if (and (pair? (cdr res)) (list? (cadr res)))
+                        (cadr res)
+                        '()))
+             (chk (lrat-verify-unsat-detailed num-vars clauses proof)))
+        (if (and (pair? chk) (eq? (car chk) #t))
+            (list 'unsat 'lrat-verified)
+            (list 'unknown (list 'lrat-verification-failed
+                                 (if (pair? chk) (cadr chk) 'invalid-result)
+                                 (if (and (pair? chk) (pair? (cdr chk)) (pair? (cddr chk)))
+                                     (caddr chk)
+                                     '())))))
+      res))
+
+(define (%bv-run-verified-search num-vars clauses max-conflicts)
+  (let* ((search-fn (car *axiom-bv-search-proc*))
+         (raw-res (search-fn num-vars clauses max-conflicts)))
+    (%bv-verify-search-result num-vars clauses raw-res)))
+
+(define (%bv-solve-eq-inductive width assumptions lhs rhs)
+  (let* ((ctx (%bv-make-ctx width))
+         (vl (%bv-encode-expr ctx lhs))
+         (vr (%bv-encode-expr ctx rhs)))
+    (let aloop ((as assumptions))
+      (if (pair? as)
+          (begin
+            (%bv-emit! ctx (list (%bv-encode-pred ctx (car as))))
+            (aloop (cdr as)))))
+    (if (%bv-ctx-unsat? ctx)
+        (let ((nv (- (car (%bv-ctx-next-box ctx)) 1))
+              (cls (car (%bv-ctx-clauses ctx)))
+              (max-c (car *axiom-bv-max-conflicts*)))
+          (%bv-run-verified-search nv cls max-c))
+        (let* ((base-clauses (car (%bv-ctx-clauses ctx)))
+               (num-vars (- (car (%bv-ctx-next-box ctx)) 1))
+               (max-c (car *axiom-bv-max-conflicts*)))
+          (let bloop ((k 0) (acc-units '()))
+            (if (>= k width)
+                ;; Every bit k in 0..width-1 was either literal identity (*bv-true-lit*)
+                ;; in TCB Tseitin DAG or verified UNSAT via LRAT checker.
+                (list 'unsat 'lrat-inductive-verified)
+                (let ((eqk (%bv-gate-eq ctx (vector-ref vl k) (vector-ref vr k))))
+                  (cond
+                    ((= eqk *bv-true-lit*)
+                     (bloop (+ k 1) acc-units))
+                    ((= eqk *bv-false-lit*)
+                     ;; Bit k differs unconditionally -> run base-clauses through verified search
+                     (let ((res (%bv-run-verified-search num-vars base-clauses max-c)))
+                       (cond
+                         ((eq? (car res) 'unsat) res)
+                         ((eq? (car res) 'sat) (list 'sat (%bv-decode-model ctx (cadr res))))
+                         (else res))))
+                    (else
+                     (let* ((cur-nv (- (car (%bv-ctx-next-box ctx)) 1))
+                            (cur-clauses (car (%bv-ctx-clauses ctx)))
+                            (q-clauses (cons (list (%bv-lit-not eqk)) (append acc-units cur-clauses)))
+                            (res (%bv-run-verified-search cur-nv q-clauses max-c)))
+                       (cond
+                         ((eq? (car res) 'unsat)
+                          (bloop (+ k 1) (cons (list eqk) acc-units)))
+                         ((eq? (car res) 'sat)
+                          (list 'sat (%bv-decode-model ctx (cadr res))))
+                         (else res))))))))))))
+
+(define (%bv-solve-goal-at-width width assumptions goal-pred)
+  (if (and (>= width 32) (pair? goal-pred) (eq? (car goal-pred) '=) (= (length goal-pred) 3))
+      (%bv-solve-eq-inductive width assumptions (cadr goal-pred) (caddr goal-pred))
+      (let ((ctx (%bv-make-ctx width)))
+        (let aloop ((as assumptions))
+          (if (pair? as)
+              (begin
+                (%bv-emit! ctx (list (%bv-encode-pred ctx (car as))))
+                (aloop (cdr as)))))
+        (%bv-emit! ctx (list (%bv-lit-not (%bv-encode-pred ctx goal-pred))))
+        (let* ((num-vars (- (car (%bv-ctx-next-box ctx)) 1))
+               (clauses (car (%bv-ctx-clauses ctx)))
+               (res (%bv-run-verified-search num-vars clauses (car *axiom-bv-max-conflicts*))))
+          (cond
+            ((eq? (car res) 'unsat)
+             res)
+            ((eq? (car res) 'sat)
+             (list 'sat (%bv-decode-model ctx (cadr res))))
+            (else res))))))
+
+(define (%bv-model-refutes-at-64? assumptions goal-pred model)
+  (and (let aloop ((as assumptions))
+         (or (null? as) (and (%bv-eval-pred (car as) model) (aloop (cdr as)))))
+       (not (%bv-eval-pred goal-pred model))))
+
+(define (axiom-bv-check-formula assumptions goal-pred)
+  ;; Stage 1: Fast 8-bit refutation (verified strictly at 64-bit concrete semantics; NEVER trust 8-bit UNSAT)
+  (let ((fast-8 (if (or (%bv-has-64bit-literal-shift? assumptions)
+                        (%bv-has-64bit-literal-shift? goal-pred))
+                    #f
+                    (%bv-solve-goal-at-width 8 assumptions goal-pred))))
+    (if (and fast-8 (eq? (car fast-8) 'sat)
+             (%bv-model-refutes-at-64? assumptions goal-pred (cadr fast-8)))
+        (list 'invalid (list 'counterexample (%bv-pretty-cex-model (cadr fast-8))))
+        ;; Stage 2: Exact 64-bit proof / refutation (CWE-681 sound)
+        (let ((exact-64 (%bv-solve-goal-at-width 64 assumptions goal-pred)))
+          (cond
+            ((eq? (car exact-64) 'unsat)
+             (list 'valid assumptions goal-pred))
+            ((eq? (car exact-64) 'sat)
+             (list 'invalid (list 'counterexample (%bv-pretty-cex-model (cadr exact-64)))))
+            (else
+             (list 'unknown (cadr exact-64))))))))
+
+(define (axiom-bv-prove-implication assumptions lhs rhs lemmas unary-facts fuel-box)
+  (let* ((goal (list '= lhs rhs))
+         (res (axiom-bv-check-formula assumptions goal)))
+    (if (eq? (car res) 'valid)
+        (list 'valid lhs rhs)
+        res)))
+
+;; Auto-register Phase F3 solver into normalize.scm implication boundary
+(axiom-register-implication-solver! axiom-bv-prove-implication)
+;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: CFG & Segment Symbolic Execution
+;;; Conforms to DSN-33-46 §3.2, §3.4, §5.1 & Issue #1039 (Phase F2)
+;;; =======================================================================
+;;; Provides:
+;;;   - proof-sym-init-state / proof-sym-step / proof-sym-exec-block / proof-sym-exec-cfg
+;;;   - Bounded Matching-Point-to-Matching-Point multi-path execution
+;;;     (axiom-sym-exec-until-matches) with CWE-835 uncut-cycle detection
+;;;   - Backedge structural detector (%equiv-has-backedge?)
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO references to CLI, stats, define/total DSL, Lean4 export, file I/O
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define (proof-sym-init-state)
+  ;; (list regs-alist mem-expr flags-expr path-conds ext-trace)
+  (list '() '(sym-mem init) #f '() '()))
+
+(define (%sym-state-regs st)      (list-ref st 0))
+(define (%sym-state-mem st)       (list-ref st 1))
+(define (%sym-state-flags st)     (list-ref st 2))
+(define (%sym-state-path-cond st) (list-ref st 3))
+(define (%sym-state-trace st)
+  (if (and (list? st) (>= (length st) 5))
+      (list-ref st 4)
+      '()))
+
+(define (%sym-reg-ref st opnd mem-fn)
+  (cond
+    ((integer? opnd) (lir-sem-u64 opnd))
+    ((and (pair? opnd) (eq? (car opnd) '%mem))
+     (list 'sym-load (%sym-state-mem st)
+           (list 'sym-addr (%sym-reg-ref st (cadr opnd) mem-fn)
+                 (if (pair? (cddr opnd)) (caddr opnd) 0))))
+    ((and (pair? opnd) (eq? (car opnd) '%stack))
+     (list 'sym-load (%sym-state-mem st) (list 'sym-addr '%stack (cadr opnd))))
+    (else
+     (let ((hit (assoc opnd (%sym-state-regs st))))
+       (if hit (cdr hit) (list 'sym-in opnd))))))
+
+(define (%sym-addr-of opnd st)
+  (cond
+    ((and (pair? opnd) (eq? (car opnd) '%mem))
+     (list 'sym-addr (%sym-reg-ref st (cadr opnd) #f)
+           (if (pair? (cddr opnd)) (caddr opnd) 0)))
+    ((and (pair? opnd) (eq? (car opnd) '%stack))
+     (list 'sym-addr '%stack (cadr opnd)))
+    (else (list 'sym-addr opnd 0))))
+
+(define (%sym-reg-set regs reg val)
+  (let loop ((xs regs) (acc '()) (found? #f))
+    (if (null? xs)
+        (if found? (reverse acc) (reverse (cons (cons reg val) acc)))
+        (if (equal? (caar xs) reg)
+            (loop (cdr xs) (cons (cons reg val) acc) #t)
+            (loop (cdr xs) (cons (car xs) acc) found?)))))
+
+(define (proof-sym-step state inst lemmas unary-facts fuel-box)
+  (if (or (not (pair? inst)) (not (%equiv-fuel-tick! fuel-box)))
+      state
+      (let* ((op (car inst))
+             (kind (lir-sem-op-sym-kind op))
+             (regs (%sym-state-regs state))
+             (mem (%sym-state-mem state))
+             (flags (%sym-state-flags state))
+             (pcond (%sym-state-path-cond state))
+             (trace (%sym-state-trace state))
+             (argc (- (length inst) 1)))
+        (cond
+          ((or (eq? kind 'nop) (eq? kind 'label) (eq? kind 'ret))
+           state)
+          ((memq op '(%c-call %syscall %channel-send %channel-recv %yield))
+           (if (memq op '(%c-call %syscall))
+               (let* ((callee (if (and (eq? op '%c-call) (pair? (cdr inst)))
+                                  (cadr inst)
+                                  '%syscall))
+                      (r-rax (equiv-norm-expr (%sym-reg-ref state '%rax #f) lemmas unary-facts fuel-box))
+                      (r-rdi (equiv-norm-expr (%sym-reg-ref state '%rdi #f) lemmas unary-facts fuel-box))
+                      (r-rsi (equiv-norm-expr (%sym-reg-ref state '%rsi #f) lemmas unary-facts fuel-box))
+                      (r-arg0 (equiv-norm-expr (%sym-reg-ref state '%arg0 #f) lemmas unary-facts fuel-box))
+                      (r-x0 (equiv-norm-expr (%sym-reg-ref state 'x0 #f) lemmas unary-facts fuel-box))
+                      (ev (list op callee (list r-rax r-rdi r-rsi r-arg0 r-x0))))
+                 (list regs mem #f pcond (append trace (list ev))))
+               (let* ((args-norm
+                       (let aloop ((as (cdr inst)) (acc '()))
+                         (if (null? as)
+                             (reverse acc)
+                             (aloop (cdr as)
+                                    (cons (equiv-norm-expr (%sym-reg-ref state (car as) #f)
+                                                           lemmas unary-facts fuel-box)
+                                          acc)))))
+                      (r-arg0 (equiv-norm-expr (%sym-reg-ref state '%arg0 #f) lemmas unary-facts fuel-box))
+                      (r-rdi (equiv-norm-expr (%sym-reg-ref state '%rdi #f) lemmas unary-facts fuel-box))
+                      (ev (list op (list r-rdi r-arg0) args-norm)))
+                 (list regs mem #f pcond (append trace (list ev))))))
+          ((and (eq? kind 'copy) (>= argc 2))
+           (let ((dst (cadr inst))
+                 (src (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
+             (if (and (pair? dst) (memq (car dst) '(%mem %stack)))
+                 (list regs (equiv-norm-expr (list 'sym-store mem (%sym-addr-of dst state) src)
+                                             lemmas unary-facts fuel-box)
+                       flags pcond trace)
+                 (list (%sym-reg-set regs dst src) mem flags pcond trace))))
+          ((and (memq kind '(add64 sub64 mul64 shl64 shr64 sar64 and64 or64 xor64)) (>= argc 2))
+           (let* ((sym-op (cond
+                            ((eq? kind 'add64) 'sym-add)
+                            ((eq? kind 'sub64) 'sym-sub)
+                            ((eq? kind 'mul64) 'sym-mul)
+                            ((eq? kind 'shl64) 'sym-shl)
+                            ((eq? kind 'shr64) 'sym-shr)
+                            ((eq? kind 'sar64) 'sym-sar)
+                            ((eq? kind 'and64) 'sym-and)
+                            ((eq? kind 'or64)  'sym-or)
+                            (else 'sym-xor)))
+                  (dst (cadr inst))
+                  (lhs (if (>= argc 3) (caddr inst) dst))
+                  (rhs (if (>= argc 3) (cadddr inst) (caddr inst)))
+                  (val (equiv-norm-expr (list sym-op
+                                              (%sym-reg-ref state lhs #f)
+                                              (%sym-reg-ref state rhs #f))
+                                        lemmas unary-facts fuel-box)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
+          ((and (memq kind '(neg64 not64)) (>= argc 1))
+           (let* ((dst (cadr inst))
+                  (src (if (>= argc 2) (caddr inst) dst))
+                  (sym-op (if (eq? kind 'neg64) 'sym-neg 'sym-not))
+                  (val (equiv-norm-expr (list sym-op (%sym-reg-ref state src #f))
+                                        lemmas unary-facts fuel-box)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
+          ((and (eq? kind 'cmp) (>= argc 2))
+           (let ((a (equiv-norm-expr (%sym-reg-ref state (cadr inst) #f) lemmas unary-facts fuel-box))
+                 (b (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
+             (list regs mem (list 'sym-cmp a b) pcond trace)))
+          ((and (eq? kind 'load) (>= argc 2))
+           (let* ((dst (cadr inst))
+                  (addr (if (>= argc 3)
+                            (list 'sym-addr (%sym-reg-ref state (caddr inst) #f) (cadddr inst))
+                            (%sym-addr-of (caddr inst) state)))
+                  (val (equiv-norm-expr (list 'sym-load mem addr) lemmas unary-facts fuel-box)))
+             (list (%sym-reg-set regs dst val) mem flags pcond trace)))
+          ((and (eq? kind 'store) (>= argc 2))
+           (let* ((addr (if (>= argc 3)
+                            (list 'sym-addr (%sym-reg-ref state (cadr inst) #f) (caddr inst))
+                            (%sym-addr-of (cadr inst) state)))
+                  (val-op (if (>= argc 3) (cadddr inst) (caddr inst)))
+                  (val (equiv-norm-expr (%sym-reg-ref state val-op #f) lemmas unary-facts fuel-box))
+                  (new-mem (equiv-norm-expr (list 'sym-store mem addr val) lemmas unary-facts fuel-box)))
+             (list regs new-mem flags pcond trace)))
+          (else
+           (let ((dst (if (pair? (cdr inst)) (cadr inst) #f)))
+             (if (and dst (not (pair? dst)))
+                 (list (%sym-reg-set regs dst (list 'sym-opaque op (cdr inst))) mem flags pcond trace)
+                 state)))))))
+
+(define (proof-sym-exec-block insts init-state lemmas unary-facts fuel-box)
+  (let loop ((xs insts) (st init-state))
+    (if (null? xs)
+        st
+        (loop (cdr xs) (proof-sym-step st (car xs) lemmas unary-facts fuel-box)))))
+
+(define (%cfg-find-label-tail all-insts lbl)
+  (let loop ((xs all-insts))
+    (cond
+      ((null? xs) '())
+      ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl))
+       (cdr xs))
+      (else (loop (cdr xs))))))
+
+(define (proof-sym-exec-cfg insts init-state lemmas unary-facts fuel-box)
+  (let exec ((xs insts) (st init-state) (depth 0))
+    (cond
+      ((or (null? xs) (<= (car fuel-box) 0) (>= depth 32))
+       (list (list (%sym-state-path-cond st) st)))
+      (else
+       (let* ((inst (car xs))
+              (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
+         (cond
+           ((eq? kind 'jump)
+            (let ((tgt (%cfg-find-label-tail insts (cadr inst))))
+              (if (null? tgt)
+                  (list (list (%sym-state-path-cond st) st))
+                  (exec tgt st (+ depth 1)))))
+           ((eq? kind 'branch)
+            (let* ((op (car inst))
+                   (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                   (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                   (guard-e (if (%sym-state-flags st)
+                                (list 'pred cond-sym (%sym-state-flags st))
+                                (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                   (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                               (cons (list 'true guard-e) (%sym-state-path-cond st))
+                               (%sym-state-trace st)))
+                   (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                               (cons (list 'false guard-e) (%sym-state-path-cond st))
+                               (%sym-state-trace st)))
+                   (tgt (%cfg-find-label-tail insts lbl)))
+              (append (if (null? tgt)
+                          (list (list (%sym-state-path-cond st-t) st-t))
+                          (exec tgt st-t (+ depth 1)))
+                      (exec (cdr xs) st-f (+ depth 1)))))
+           ((eq? kind 'ret)
+            (list (list (%sym-state-path-cond st) st)))
+           (else
+            (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) depth))))))))
+
+(define (%equiv-has-backedge? insts)
+  (let loop ((xs insts) (seen-labels '()))
+    (if (null? xs)
+        #f
+        (let ((inst (car xs)))
+          (cond
+            ((not (pair? inst)) (loop (cdr xs) seen-labels))
+            ((eq? (car inst) '%label)
+             (loop (cdr xs) (cons (cadr inst) seen-labels)))
+            ((memq (lir-sem-op-sym-kind (car inst)) '(jump branch))
+             (let ((tgt (if (eq? (car inst) '%jump-cond) (caddr inst) (cadr inst))))
+               (if (member tgt seen-labels)
+                   #t
+                   (loop (cdr xs) seen-labels))))
+            (else (loop (cdr xs) seen-labels)))))))
+
+;;; -----------------------------------------------------------------------
+;;; Bounded Segment Execution Between Arbitrary Matching Points (Phase F2)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-cfg-has-label? insts lbl)
+  (let loop ((xs insts))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl)) #t)
+      (else (loop (cdr xs))))))
+
+(define (axiom-cfg-find-label-tail insts lbl)
+  (if (eq? lbl '%entry)
+      insts
+      (let loop ((xs insts))
+        (cond
+          ((null? xs) #f)
+          ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl))
+           (cdr xs))
+          (else (loop (cdr xs)))))))
+
+(define (axiom-sym-exec-until-matches insts start-lbl stop-labels init-state lemmas unary-facts fuel-box)
+  (let ((start-tail (axiom-cfg-find-label-tail insts start-lbl)))
+    (if (not start-tail)
+        (list (list 'missing-label start-lbl '() init-state))
+        (let exec ((xs start-tail) (st init-state) (visited '()) (stepped? #f) (depth 0))
+          (cond
+            ((<= (car fuel-box) 0)
+             (list (list 'budget-exceeded start-lbl (%sym-state-path-cond st) st)))
+            ((>= depth 64)
+             (list (list 'budget-exceeded start-lbl (%sym-state-path-cond st) st)))
+            ((null? xs)
+             (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+            (else
+             (let* ((inst (car xs))
+                    (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
+               (cond
+                 ((and (pair? inst) (eq? (car inst) '%label))
+                  (let ((lbl (cadr inst)))
+                    (if (and stepped? (member lbl stop-labels))
+                        (list (list 'reached lbl (reverse (%sym-state-path-cond st)) st))
+                        (if (member lbl visited)
+                            (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st)) st))
+                            (exec (cdr xs) st (cons lbl visited) #t depth)))))
+                 ((eq? kind 'jump)
+                  (let ((tgt-lbl (cadr inst)))
+                    (cond
+                      ((member tgt-lbl stop-labels)
+                       (list (list 'reached tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      ((member tgt-lbl visited)
+                       (list (list 'uncut-cycle tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      (else
+                       (let ((tgt (axiom-cfg-find-label-tail insts tgt-lbl)))
+                         (if (not tgt)
+                             (list (list 'missing-label tgt-lbl (reverse (%sym-state-path-cond st)) st))
+                             (exec tgt st (cons tgt-lbl visited) #t (+ depth 1))))))))
+                 ((eq? kind 'branch)
+                  (let* ((op (car inst))
+                         (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                         (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                         (guard-e (if (%sym-state-flags st)
+                                      (list 'pred cond-sym (%sym-state-flags st))
+                                      (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                         (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'true guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'false guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (true-leaves
+                          (cond
+                            ((member lbl stop-labels)
+                             (list (list 'reached lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            ((member lbl visited)
+                             (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            (else
+                             (let ((tgt (axiom-cfg-find-label-tail insts lbl)))
+                               (if (not tgt)
+                                   (list (list 'missing-label lbl (reverse (%sym-state-path-cond st-t)) st-t))
+                                   (exec tgt st-t (cons lbl visited) #t (+ depth 1)))))))
+                         (false-leaves
+                          (exec (cdr xs) st-f visited #t (+ depth 1))))
+                    (append true-leaves false-leaves)))
+                 ((eq? kind 'ret)
+                  (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+                 (else
+                  (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) visited #t depth))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Bounded Compositional Region Execution & Effect Collection (Phase V4-3)
+;;; -----------------------------------------------------------------------
+
+(define *axiom-region-max-depth* 64)
+
+(define (axiom-sym-exec-region insts entry-lbl exit-labels init-state lemmas unary-facts fuel-box)
+  (let ((start-tail (axiom-cfg-find-label-tail insts entry-lbl)))
+    (if (not start-tail)
+        (list (list 'missing-label entry-lbl '() init-state))
+        (let exec ((xs start-tail) (st init-state) (visited '()) (stepped? #f) (depth 0))
+          (cond
+            ((<= (car fuel-box) 0)
+             (list (list 'budget-exceeded entry-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((>= depth *axiom-region-max-depth*)
+             (list (list 'budget-exceeded entry-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((null? xs)
+             (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+            (else
+             (let* ((inst (car xs))
+                    (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
+               (cond
+                 ((and (pair? inst) (eq? (car inst) '%label))
+                  (let ((lbl (cadr inst)))
+                    (if (and (member lbl exit-labels) (or stepped? (not (equal? lbl entry-lbl))))
+                        (list (list 'reached lbl (reverse (%sym-state-path-cond st)) st))
+                        (if (or (member lbl visited) (equal? lbl entry-lbl))
+                            (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st)) st))
+                            (exec (cdr xs) st (cons lbl visited) #t depth)))))
+                 ((eq? kind 'jump)
+                  (let ((tgt-lbl (cadr inst)))
+                    (cond
+                      ((member tgt-lbl exit-labels)
+                       (list (list 'reached tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      ((or (member tgt-lbl visited) (equal? tgt-lbl entry-lbl))
+                       (list (list 'uncut-cycle tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      (else
+                       (let ((tgt (axiom-cfg-find-label-tail insts tgt-lbl)))
+                         (if (not tgt)
+                             (list (list 'missing-label tgt-lbl (reverse (%sym-state-path-cond st)) st))
+                             (exec tgt st (cons tgt-lbl visited) #t (+ depth 1))))))))
+                 ((eq? kind 'branch)
+                  (let* ((op (car inst))
+                         (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                         (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                         (guard-e (if (%sym-state-flags st)
+                                      (list 'pred cond-sym (%sym-state-flags st))
+                                      (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                         (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'true guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'false guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (true-leaves
+                          (cond
+                            ((member lbl exit-labels)
+                             (list (list 'reached lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            ((or (member lbl visited) (equal? lbl entry-lbl))
+                             (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            (else
+                             (let ((tgt (axiom-cfg-find-label-tail insts lbl)))
+                               (if (not tgt)
+                                   (list (list 'missing-label lbl (reverse (%sym-state-path-cond st-t)) st-t))
+                                   (exec tgt st-t (cons lbl visited) #t (+ depth 1)))))))
+                         (false-leaves
+                          (exec (cdr xs) st-f visited #t (+ depth 1))))
+                    (append true-leaves false-leaves)))
+                 ((eq? kind 'ret)
+                  (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+                 (else
+                  (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) visited #t depth))))))))))
+
+(define (axiom-region-modified-regs init-state final-state)
+  (let loop ((rs (%sym-state-regs final-state)) (acc '()))
+    (if (null? rs)
+        (reverse acc)
+        (let* ((r (caar rs))
+               (final-v (cdar rs))
+               (init-v (%sym-reg-ref init-state r #f)))
+          (if (or (equal? final-v init-v) (member r acc))
+              (loop (cdr rs) acc)
+              (loop (cdr rs) (cons r acc)))))))
+
+(define (axiom-region-written-addrs mem-expr init-mem)
+  (let loop ((cur mem-expr) (acc '()))
+    (cond
+      ((or (equal? cur init-mem)
+           (not (pair? cur))
+           (not (eq? (car cur) 'sym-store)))
+       (reverse acc))
+      ((>= (length cur) 4)
+       (let ((prev (cadr cur))
+             (addr (caddr cur)))
+         (loop prev (if (member addr acc) acc (cons addr acc)))))
+      (else (reverse acc)))))
+
+;;; -----------------------------------------------------------------------
+;;; Bounded Silent-Step Reactive Trace Execution (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-sym-exec-trace-bounded insts start-lbl stop-labels init-state lemmas unary-facts fuel-box max-silent-steps)
+  (let ((start-tail (axiom-cfg-find-label-tail insts start-lbl))
+        (silent-cap (if (and (integer? max-silent-steps) (> max-silent-steps 0))
+                        max-silent-steps
+                        64)))
+    (if (not start-tail)
+        (list (list 'missing-label start-lbl '() init-state))
+        (let exec ((xs start-tail) (st init-state) (visited '()) (stepped? #f) (silent 0) (depth 0))
+          (cond
+            ((<= (car fuel-box) 0)
+             (list (list 'budget-exceeded start-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((> silent silent-cap)
+             (list (list 'silent-spin-exceeded start-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((>= depth *axiom-region-max-depth*)
+             (list (list 'budget-exceeded start-lbl (reverse (%sym-state-path-cond st)) st)))
+            ((null? xs)
+             (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+            (else
+             (let* ((inst (car xs))
+                    (op (if (pair? inst) (car inst) #f))
+                    (kind (if (pair? inst) (lir-sem-op-sym-kind op) 'nop)))
+               (cond
+                 ((and (pair? inst) (eq? op '%label))
+                  (let ((lbl (cadr inst)))
+                    (if (and (member lbl stop-labels) (or stepped? (not (equal? lbl start-lbl))))
+                        (list (list 'reached lbl (reverse (%sym-state-path-cond st)) st))
+                        (if (member lbl visited)
+                            (list (list 'uncut-cycle lbl (reverse (%sym-state-path-cond st)) st))
+                            (exec (cdr xs) st (cons lbl visited) #t silent depth)))))
+                 ((eq? kind 'jump)
+                  (let ((tgt-lbl (cadr inst)))
+                    (cond
+                      ((member tgt-lbl stop-labels)
+                       (list (list 'reached tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      ((member tgt-lbl visited)
+                       (list (list 'silent-spin-exceeded tgt-lbl (reverse (%sym-state-path-cond st)) st)))
+                      (else
+                       (let ((tgt (axiom-cfg-find-label-tail insts tgt-lbl)))
+                         (if (not tgt)
+                             (list (list 'missing-label tgt-lbl (reverse (%sym-state-path-cond st)) st))
+                             (exec tgt st (cons tgt-lbl visited) #t (+ silent 1) (+ depth 1))))))))
+                 ((eq? kind 'branch)
+                  (let* ((cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
+                         (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
+                         (guard-e (if (%sym-state-flags st)
+                                      (list 'pred cond-sym (%sym-state-flags st))
+                                      (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
+                         (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'true guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
+                                     (cons (list 'false guard-e) (%sym-state-path-cond st))
+                                     (%sym-state-trace st)))
+                         (true-leaves
+                          (cond
+                            ((member lbl stop-labels)
+                             (list (list 'reached lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            ((member lbl visited)
+                             (list (list 'silent-spin-exceeded lbl (reverse (%sym-state-path-cond st-t)) st-t)))
+                            (else
+                             (let ((tgt (axiom-cfg-find-label-tail insts lbl)))
+                               (if (not tgt)
+                                   (list (list 'missing-label lbl (reverse (%sym-state-path-cond st-t)) st-t))
+                                   (exec tgt st-t (cons lbl visited) #t (+ silent 1) (+ depth 1)))))))
+                         (false-leaves
+                          (exec (cdr xs) st-f visited #t (+ silent 1) (+ depth 1))))
+                    (append true-leaves false-leaves)))
+                 ((eq? kind 'ret)
+                  (list (list 'reached '%return (reverse (%sym-state-path-cond st)) st)))
+                 (else
+                  (let* ((nxt-st (proof-sym-step st inst lemmas unary-facts fuel-box))
+                         (ev? (memq op '(%c-call %syscall %channel-send %channel-recv %yield)))
+                         (nxt-silent (if ev? 0 (+ silent 1))))
+                    (exec (cdr xs) nxt-st visited #t nxt-silent depth)))))))))))
+;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: Multi-Matching-Point & Guarded Fallback Verifier
+;;; Conforms to DSN-33-46 §3.3, §3.4, §5.1 & Issue #1039 (Phase F2)
+;;; =======================================================================
+;;; Provides:
+;;;   - parse-equiv-proof-v2 (validates equiv-proof v2 S-expr schema)
+;;;   - Multi-Matching-Point inductive verification (Entry/Loop/Fallback/Return)
+;;;   - Guarded speculative fallback discharge (L_reload_point <-> R_fallback)
+;;;   - (equal-machine-state? L R) & arbitrary conjunction relation checker
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO references to CLI, stats, define/total DSL, Lean4 export, file I/O
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define (%sim-clause fields tag)
+  (let loop ((xs fields))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) tag)) (cdar xs))
+      (else (loop (cdr xs))))))
+
+(define (%sim-subst-qvars form qvars)
+  (cond
+    ((symbol? form)
+     (if (memq form qvars)
+         (string->symbol (string-append "?" (symbol->string form)))
+         form))
+    ((pair? form)
+     (cons (%sim-subst-qvars (car form) qvars)
+           (%sim-subst-qvars (cdr form) qvars)))
+    (else form)))
+
+(define (%sim-conv-lemma-expr e)
+  (if (not (pair? e))
+      e
+      (let ((op (car e)))
+        (cond
+          ((eq? op '+) (list 'sym-add (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op '-)
+           (if (= (length e) 2)
+               (list 'sym-neg (%sim-conv-lemma-expr (cadr e)))
+               (list 'sym-sub (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e)))))
+          ((eq? op '*) (list 'sym-mul (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'shl) (list 'sym-shl (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'shr) (list 'sym-shr (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'sar) (list 'sym-sar (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'bit-and) (list 'sym-and (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'bit-or)  (list 'sym-or  (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'bit-xor) (list 'sym-xor (%sim-conv-lemma-expr (cadr e)) (%sim-conv-lemma-expr (caddr e))))
+          ((eq? op 'bit-not) (list 'sym-not (%sim-conv-lemma-expr (cadr e))))
+          (else (cons op (map %sim-conv-lemma-expr (cdr e))))))))
+
+(define (%sim-parse-lemmas raw-lemmas)
+  (if (not (list? raw-lemmas))
+      #f
+      (let loop ((ls raw-lemmas) (acc '()))
+        (if (null? ls)
+            (reverse acc)
+            (let ((lem (car ls)))
+              (cond
+                ((not (pair? lem)) #f)
+                ((and (= (length lem) 3) (symbol? (car lem)))
+                 (loop (cdr ls) (cons lem acc)))
+                ((and (= (length lem) 2)
+                      (symbol? (car lem))
+                      (pair? (cadr lem))
+                      (eq? (caadr lem) 'forall)
+                      (= (length (cadr lem)) 3)
+                      (list? (cadr (cadr lem)))
+                      (pair? (caddr (cadr lem)))
+                      (eq? (car (caddr (cadr lem))) '=)
+                      (= (length (caddr (cadr lem))) 3))
+                 (let* ((qvars (cadr (cadr lem)))
+                        (eq-form (caddr (cadr lem)))
+                        (raw-lhs (%sim-conv-lemma-expr (%sim-subst-qvars (cadr eq-form) qvars)))
+                        (lhs (equiv-norm-expr raw-lhs '() '() (cons 128 '())))
+                        (rhs (equiv-norm-expr (%sim-conv-lemma-expr (%sim-subst-qvars (caddr eq-form) qvars))
+                                              '() '() (cons 128 '()))))
+                   (loop (cdr ls) (cons (list (car lem) lhs rhs) acc))))
+                (else #f)))))))
+
+(define (%sim-extract-non-overlapping pre-form)
+  (let ((acc-box (cons '() '())))
+    (let walk ((e pre-form))
+      (if (pair? e)
+          (cond
+            ((eq? (car e) 'non-overlapping?)
+             (let p1 ((rs (cdr e)))
+               (if (pair? rs)
+                   (begin
+                     (let p2 ((qs (cdr rs)))
+                       (if (pair? qs)
+                           (begin
+                             (set-car! acc-box
+                                       (cons (list 'disjoint-base
+                                                   (list 'sym-in (car rs))
+                                                   (list 'sym-in (car qs)))
+                                             (car acc-box)))
+                             (p2 (cdr qs)))))
+                     (p1 (cdr rs))))))
+            (else
+             (walk (car e))
+             (walk (cdr e))))))
+    (reverse (car acc-box))))
+
+(define (%sim-parse-matching-points raw-mps)
+  (if (or (not (list? raw-mps)) (null? raw-mps))
+      #f
+      (let loop ((mps raw-mps) (acc '()))
+        (if (null? mps)
+            (reverse acc)
+            (let ((mp (car mps)))
+              (if (and (list? mp)
+                       (= (length mp) 2)
+                       (list? (car mp))
+                       (= (length (car mp)) 2)
+                       (symbol? (caar mp))
+                       (symbol? (cadar mp))
+                       (pair? (cadr mp))
+                       (eq? (caadr mp) 'relation)
+                       (= (length (cadr mp)) 2))
+                  (loop (cdr mps)
+                        (cons (list (caar mp) (cadar mp) (cadr (cadr mp))) acc))
+                  #f))))))
+
+(define *axiom-max-regions* 128)
+
+(define (region-name r)           (list-ref r 1))
+(define (region-entry-L r)        (list-ref r 2))
+(define (region-entry-R r)        (list-ref r 3))
+(define (region-exits r)          (list-ref r 4))
+(define (region-preserved-regs r) (list-ref r 5))
+(define (region-preserved-mem r)  (list-ref r 6))
+
+(define (%sim-all-syms? xs)
+  (and (list? xs)
+       (let loop ((cur xs))
+         (if (null? cur)
+             #t
+             (and (symbol? (car cur)) (loop (cdr cur)))))))
+
+(define (%sim-parse-region-frame frame-c)
+  (if (not (list? frame-c))
+      #f
+      (let loop ((xs frame-c) (pregs '()) (pmem '()) (seen-regs? #f) (seen-mem? #f))
+        (if (null? xs)
+            (cons pregs pmem)
+            (let ((item (car xs)))
+              (cond
+                ((and (list? item) (= (length item) 2)
+                      (eq? (car item) 'preserved-regs)
+                      (not seen-regs?)
+                      (%sim-all-syms? (cadr item)))
+                 (loop (cdr xs) (cadr item) pmem #t seen-mem?))
+                ((and (list? item) (= (length item) 2)
+                      (eq? (car item) 'preserved-mem)
+                      (not seen-mem?)
+                      (%sim-all-syms? (cadr item)))
+                 (loop (cdr xs) pregs (cadr item) seen-regs? #t))
+                (else #f)))))))
+
+(define (%sim-parse-region-exits exits-raw)
+  (if (or (not (list? exits-raw)) (null? exits-raw))
+      #f
+      (let loop ((xs exits-raw) (acc '()))
+        (if (null? xs)
+            (reverse acc)
+            (let ((pair (car xs)))
+              (if (and (list? pair) (= (length pair) 2)
+                       (symbol? (car pair)) (symbol? (cadr pair)))
+                  (loop (cdr xs) (cons pair acc))
+                  #f))))))
+
+(define (%sim-parse-single-region reg)
+  (if (not (and (list? reg) (>= (length reg) 4)
+                (eq? (car reg) 'region) (symbol? (cadr reg))))
+      #f
+      (let loop ((xs (cddr reg)) (entry #f) (exits #f) (frame (cons '() '())) (seen-frame? #f))
+        (if (null? xs)
+            (if (and entry exits)
+                (list '%region (cadr reg) (car entry) (cadr entry) exits (car frame) (cdr frame))
+                #f)
+            (let ((cl (car xs)))
+              (cond
+                ((and (list? cl) (= (length cl) 2) (eq? (car cl) 'entry) (not entry)
+                      (list? (cadr cl)) (= (length (cadr cl)) 2)
+                      (symbol? (caadr cl)) (symbol? (cadadr cl)))
+                 (loop (cdr xs) (cadr cl) exits frame seen-frame?))
+                ((and (list? cl) (= (length cl) 2) (eq? (car cl) 'exits) (not exits))
+                 (let ((pe (%sim-parse-region-exits (cadr cl))))
+                   (if pe (loop (cdr xs) entry pe frame seen-frame?) #f)))
+                ((and (list? cl) (pair? cl) (eq? (car cl) 'frame) (not seen-frame?))
+                 (let ((pf (%sim-parse-region-frame (cdr cl))))
+                   (if pf (loop (cdr xs) entry exits pf #t) #f)))
+                (else #f)))))))
+
+(define (%sim-parse-regions raw-regions)
+  (let ((regs (if (and (pair? raw-regions)
+                       (= (length raw-regions) 1)
+                       (list? (car raw-regions))
+                       (pair? (car raw-regions))
+                       (pair? (caar raw-regions))
+                       (eq? (car (caar raw-regions)) 'region))
+                  (car raw-regions)
+                  raw-regions)))
+    (if (or (not (list? regs)) (null? regs) (> (length regs) *axiom-max-regions*))
+        #f
+        (let loop ((xs regs) (seen-names '()) (acc '()))
+          (if (null? xs)
+              (reverse acc)
+              (let ((pr (%sim-parse-single-region (car xs))))
+                (if (or (not pr) (memq (region-name pr) seen-names))
+                    #f
+                    (loop (cdr xs)
+                          (cons (region-name pr) seen-names)
+                          (cons pr acc)))))))))
+
+(define (parse-equiv-proof-v2 form)
+  (if (not (and (list? form) (pair? form) (eq? (car form) 'equiv-proof)))
+      #f
+      (let* ((fields (cdr form))
+             (fn-c (%sim-clause fields 'target-fn))
+             (pre-c (%sim-clause fields 'precondition))
+             (mp-c (%sim-clause fields 'matching-points))
+             (lem-c (%sim-clause fields 'lemmas))
+             (obs-c (%sim-clause fields 'obs-spec))
+             (reg-c (%sim-clause fields 'regions))
+             (mode-c (%sim-clause fields 'mode))
+             (silent-c (%sim-clause fields 'max-silent-steps)))
+        (if (or (not mp-c) (not obs-c) (not (pair? obs-c)) (not (null? (cdr obs-c))))
+            #f
+            (let* ((obs-name (car obs-c))
+                   (spec (if (symbol? obs-name) (lookup-obs-spec obs-name) obs-name))
+                   (mps (%sim-parse-matching-points mp-c))
+                   (lemmas (if lem-c
+                               (%sim-parse-lemmas (if (and (= (length lem-c) 1) (list? (car lem-c)))
+                                                      (car lem-c)
+                                                      lem-c))
+                               '()))
+                   (regions (if reg-c (%sim-parse-regions reg-c) '()))
+                   (mode (if mode-c
+                             (if (and (= (length mode-c) 1) (memq (car mode-c) '(default trace-prefix)))
+                                 (car mode-c)
+                                 #f)
+                             'default))
+                   (max-silent (if silent-c
+                                   (if (and (= (length silent-c) 1) (integer? (car silent-c)) (> (car silent-c) 0))
+                                       (car silent-c)
+                                       #f)
+                                   64))
+                   (pre-form (if (and pre-c (pair? pre-c)) (car pre-c) #t))
+                   (pre-facts (%sim-extract-non-overlapping pre-form))
+                   (target-fn (if (and fn-c (pair? fn-c)) (car fn-c) "anon")))
+              (if (or (not (axiom-valid-obs-spec? spec))
+                      (not mps)
+                      (not lemmas)
+                      (not regions)
+                      (not mode)
+                      (not max-silent))
+                  #f
+                  (list '%equiv-proof-v2 target-fn pre-form mps lemmas spec pre-facts regions mode max-silent)))))))
+
+;;; -----------------------------------------------------------------------
+;;; Relational State Initialization & Predicate Checking Between MPs
+;;; -----------------------------------------------------------------------
+
+(define (%sim-parse-side-reg sym)
+  (if (not (symbol? sym))
+      #f
+      (let* ((s (symbol->string sym))
+             (n (string-length s)))
+        (if (< n 3)
+            #f
+            (let ((p2 (substring s 0 2)))
+              (cond
+                ((string=? p2 "L.")
+                 (cons 'L (string->symbol (substring s 2 n))))
+                ((string=? p2 "R.")
+                 (cons 'R (string->symbol (substring s 2 n))))
+                (else #f)))))))
+
+(define (%sim-conjuncts rel)
+  (if (and (pair? rel) (eq? (car rel) 'and))
+      (let loop ((xs (cdr rel)) (acc '()))
+        (if (null? xs)
+            acc
+            (loop (cdr xs) (append acc (%sim-conjuncts (car xs))))))
+      (list rel)))
+
+(define (%sim-eval-side-expr expr side stL stR)
+  (cond
+    ((integer? expr) (lir-sem-u64 expr))
+    ((symbol? expr)
+     (let ((sr (%sim-parse-side-reg expr)))
+       (if sr
+           (if (eq? (car sr) 'L)
+               (%sym-reg-ref stL (cdr sr) #f)
+               (%sym-reg-ref stR (cdr sr) #f))
+           (let ((target-st (if (eq? side 'L) stL stR)))
+             (%sym-reg-ref target-st expr #f)))))
+    ((pair? expr)
+     (let ((op (car expr)))
+       (cond
+         ((and (memq op '(load64 sym-load)) (= (length expr) 3))
+          (let* ((m-tok (cadr expr))
+                 (mem-side (cond
+                             ((eq? m-tok 'L.mem) 'L)
+                             ((eq? m-tok 'R.mem) 'R)
+                             (else side)))
+                 (mem-st (if (eq? mem-side 'L) stL stR))
+                 (addr-e (caddr expr))
+                 (addr (cond
+                         ((and (pair? addr-e) (eq? (car addr-e) '%mem))
+                          (list 'sym-addr
+                                (%sim-eval-side-expr (cadr addr-e) mem-side stL stR)
+                                (if (pair? (cddr addr-e)) (caddr addr-e) 0)))
+                         ((and (pair? addr-e) (memq (car addr-e) '(+ sym-add)) (= (length addr-e) 3))
+                          (list 'sym-addr
+                                (%sim-eval-side-expr (cadr addr-e) mem-side stL stR)
+                                (if (integer? (caddr addr-e)) (caddr addr-e) 0)))
+                         (else
+                          (%sym-addr-of addr-e mem-st)))))
+            (list 'sym-load (%sym-state-mem mem-st) addr)))
+         ((and (eq? op '+) (= (length expr) 3))
+          (list 'sym-add
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         ((and (eq? op '-) (= (length expr) 3))
+          (list 'sym-sub
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         ((and (eq? op '*) (= (length expr) 3))
+          (list 'sym-mul
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         ((and (eq? op 'bit-xor) (= (length expr) 3))
+          (list 'sym-xor
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         ((and (eq? op 'bit-and) (= (length expr) 3))
+          (list 'sym-and
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         ((and (eq? op 'bit-or) (= (length expr) 3))
+          (list 'sym-or
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         ((and (eq? op 'shl) (= (length expr) 3))
+          (list 'sym-shl
+                (%sim-eval-side-expr (cadr expr) side stL stR)
+                (%sim-eval-side-expr (caddr expr) side stL stR)))
+         (else expr))))
+    (else expr)))
+
+(define (%sim-make-mp-states mp-idx rel orig-slice opt-slice)
+  (let* ((cs (%sim-conjuncts rel))
+         (same-all? (and (= (length cs) 1)
+                         (pair? (car cs))
+                         (eq? (caar cs) 'equal-machine-state?)))
+         (mem-eq? (or same-all?
+                      (let loop ((xs cs))
+                        (if (null? xs)
+                            #f
+                            (if (and (pair? (car xs)) (eq? (caar xs) 'mem-eq-outside-scratch?))
+                                #t
+                                (loop (cdr xs))))))))
+    (if same-all?
+        (let ((st (list '() (list 'sym-mem (list 'mp-shared mp-idx)) #f '() '())))
+          (cons st st))
+        (let* ((memL (if mem-eq? (list 'sym-mem (list 'mp-shared mp-idx)) (list 'sym-mem (list 'mp-L mp-idx))))
+               (memR (if mem-eq? (list 'sym-mem (list 'mp-shared mp-idx)) (list 'sym-mem (list 'mp-R mp-idx))))
+               (regsL-box (cons '() '()))
+               (regsR-box (cons '() '())))
+          (let loop ((xs cs))
+            (if (pair? xs)
+                (let ((c (car xs)))
+                  (if (and (pair? c) (eq? (car c) '=) (= (length c) 3))
+                      (let* ((lhs (cadr c))
+                             (rhs (caddr c))
+                             (sl (%sim-parse-side-reg lhs))
+                             (sr (%sim-parse-side-reg rhs)))
+                        (cond
+                          ((and sl sr
+                                (not (eq? (car sl) (car sr))))
+                           (let* ((canon (list 'sym-in (list 'mp-eq mp-idx (cdr sl))))
+                                  (rL (if (eq? (car sl) 'L) (cdr sl) (cdr sr)))
+                                  (rR (if (eq? (car sl) 'R) (cdr sl) (cdr sr))))
+                             (set-car! regsL-box (%sym-reg-set (car regsL-box) rL canon))
+                             (set-car! regsR-box (%sym-reg-set (car regsR-box) rR canon))))
+                          ((and sl (not (symbol? rhs)))
+                           (let* ((curL (list (car regsL-box) memL #f '() '()))
+                                  (curR (list (car regsR-box) memR #f '() '()))
+                                  (v (%sim-eval-side-expr rhs (car sl) curL curR)))
+                             (if (eq? (car sl) 'L)
+                                 (set-car! regsL-box (%sym-reg-set (car regsL-box) (cdr sl) v))
+                                 (set-car! regsR-box (%sym-reg-set (car regsR-box) (cdr sl) v)))))
+                          ((and sr (not (symbol? lhs)))
+                           (let* ((curL (list (car regsL-box) memL #f '() '()))
+                                  (curR (list (car regsR-box) memR #f '() '()))
+                                  (v (%sim-eval-side-expr lhs (car sr) curL curR)))
+                             (if (eq? (car sr) 'L)
+                                 (set-car! regsL-box (%sym-reg-set (car regsL-box) (cdr sr) v))
+                                 (set-car! regsR-box (%sym-reg-set (car regsR-box) (cdr sr) v))))))))
+                  (loop (cdr xs)))))
+          (cons (list (car regsL-box) memL #f '() '())
+                (list (car regsR-box) memR #f '() '()))))))
+
+(define *sim-volatile-temp-regs* '(%r10 %r11 x9 x10 x11 x12))
+
+(define (%sim-collect-live-check-regs stL stR)
+  (let ((acc-box (cons '() '())))
+    (let add-keys ((xs (%sym-state-regs stL)))
+      (if (pair? xs)
+          (begin
+            (if (not (memq (caar xs) (car acc-box)))
+                (set-car! acc-box (cons (caar xs) (car acc-box))))
+            (add-keys (cdr xs)))))
+    (let add-r ((xs (%sym-state-regs stR)))
+      (if (pair? xs)
+          (let ((r (caar xs)))
+            (if (and (not (memq r *sim-volatile-temp-regs*))
+                     (not (memq r (car acc-box))))
+                (set-car! acc-box (cons r (car acc-box))))
+            (add-r (cdr xs)))))
+    (reverse (car acc-box))))
+
+(define (%sim-check-relation rel stL stR spec frame-bytes assumptions lemmas unary-facts fuel-box)
+  (let* ((norm-fn (lambda (e) (equiv-norm-expr e lemmas unary-facts fuel-box)))
+         (imp-fn (lambda (a b) (axiom-check-implication assumptions a b lemmas unary-facts fuel-box)))
+         (cs (%sim-conjuncts rel)))
+    (let loop ((xs cs))
+      (if (null? xs)
+          (list #t 'ok)
+          (let ((c (car xs)))
+            (cond
+              ((and (pair? c) (eq? (car c) 'equal-machine-state?))
+               (let ((obs-res (obs-spec-check-states-with-eq spec stL stR frame-bytes norm-fn imp-fn
+                                                             %sym-reg-ref %sym-state-mem %sym-state-trace)))
+                 (if (not (car obs-res))
+                     obs-res
+                     (let rloop ((rs (%sim-collect-live-check-regs stL stR)))
+                       (if (null? rs)
+                           (loop (cdr xs))
+                           (let* ((r (car rs))
+                                  (v1 (%sym-reg-ref stL r #f))
+                                  (v2 (%sym-reg-ref stR r #f))
+                                  (imp (axiom-check-implication assumptions v1 v2 lemmas unary-facts fuel-box)))
+                             (if (eq? (car imp) 'valid)
+                                 (rloop (cdr rs))
+                                 (list #f (list 'state-reg-mismatch r v1 v2 imp)))))))))
+              ((and (pair? c) (eq? (car c) 'mem-eq-outside-scratch?))
+               (if (mem-eq-outside-scratch? (%sym-state-mem stL)
+                                            (%sym-state-mem stR)
+                                            (obs-spec-stack-reg spec)
+                                            frame-bytes
+                                            norm-fn)
+                   (loop (cdr xs))
+                   (list #f (list 'mem-mismatch (norm-fn (%sym-state-mem stL)) (norm-fn (%sym-state-mem stR))))))
+              ((and (pair? c) (eq? (car c) '=) (= (length c) 3))
+               (let* ((v1 (%sim-eval-side-expr (cadr c) 'L stL stR))
+                      (v2 (%sim-eval-side-expr (caddr c) 'R stL stR))
+                      (imp (axiom-check-implication assumptions v1 v2 lemmas unary-facts fuel-box)))
+                 (if (eq? (car imp) 'valid)
+                     (loop (cdr xs))
+                     (list #f (list 'rel-eq-failed (cadr c) (caddr c) v1 v2 imp)))))
+              (else
+               (list #f (list 'unsupported-relation c)))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Matching Point Graph & Inductive Segment Simulation
+;;; -----------------------------------------------------------------------
+
+(define (%sim-find-mp mps lblL lblR)
+  (let loop ((xs mps))
+    (cond
+      ((null? xs) #f)
+      ((and (eq? (caar xs) lblL) (eq? (cadar xs) lblR)) (car xs))
+      (else (loop (cdr xs))))))
+
+(define (%sim-find-mp-by-right mps lblR)
+  (let loop ((xs mps))
+    (cond
+      ((null? xs) #f)
+      ((eq? (cadar xs) lblR) (car xs))
+      (else (loop (cdr xs))))))
+
+(define (%sim-pc-prefix? pref full)
+  (let loop ((p pref) (f full))
+    (cond
+      ((null? p) #t)
+      ((null? f) #f)
+      ((equal? (car p) (car f)) (loop (cdr p) (cdr f)))
+      (else #f))))
+
+(define (%sim-tag-origins leaves)
+  (let loop ((xs leaves) (i 0) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (loop (cdr xs) (+ i 1) (cons (list i (car xs)) acc)))))
+
+(define (%sim-expand-left-leaf-once tagged-leaf orig-insts L-stops all-lemmas all-facts fuel-box)
+  (let* ((orig-idx (car tagged-leaf))
+         (leaf (cadr tagged-leaf))
+         (end-lbl (list-ref leaf 1))
+         (st-L (list-ref leaf 3)))
+    (if (eq? end-lbl '%return)
+        '()
+        (let ((more (axiom-sym-exec-until-matches orig-insts end-lbl L-stops st-L all-lemmas all-facts fuel-box)))
+          (map (lambda (m)
+                 (list orig-idx m))
+               more)))))
+
+(define (%sim-find-mp-index mps lblL lblR)
+  (let loop ((xs mps) (i 0))
+    (cond
+      ((null? xs) #f)
+      ((and (eq? (caar xs) lblL) (eq? (cadar xs) lblR)) i)
+      (else (loop (cdr xs) (+ i 1))))))
+
+(define (%sim-has-cfg-lbl? insts lbl)
+  (or (eq? lbl '%entry)
+      (axiom-cfg-has-label? insts lbl)))
+
+(define (%sim-find-region-by-entry regions lblL lblR)
+  (let loop ((xs regions))
+    (cond
+      ((null? xs) #f)
+      ((and (eq? (region-entry-L (car xs)) lblL)
+            (eq? (region-entry-R (car xs)) lblR))
+       (car xs))
+      (else (loop (cdr xs))))))
+
+(define (axiom-verify-region-coverage regions mps orig-insts opt-insts)
+  (if (or (not (pair? regions)) (not (pair? mps)))
+      (list #f (list 'AXIOM-REGION-001 'empty-regions-or-mps))
+      ;; Check C1-C3: MP membership, CFG label presence, and unique region entries
+      (let chk-regs ((rs regions) (seen-pairs '()) (seen-L '()) (seen-R '()))
+        (if (pair? rs)
+            (let* ((reg (car rs))
+                   (rname (region-name reg))
+                   (eL (region-entry-L reg))
+                   (eR (region-entry-R reg))
+                   (pair-key (list eL eR)))
+              (cond
+                ((or (member pair-key seen-pairs) (memq eL seen-L) (memq eR seen-R))
+                 (list #f (list 'AXIOM-REGION-001 'duplicate-region-entry rname pair-key)))
+                ((not (%sim-find-mp mps eL eR))
+                 (list #f (list 'AXIOM-REGION-001 'region-entry-not-in-mps rname pair-key)))
+                ((not (%sim-has-cfg-lbl? orig-insts eL))
+                 (list #f (list 'AXIOM-REGION-001 'missing-cfg-label (list rname 'left eL))))
+                ((not (%sim-has-cfg-lbl? opt-insts eR))
+                 (list #f (list 'AXIOM-REGION-001 'missing-cfg-label (list rname 'right eR))))
+                (else
+                 ;; Check every declared exit
+                 (let chk-ex ((es (region-exits reg)))
+                   (if (null? es)
+                       (chk-regs (cdr rs) (cons pair-key seen-pairs) (cons eL seen-L) (cons eR seen-R))
+                       (let* ((ex (car es))
+                              (xL (car ex))
+                              (xR (cadr ex)))
+                         (cond
+                           ((and (eq? xL '%return) (eq? xR '%return))
+                            (chk-ex (cdr es)))
+                           ((or (eq? xL '%return) (eq? xR '%return))
+                            (list #f (list 'AXIOM-REGION-001 'asymmetric-return-exit (list rname ex))))
+                           ((not (%sim-find-mp mps xL xR))
+                            (list #f (list 'AXIOM-REGION-001 'region-exit-not-in-mps (list rname ex))))
+                           ((not (%sim-has-cfg-lbl? orig-insts xL))
+                            (list #f (list 'AXIOM-REGION-001 'missing-cfg-label (list rname 'left xL))))
+                           ((not (%sim-has-cfg-lbl? opt-insts xR))
+                            (list #f (list 'AXIOM-REGION-001 'missing-cfg-label (list rname 'right xR))))
+                           ((not (%sim-find-region-by-entry regions xL xR))
+                            (list #f (list 'AXIOM-REGION-001 'uncovered-region-exit (list rname ex))))
+                           (else (chk-ex (cdr es))))))))))
+            ;; Check C4: Function entry MP must have a region
+            (let* ((root-key (list (caar mps) (cadar mps)))
+                   (root-reg (%sim-find-region-by-entry regions (car root-key) (cadr root-key))))
+              (if (not root-reg)
+                  (list #f (list 'AXIOM-REGION-001 'missing-entry-region root-key))
+                  ;; C5-C6: BFS reachability & full MP/region coverage + %return reachability
+                  (let bfs ((queue (list root-key)) (visited '()) (has-ret? #f))
+                    (if (null? queue)
+                        (cond
+                          ((not has-ret?)
+                           (list #f (list 'AXIOM-REGION-001 'no-return-region root-key)))
+                          (else
+                           (let ((unreach-reg
+                                  (let ur ((xs regions))
+                                    (if (null? xs)
+                                        #f
+                                        (let ((k (list (region-entry-L (car xs)) (region-entry-R (car xs)))))
+                                          (if (member k visited) (ur (cdr xs)) (car xs)))))))
+                             (if unreach-reg
+                                 (list #f (list 'AXIOM-REGION-001 'unreachable-region (region-name unreach-reg)))
+                                 (let ((uncov-mp
+                                        (let um ((ms mps))
+                                          (if (null? ms)
+                                              #f
+                                              (let ((k (list (caar ms) (cadar ms))))
+                                                (if (member k visited) (um (cdr ms)) k))))))
+                                   (if uncov-mp
+                                       (list #f (list 'AXIOM-REGION-001 'uncovered-matching-point uncov-mp))
+                                       (list #t 'ok)))))))
+                        (let ((cur (car queue))
+                              (rest (cdr queue)))
+                          (if (member cur visited)
+                              (bfs rest visited has-ret?)
+                              (let* ((reg (%sim-find-region-by-entry regions (car cur) (cadr cur)))
+                                     (exits (region-exits reg)))
+                                (let add-ex ((es exits) (q rest) (ret? has-ret?))
+                                  (if (null? es)
+                                      (bfs q (cons cur visited) ret?)
+                                      (let ((ex (car es)))
+                                        (if (and (eq? (car ex) '%return) (eq? (cadr ex) '%return))
+                                            (add-ex (cdr es) q #t)
+                                            (if (member ex visited)
+                                                (add-ex (cdr es) q ret?)
+                                                (add-ex (cdr es) (append q (list ex)) ret?)))))))))))))))))
+
+(define (%sim-unwrap-mp-reg x)
+  (cond
+    ((and (pair? x) (eq? (car x) 'sym-in) (pair? (cdr x)))
+     (%sim-unwrap-mp-reg (cadr x)))
+    ((and (pair? x) (eq? (car x) 'mp-eq) (= (length x) 3))
+     (caddr x))
+    (else x)))
+
+(define (%sim-addr-disjoint-from-base? w-addr base unary-facts)
+  (let* ((w-root (%equiv-addr-root-base w-addr))
+         (w-sym (%sim-unwrap-mp-reg w-root))
+         (b-sym (%sim-unwrap-mp-reg base))
+         (w-off (if (and (pair? w-addr) (eq? (car w-addr) 'sym-addr) (= (length w-addr) 3))
+                    (caddr w-addr)
+                    0)))
+    (cond
+      ((or (%equiv-base-matches? w-root base)
+           (equal? w-sym b-sym))
+       #f)
+      ((and (memq w-root '(%stack %rsp %sp))
+            (not (memq b-sym '(%stack %rsp %sp))))
+       #t)
+      (else
+       (let loop ((fs unary-facts))
+         (if (null? fs)
+             #f
+             (let ((f (car fs)))
+               (cond
+                 ((and (pair? f) (eq? (car f) 'disjoint-base) (= (length f) 3))
+                  (let ((f1 (%sim-unwrap-mp-reg (cadr f)))
+                        (f2 (%sim-unwrap-mp-reg (caddr f))))
+                    (if (or (and (equal? w-sym f1) (equal? b-sym f2))
+                            (and (equal? w-sym f2) (equal? b-sym f1)))
+                        #t
+                        (loop (cdr fs)))))
+                 ((and (pair? f) (eq? (car f) 'disjoint-range) (= (length f) 7)
+                       (integer? w-off))
+                  (let ((f1 (%sim-unwrap-mp-reg (list-ref f 1)))
+                        (lo1 (list-ref f 2)) (hi1 (list-ref f 3))
+                        (f2 (%sim-unwrap-mp-reg (list-ref f 4)))
+                        (lo2 (list-ref f 5)) (hi2 (list-ref f 6)))
+                    (if (or (and (equal? w-sym f1) (>= w-off lo1) (< w-off hi1) (equal? b-sym f2))
+                            (and (equal? w-sym f2) (>= w-off lo2) (< w-off hi2) (equal? b-sym f1)))
+                        #t
+                        (loop (cdr fs)))))
+                 (else (loop (cdr fs)))))))))))
+
+(define (axiom-verify-region-frame region init-stL final-stL init-stR final-stR assumptions lemmas unary-facts fuel-box)
+  (let ((rname (region-name region))
+        (pregs (region-preserved-regs region))
+        (pmem (region-preserved-mem region)))
+    (let chk-regs ((rs pregs))
+      (if (null? rs)
+          (let ((addrs-L (axiom-region-written-addrs (%sym-state-mem final-stL) (%sym-state-mem init-stL)))
+                (addrs-R (axiom-region-written-addrs (%sym-state-mem final-stR) (%sym-state-mem init-stR))))
+            (let chk-mem ((bases pmem))
+              (if (null? bases)
+                  (list #t 'ok)
+                  (let* ((base (car bases))
+                         (bad-L (let loop ((as addrs-L))
+                                  (if (null? as) #f
+                                      (if (%sim-addr-disjoint-from-base? (car as) base unary-facts)
+                                          (loop (cdr as))
+                                          (car as)))))
+                         (bad-R (let loop ((as addrs-R))
+                                  (if (null? as) #f
+                                      (if (%sim-addr-disjoint-from-base? (car as) base unary-facts)
+                                          (loop (cdr as))
+                                          (car as))))))
+                    (cond
+                      (bad-L (list #f (list 'AXIOM-REGION-002 'frame-mem-clobbered (list rname 'left base bad-L))))
+                      (bad-R (list #f (list 'AXIOM-REGION-002 'frame-mem-clobbered (list rname 'right base bad-R))))
+                      (else (chk-mem (cdr bases))))))))
+          (let* ((r (car rs))
+                 (iL (%sym-reg-ref init-stL r #f))
+                 (fL (%sym-reg-ref final-stL r #f))
+                 (imp-L (axiom-check-implication assumptions iL fL lemmas unary-facts fuel-box)))
+            (if (not (eq? (car imp-L) 'valid))
+                (list #f (list 'AXIOM-REGION-002 'frame-reg-clobbered (list rname 'left r iL fL)))
+                (let* ((iR (%sym-reg-ref init-stR r #f))
+                       (fR (%sym-reg-ref final-stR r #f))
+                       (imp-R (axiom-check-implication assumptions iR fR lemmas unary-facts fuel-box)))
+                  (if (not (eq? (car imp-R) 'valid))
+                      (list #f (list 'AXIOM-REGION-002 'frame-reg-clobbered (list rname 'right r iR fR)))
+                      (chk-regs (cdr rs))))))))))
+
+(define (axiom-verify-compositional-regions proof-form orig-insts opt-insts extra-unary-facts)
+  (let ((parsed (parse-equiv-proof-v2 proof-form)))
+    (cond
+      ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+       (list 'rejected 'forged-seal 'PROOF-CWE-807))
+      ((not parsed)
+       (list 'rejected 'malformed-equiv-proof proof-form))
+      ((null? (list-ref parsed 7))
+       (list 'rejected 'missing-regions proof-form))
+      ((not (car (axiom-check-precondition-sat (list-ref parsed 2))))
+       (list 'rejected 'vacuous-precondition (list-ref parsed 2)))
+      (else
+       (let* ((mps (list-ref parsed 3))
+              (lemmas (list-ref parsed 4))
+              (spec (list-ref parsed 5))
+              (pre-facts (list-ref parsed 6))
+              (regions (list-ref parsed 7))
+              (all-facts (append extra-unary-facts pre-facts))
+              (frame-bytes (obs-spec-scratch-frame-bytes spec))
+              (cov-res (axiom-verify-region-coverage regions mps orig-insts opt-insts)))
+         (if (not (car cov-res))
+             (list 'rejected 'region-coverage-failed (cadr cov-res))
+             (let loop-regs ((cur-regs regions))
+               (if (null? cur-regs)
+                   (let ((sealed (axiom-equiv-seal! *proof-seal-cap*
+                                                    '(:simulation-equiv :compositional-regions :equiv-verified)
+                                                    opt-insts)))
+                     (list 'proved *proof-seal-cap* 'CompositionalRegionEquiv sealed))
+                   (let* ((reg (car cur-regs))
+                          (rname (region-name reg))
+                          (entry-L (region-entry-L reg))
+                          (entry-R (region-entry-R reg))
+                          (exits (region-exits reg))
+                          (L-stops (map (lambda (x) (car x)) exits))
+                          (R-stops (map (lambda (x) (cadr x)) exits))
+                          (entry-mp (%sim-find-mp mps entry-L entry-R))
+                          (entry-idx (%sim-find-mp-index mps entry-L entry-R))
+                          (entry-rel (list-ref entry-mp 2))
+                          ;; Bounded per-region DAG budget (avoids whole-function term explosion)
+                          (region-fuel (cons *proof-equiv-max-steps* '()))
+                          (norm-fn (lambda (e) (equiv-norm-expr e lemmas all-facts region-fuel)))
+                          (states-pair (%sim-make-mp-states entry-idx entry-rel orig-insts opt-insts))
+                          (st0-L (car states-pair))
+                          (st0-R (cdr states-pair))
+                          (leaves-L (axiom-sym-exec-region orig-insts entry-L L-stops st0-L lemmas all-facts region-fuel))
+                          (leaves-R (axiom-sym-exec-region opt-insts entry-R R-stops st0-R lemmas all-facts region-fuel)))
+                     (let ((bad-L (let f ((xs leaves-L))
+                                    (if (null? xs) #f
+                                        (cond
+                                          ((not (eq? (caar xs) 'reached)) (car xs))
+                                          ((not (memq (cadr (car xs)) L-stops))
+                                           (list 'undeclared-exit (cadr (car xs))))
+                                          (else (f (cdr xs)))))))
+                           (bad-R (let f ((xs leaves-R))
+                                    (if (null? xs) #f
+                                        (cond
+                                          ((not (eq? (caar xs) 'reached)) (car xs))
+                                          ((not (memq (cadr (car xs)) R-stops))
+                                           (list 'undeclared-exit (cadr (car xs))))
+                                          (else (f (cdr xs))))))))
+                       (cond
+                         ((and bad-L (eq? (car bad-L) 'undeclared-exit))
+                          (list 'rejected 'region-coverage-failed
+                                (list 'AXIOM-REGION-001 'undeclared-region-exit rname 'left (cadr bad-L))))
+                         ((and bad-R (eq? (car bad-R) 'undeclared-exit))
+                          (list 'rejected 'region-coverage-failed
+                                (list 'AXIOM-REGION-001 'undeclared-region-exit rname 'right (cadr bad-R))))
+                         (bad-L
+                          (list 'rejected (car bad-L) (list 'from-region rname 'left bad-L)))
+                         (bad-R
+                          (list 'rejected (car bad-R) (list 'from-region rname 'right bad-R)))
+                         (else
+                          (let* ((tagged-L (%sim-tag-origins leaves-L))
+                                 (used-origins-box (cons '() '()))
+                                 (r-res
+                                  (let rloop ((rs leaves-R))
+                                    (if (null? rs)
+                                        (list #t 'ok)
+                                        (let* ((rf (car rs))
+                                               (end-R (list-ref rf 1))
+                                               (pc-R (list-ref rf 2))
+                                               (st-R (list-ref rf 3))
+                                               (expected-end-L
+                                                (let find-ex ((es exits))
+                                                  (cond
+                                                    ((null? es) #f)
+                                                    ((eq? (cadar es) end-R) (caar es))
+                                                    (else (find-ex (cdr es)))))))
+                                          (if (not expected-end-L)
+                                              (list #f (list 'region-coverage-failed
+                                                             (list 'AXIOM-REGION-001 'undeclared-region-exit rname 'right end-R)))
+                                              (let ((match-entry
+                                                     (let mloop ((ls tagged-L) (best #f))
+                                                       (if (null? ls)
+                                                           best
+                                                           (let* ((entry (car ls))
+                                                                  (lf (cadr entry))
+                                                                  (end-L (list-ref lf 1))
+                                                                  (pc-L (list-ref lf 2)))
+                                                             (cond
+                                                               ((not (eq? end-L expected-end-L))
+                                                                (mloop (cdr ls) best))
+                                                               ((equal? pc-L pc-R) entry)
+                                                               ((or (%sim-pc-prefix? pc-L pc-R) (%sim-pc-prefix? pc-R pc-L))
+                                                                (mloop (cdr ls) (or best entry)))
+                                                               (else (mloop (cdr ls) best))))))))
+                                                (if (not match-entry)
+                                                    (list #f (list 'unmatched-path (list rname entry-L entry-R) (list expected-end-L end-R)))
+                                                    (let* ((orig-i (car match-entry))
+                                                           (match-L (cadr match-entry))
+                                                           (pc-L (list-ref match-L 2))
+                                                           (st-L (list-ref match-L 3))
+                                                           (assumps (append pc-L pc-R))
+                                                           (fr-res (axiom-verify-region-frame
+                                                                    reg st0-L st-L st0-R st-R
+                                                                    assumps lemmas all-facts region-fuel)))
+                                                      (set-car! used-origins-box (cons orig-i (car used-origins-box)))
+                                                      (if (not (car fr-res))
+                                                          (list #f (list 'region-frame-violated (cadr fr-res)))
+                                                          (if (eq? end-R '%return)
+                                                              (let* ((imp-fn (lambda (a b)
+                                                                               (axiom-check-implication assumps a b lemmas all-facts region-fuel)))
+                                                                     (obs-r (obs-spec-check-states-with-eq
+                                                                             spec st-L st-R frame-bytes norm-fn imp-fn
+                                                                             %sym-reg-ref %sym-state-mem %sym-state-trace)))
+                                                                (if (car obs-r)
+                                                                    (rloop (cdr rs))
+                                                                    (list #f (list 'obs-mismatch (list rname entry-L entry-R) (cadr obs-r)))))
+                                                              (let* ((target-mp (%sim-find-mp mps expected-end-L end-R))
+                                                                     (target-rel (list-ref target-mp 2))
+                                                                     (rel-r (%sim-check-relation target-rel st-L st-R spec frame-bytes assumps lemmas all-facts region-fuel)))
+                                                                (if (car rel-r)
+                                                                    (rloop (cdr rs))
+                                                                    (list #f (list 'relation-failed
+                                                                                   (list rname entry-L entry-R)
+                                                                                   (list expected-end-L end-R)
+                                                                                   (cadr rel-r))))))))))))))))
+                            (cond
+                              ((not (car r-res))
+                               (list 'rejected (car (cadr r-res)) (cadr r-res)))
+                              (else
+                               (let ((uncovered (let uloop ((i 0))
+                                                  (if (>= i (length leaves-L))
+                                                      #f
+                                                      (if (member i (car used-origins-box))
+                                                          (uloop (+ i 1))
+                                                          (list-ref leaves-L i))))))
+                                 (if uncovered
+                                     (list 'rejected 'uncovered-left-path (list rname (list entry-L entry-R) (list-ref uncovered 1)))
+                                     (loop-regs (cdr cur-regs)))))))))))))))))))
+
+(define (axiom-verify-simulation proof-form orig-insts opt-insts extra-unary-facts)
+  (let ((parsed (parse-equiv-proof-v2 proof-form)))
+    (cond
+      ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+       (list 'rejected 'forged-seal 'PROOF-CWE-807))
+      ((not parsed)
+       (list 'rejected 'malformed-equiv-proof proof-form))
+      ((not (car (axiom-check-precondition-sat (list-ref parsed 2))))
+       (list 'rejected 'vacuous-precondition (list-ref parsed 2)))
+      ((pair? (list-ref parsed 7))
+       (axiom-verify-compositional-regions proof-form orig-insts opt-insts extra-unary-facts))
+      (else
+       (let* ((mps (list-ref parsed 3))
+              (lemmas (list-ref parsed 4))
+              (spec (list-ref parsed 5))
+              (pre-facts (list-ref parsed 6))
+              (all-facts (append extra-unary-facts pre-facts))
+              (frame-bytes (obs-spec-scratch-frame-bytes spec))
+              (fuel-box (cons *proof-equiv-max-steps* '()))
+              (norm-fn (lambda (e) (equiv-norm-expr e lemmas all-facts fuel-box)))
+              (L-stops (map (lambda (x) (car x)) mps))
+              (R-stops (map (lambda (x) (cadr x)) mps)))
+         ;; Every backedge must be cut by declared Matching Points on entry
+         (let loop-mps ((cur-mps mps) (idx 0))
+           (if (null? cur-mps)
+               (let ((sealed (axiom-equiv-seal! *proof-seal-cap* '(:simulation-equiv :equiv-verified) opt-insts)))
+                 (list 'proved *proof-seal-cap* 'SimulationEquiv sealed))
+               (let* ((mp (car cur-mps))
+                      (lbl-L (list-ref mp 0))
+                      (lbl-R (list-ref mp 1))
+                      (rel (list-ref mp 2))
+                      (states-pair (%sim-make-mp-states idx rel orig-insts opt-insts))
+                      (st0-L (car states-pair))
+                      (st0-R (cdr states-pair))
+                      (leaves-L (axiom-sym-exec-until-matches orig-insts lbl-L L-stops st0-L lemmas all-facts fuel-box))
+                      (leaves-R (axiom-sym-exec-until-matches opt-insts lbl-R R-stops st0-R lemmas all-facts fuel-box)))
+                 (let ((bad-L (let f ((xs leaves-L))
+                                (if (null? xs) #f
+                                    (if (not (eq? (caar xs) 'reached)) (car xs) (f (cdr xs))))))
+                       (bad-R (let f ((xs leaves-R))
+                                (if (null? xs) #f
+                                    (if (not (eq? (caar xs) 'reached)) (car xs) (f (cdr xs)))))))
+                   (cond
+                     (bad-L
+                      (list 'rejected (car bad-L) (list 'from-mp (list lbl-L lbl-R) 'left bad-L)))
+                     (bad-R
+                      (list 'rejected (car bad-R) (list 'from-mp (list lbl-L lbl-R) 'right bad-R)))
+                     (else
+                      ;; Expand each non-%return left leaf once as fallback-passthrough candidates
+                      (let* ((tagged-L (%sim-tag-origins leaves-L))
+                             (expanded-L
+                              (let eloop ((xs tagged-L) (acc tagged-L))
+                                (if (null? xs)
+                                    acc
+                                    (let ((extra (%sim-expand-left-leaf-once (car xs) orig-insts L-stops lemmas all-facts fuel-box)))
+                                      (if (let chk ((es extra))
+                                            (if (null? es) #f
+                                                (or (not (eq? (car (cadr (car es))) 'reached)) (chk (cdr es)))))
+                                          acc
+                                          (eloop (cdr xs) (append acc extra)))))))
+                             (used-origins-box (cons '() '()))
+                             (r-res
+                              (let rloop ((rs leaves-R))
+                                (if (null? rs)
+                                    (list #t 'ok)
+                                    (let* ((rf (car rs))
+                                           (end-R (list-ref rf 1))
+                                           (pc-R (list-ref rf 2))
+                                           (st-R (list-ref rf 3))
+                                           (expected-end-L
+                                            (if (eq? end-R '%return)
+                                                '%return
+                                                (let ((target-mp (%sim-find-mp-by-right mps end-R)))
+                                                  (if target-mp (car target-mp) #f)))))
+                                      (if (not expected-end-L)
+                                          (list #f (list 'unmatched-path (list lbl-L lbl-R) end-R))
+                                          (let ((match-entry
+                                                 (let mloop ((ls expanded-L) (best #f))
+                                                   (if (null? ls)
+                                                       best
+                                                       (let* ((entry (car ls))
+                                                              (lf (cadr entry))
+                                                              (end-L (list-ref lf 1))
+                                                              (pc-L (list-ref lf 2)))
+                                                         (cond
+                                                           ((not (eq? end-L expected-end-L))
+                                                            (mloop (cdr ls) best))
+                                                           ((equal? pc-L pc-R) entry)
+                                                           ((or (%sim-pc-prefix? pc-L pc-R) (%sim-pc-prefix? pc-R pc-L))
+                                                            (mloop (cdr ls) (or best entry)))
+                                                           (else (mloop (cdr ls) best))))))))
+                                            (if (not match-entry)
+                                                (list #f (list 'unmatched-path (list lbl-L lbl-R) (list expected-end-L end-R)))
+                                                (let* ((orig-i (car match-entry))
+                                                       (match-L (cadr match-entry))
+                                                       (pc-L (list-ref match-L 2))
+                                                       (st-L (list-ref match-L 3))
+                                                       (assumps (append pc-L pc-R)))
+                                                  (set-car! used-origins-box (cons orig-i (car used-origins-box)))
+                                                  (if (eq? end-R '%return)
+                                                      (let* ((imp-fn (lambda (a b)
+                                                                       (axiom-check-implication assumps a b lemmas all-facts fuel-box)))
+                                                             (obs-r (obs-spec-check-states-with-eq
+                                                                     spec st-L st-R frame-bytes norm-fn imp-fn
+                                                                     %sym-reg-ref %sym-state-mem %sym-state-trace)))
+                                                        (if (car obs-r)
+                                                            (rloop (cdr rs))
+                                                            (list #f (list 'obs-mismatch (list lbl-L lbl-R) (cadr obs-r)))))
+                                                      (let* ((target-mp (%sim-find-mp mps expected-end-L end-R))
+                                                             (target-rel (list-ref target-mp 2))
+                                                             (rel-r (%sim-check-relation target-rel st-L st-R spec frame-bytes assumps lemmas all-facts fuel-box)))
+                                                        (if (car rel-r)
+                                                            (rloop (cdr rs))
+                                                            (list #f (list 'relation-failed
+                                                                           (list lbl-L lbl-R)
+                                                                           (list expected-end-L end-R)
+                                                                           (cadr rel-r)))))))))))))))
+                        (cond
+                          ((not (car r-res))
+                           (list 'rejected (car (cadr r-res)) (cadr r-res)))
+                          (else
+                           (let ((uncovered (let uloop ((i 0))
+                                              (if (>= i (length leaves-L))
+                                                  #f
+                                                  (if (member i (car used-origins-box))
+                                                      (uloop (+ i 1))
+                                                      (list-ref leaves-L i))))))
+                             (if uncovered
+                                 (list 'rejected 'uncovered-left-path (list (list lbl-L lbl-R) (list-ref uncovered 1)))
+                                 (loop-mps (cdr cur-mps) (+ idx 1))))))))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Non-Terminating TracePrefixSimulation Verifier (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-verify-trace-prefix-simulation proof-form orig-insts opt-insts extra-unary-facts)
+  (let ((parsed (parse-equiv-proof-v2 proof-form)))
+    (cond
+      ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+       (list 'rejected 'forged-seal 'PROOF-CWE-807))
+      ((not parsed)
+       (list 'rejected 'malformed-equiv-proof proof-form))
+      ((not (car (axiom-check-precondition-sat (list-ref parsed 2))))
+       (list 'rejected 'vacuous-precondition (list-ref parsed 2)))
+      (else
+       (let* ((mps (list-ref parsed 3))
+              (lemmas (list-ref parsed 4))
+              (spec (list-ref parsed 5))
+              (pre-facts (list-ref parsed 6))
+              (max-silent (list-ref parsed 9))
+              (all-facts (append extra-unary-facts pre-facts))
+              (frame-bytes (obs-spec-scratch-frame-bytes spec))
+              (fuel-box (cons *proof-equiv-max-steps* '()))
+              (norm-fn (lambda (e) (equiv-norm-expr e lemmas all-facts fuel-box)))
+              (L-stops (map (lambda (x) (car x)) mps))
+              (R-stops (map (lambda (x) (cadr x)) mps)))
+         (let loop-mps ((cur-mps mps) (idx 0))
+           (if (null? cur-mps)
+               (let ((sealed (axiom-equiv-seal! *proof-seal-cap*
+                                                '(:trace-sim-verified :simulation-equiv :equiv-verified)
+                                                opt-insts)))
+                 (list 'proved *proof-seal-cap* 'TracePrefixSimulation sealed))
+               (let* ((mp (car cur-mps))
+                      (lbl-L (list-ref mp 0))
+                      (lbl-R (list-ref mp 1))
+                      (rel (list-ref mp 2))
+                      (states-pair (%sim-make-mp-states idx rel orig-insts opt-insts))
+                      (st0-L (car states-pair))
+                      (st0-R (cdr states-pair))
+                      (leaves-L (axiom-sym-exec-trace-bounded orig-insts lbl-L L-stops st0-L lemmas all-facts fuel-box max-silent))
+                      (leaves-R (axiom-sym-exec-trace-bounded opt-insts lbl-R R-stops st0-R lemmas all-facts fuel-box max-silent))
+                      (bad-L (let f ((xs leaves-L))
+                               (if (null? xs) #f
+                                   (if (not (eq? (caar xs) 'reached)) (car xs) (f (cdr xs))))))
+                      (bad-R (let f ((xs leaves-R))
+                               (if (null? xs) #f
+                                   (if (not (eq? (caar xs) 'reached)) (car xs) (f (cdr xs)))))))
+                 (cond
+                   ((and bad-L (memq (car bad-L) '(silent-spin-exceeded uncut-cycle)))
+                    (list 'rejected 'AXIOM-TRACE-001 (list 'silent-infinite-loop 'left (list lbl-L lbl-R) bad-L)))
+                   ((and bad-R (memq (car bad-R) '(silent-spin-exceeded uncut-cycle)))
+                    (list 'rejected 'AXIOM-TRACE-001 (list 'silent-infinite-loop 'right (list lbl-L lbl-R) bad-R)))
+                   (bad-L
+                    (list 'rejected (car bad-L) (list 'from-mp (list lbl-L lbl-R) 'left bad-L)))
+                   (bad-R
+                    (list 'rejected (car bad-R) (list 'from-mp (list lbl-L lbl-R) 'right bad-R)))
+                   (else
+                    (let* ((tagged-L (%sim-tag-origins leaves-L))
+                           (used-origins-box (cons '() '()))
+                           (r-res
+                            (let rloop ((rs leaves-R))
+                              (if (null? rs)
+                                  (list #t 'ok)
+                                  (let* ((rf (car rs))
+                                         (end-R (list-ref rf 1))
+                                         (pc-R (list-ref rf 2))
+                                         (st-R (list-ref rf 3))
+                                         (expected-end-L
+                                          (if (eq? end-R '%return)
+                                              '%return
+                                              (let ((target-mp (%sim-find-mp-by-right mps end-R)))
+                                                (if target-mp (car target-mp) #f)))))
+                                    (if (not expected-end-L)
+                                        (list #f (list 'unmatched-path (list lbl-L lbl-R) end-R))
+                                        (let ((match-entry
+                                               (let mloop ((ls tagged-L) (best #f))
+                                                 (if (null? ls)
+                                                     best
+                                                     (let* ((entry (car ls))
+                                                            (lf (cadr entry))
+                                                            (end-L (list-ref lf 1))
+                                                            (pc-L (list-ref lf 2)))
+                                                       (cond
+                                                         ((not (eq? end-L expected-end-L))
+                                                          (mloop (cdr ls) best))
+                                                         ((equal? pc-L pc-R) entry)
+                                                         ((or (%sim-pc-prefix? pc-L pc-R) (%sim-pc-prefix? pc-R pc-L))
+                                                          (mloop (cdr ls) (or best entry)))
+                                                         (else (mloop (cdr ls) best))))))))
+                                          (if (not match-entry)
+                                              (list #f (list 'unmatched-path (list lbl-L lbl-R) (list expected-end-L end-R)))
+                                              (let* ((orig-i (car match-entry))
+                                                     (match-L (cadr match-entry))
+                                                     (pc-L (list-ref match-L 2))
+                                                     (st-L (list-ref match-L 3))
+                                                     (assumps (append pc-L pc-R))
+                                                     (tp-chk (obs-spec-check-trace-prefix
+                                                              spec
+                                                              (%sym-state-trace st-L)
+                                                              (%sym-state-trace st-R)
+                                                              norm-fn)))
+                                                (set-car! used-origins-box (cons orig-i (car used-origins-box)))
+                                                (if (not (car tp-chk))
+                                                    (list #f (list 'trace-prefix-mismatch (list lbl-L lbl-R) (cadr tp-chk)))
+                                                    (if (eq? end-R '%return)
+                                                        (let* ((imp-fn (lambda (a b)
+                                                                         (axiom-check-implication assumps a b lemmas all-facts fuel-box)))
+                                                               (obs-r (obs-spec-check-states-with-eq
+                                                                       spec st-L st-R frame-bytes norm-fn imp-fn
+                                                                       %sym-reg-ref %sym-state-mem %sym-state-trace)))
+                                                          (if (car obs-r)
+                                                              (rloop (cdr rs))
+                                                              (list #f (list 'obs-mismatch (list lbl-L lbl-R) (cadr obs-r)))))
+                                                        (let* ((target-mp (%sim-find-mp mps expected-end-L end-R))
+                                                               (target-rel (list-ref target-mp 2))
+                                                               (rel-r (%sim-check-relation target-rel st-L st-R spec frame-bytes assumps lemmas all-facts fuel-box)))
+                                                          (if (car rel-r)
+                                                              (rloop (cdr rs))
+                                                              (list #f (list 'relation-failed
+                                                                             (list lbl-L lbl-R)
+                                                                             (list expected-end-L end-R)
+                                                                             (cadr rel-r))))))))))))))))
+                      (if (not (car r-res))
+                          (let ((tag (car (cadr r-res))))
+                            (if (memq tag '(trace-prefix-mismatch unmatched-path))
+                                (list 'rejected 'AXIOM-TRACE-001 (cadr r-res))
+                                (list 'rejected tag (cadr r-res))))
+                          (let ((uncovered (let uloop ((i 0))
+                                             (if (>= i (length leaves-L))
+                                                 #f
+                                                 (if (member i (car used-origins-box))
+                                                     (uloop (+ i 1))
+                                                     (list-ref leaves-L i))))))
+                            (if uncovered
+                                (list 'rejected 'AXIOM-TRACE-001 (list 'uncovered-left-trace (list lbl-L lbl-R) (list-ref uncovered 1)))
+                                (loop-mps (cdr cur-mps) (+ idx 1))))))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; JIT Speculative Guard Deopt Equivalence Verifier (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define *jit-deopt-max-virtual-depth* 32)
+
+(define (%sim-snapshot-field snap tag)
+  (let ((hit (assq tag (cdr snap))))
+    (if hit (cadr hit) #f)))
+
+(define (%sim-snapshot-vobj-conjs v-name fields v-defs acc depth)
+  (if (> depth *jit-deopt-max-virtual-depth*)
+      #f
+      (let loop ((fs fields) (idx 0) (cur acc))
+        (if (null? fs)
+            cur
+            (let* ((f-expr (car fs))
+                   (sub (if (symbol? f-expr) (assq f-expr v-defs) #f)))
+              (if sub
+                  (let ((sr (%sim-snapshot-vobj-conjs f-expr (cddr sub) v-defs cur (+ depth 1))))
+                    (if (not sr) #f (loop (cdr fs) (+ idx 1) sr)))
+                  (let ((l-sym (string->symbol
+                                (string-append "L." (symbol->string v-name) "." (number->string idx))))
+                        (r-term (if (integer? f-expr)
+                                    f-expr
+                                    (if (symbol? f-expr)
+                                        (string->symbol (string-append "R." (symbol->string f-expr)))
+                                        #f))))
+                    (if (not r-term)
+                        #f
+                        (loop (cdr fs) (+ idx 1) (cons (list '= l-sym r-term) cur))))))))))
+
+(define (%sim-project-snapshot-rel snap)
+  (if (not (and (list? snap) (pair? snap) (eq? (car snap) '%deopt-snapshot)))
+      #f
+      (let ((fvars (%sim-snapshot-field snap '%frame-vars))
+            (vobjs (%sim-snapshot-field snap '%virtual-objects)))
+        (if (or (not (list? fvars)) (not (list? vobjs)))
+            #f
+            (let loop ((xs fvars) (acc '()))
+              (if (null? xs)
+                  (let ((ordered (reverse (cons '(mem-eq-outside-scratch? L.mem R.mem) acc))))
+                    (if (null? (cdr ordered))
+                        (car ordered)
+                        (cons 'and ordered)))
+                  (let ((b (car xs)))
+                    (if (not (and (pair? b) (symbol? (car b))))
+                        #f
+                        (let* ((vsym (car b))
+                               (loc (cdr b))
+                               (vhit (if (symbol? loc) (assq loc vobjs) #f)))
+                          (if vhit
+                              (let ((vc (%sim-snapshot-vobj-conjs loc (cddr vhit) vobjs acc 0)))
+                                (if (not vc) #f (loop (cdr xs) vc)))
+                              (let ((r-term (if (integer? loc)
+                                                loc
+                                                (if (symbol? loc)
+                                                    (string->symbol (string-append "R." (symbol->string loc)))
+                                                    #f))))
+                                (if (not r-term)
+                                    #f
+                                    (loop (cdr xs)
+                                          (cons (list '= (string->symbol (string-append "L." (symbol->string vsym))) r-term)
+                                                acc))))))))))))))
+
+(define (axiom-verify-jit-deopt-equivalence fn-name orig-insts opt-insts bailout-L bailout-R snap-or-rel obs-spec)
+  (cond
+    ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+     (list 'rejected 'forged-seal 'PROOF-CWE-807))
+    ((not (and (axiom-cfg-has-label? orig-insts bailout-L)
+               (axiom-cfg-has-label? opt-insts bailout-R)))
+     (list 'rejected 'AXIOM-DEOPT-001 (list 'missing-bailout-label bailout-L bailout-R)))
+    (else
+     (let ((rel (if (and (pair? snap-or-rel) (eq? (car snap-or-rel) '%deopt-snapshot))
+                    (%sim-project-snapshot-rel snap-or-rel)
+                    (if (pair? snap-or-rel) snap-or-rel #f))))
+       (if (not rel)
+           (list 'rejected 'AXIOM-DEOPT-001 (list 'invalid-deopt-snapshot snap-or-rel))
+           (let* ((proof-form
+                   (list 'equiv-proof
+                         (list 'target-fn (if (symbol? fn-name) (symbol->string fn-name) fn-name))
+                         (list 'matching-points
+                               (list (list bailout-L bailout-R) (list 'relation rel)))
+                         (list 'obs-spec obs-spec)))
+                  (sim-res (axiom-verify-simulation proof-form orig-insts opt-insts '())))
+             (if (and (pair? sim-res) (eq? (car sim-res) 'proved) (axiom-seal-cap-valid? (cadr sim-res)))
+                 (list 'proved
+                       *proof-seal-cap*
+                       'DeoptEquiv
+                       (axiom-equiv-seal! *proof-seal-cap*
+                                          '(:deopt-verified :simulation-equiv :equiv-verified)
+                                          opt-insts))
+                 (list 'rejected 'AXIOM-DEOPT-001 sim-res))))))))
+;;; =======================================================================
+;;; ULisp Axiom TCB Kernel: L_lir_core ABI Safety & Constant-Time Checker
+;;; Conforms to DSN-33-46 §3.5, §5.1, DSN-33-45 & Issue #1041 (Phase F4)
+;;; =======================================================================
+;;; Provides:
+;;;   - axiom-check-lir-safety:
+;;;       * AXIOM-SEC-001 (CWE-787/121): Out-of-frame / below-%rsp writes,
+;;;         dynamic stack adjustments, unbalanced %push/%pop
+;;;       * AXIOM-SEC-002 (CWE-94/114): Managed/GC dialect opcodes (via SSOT
+;;;         managed-dialect-opcode?) & unauthorized indirect jump/call targets
+;;;   - axiom-check-constant-time:
+;;;       * AXIOM-SEC-003 (CWE-208): Symbolic non-interference check ensuring
+;;;         all branch guards & memory access addresses are independent of
+;;;         :secret inputs (while permitting cmov / bitmask CT patterns)
+;;;   - axiom-extract-secret-regs & axiom-security-check (Kernel gate)
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - Zero external dependencies, zero file I/O, zero side effects
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define (%sec-mem-contains? x xs)
+  (and (list? xs) (member x xs) #t))
+
+(define (%sec-union-syms xs ys)
+  (let loop ((cur ys) (acc (reverse xs)))
+    (if (null? cur)
+        (reverse acc)
+        (if (memq (car cur) acc)
+            (loop (cdr cur) acc)
+            (loop (cdr cur) (cons (car cur) acc))))))
+
+(define (%sec-collect-labels insts)
+  (let loop ((xs insts) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (let ((inst (car xs)))
+          (if (and (pair? inst) (eq? (car inst) '%label) (pair? (cdr inst)))
+              (loop (cdr xs) (cons (cadr inst) acc))
+              (loop (cdr xs) acc))))))
+
+(define (%sec-signed-offset off)
+  (if (integer? off)
+      (if (>= off *lir-sem-sign64*)
+          (- off *lir-sem-two64*)
+          off)
+      #f))
+
+(define *sec-aapcs64-regs*
+  '(x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15
+    x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30
+    w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15
+    w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30
+    sp lr fp xzr wzr))
+
+(define (%sec-register-operand? opnd)
+  (cond
+    ((pair? opnd)
+     (memq (car opnd) '(%reg %mem %stack)))
+    ((symbol? opnd)
+     (let ((s (symbol->string opnd)))
+       (or (and (> (string-length s) 0) (char=? (string-ref s 0) #\%))
+           (memq opnd *sec-aapcs64-regs*))))
+    (else #f)))
+
+(define (%sec-stack-reg-sym? r stack-reg)
+  (cond
+    ((eq? r '%stack) #t)
+    ((symbol? stack-reg) (eq? r stack-reg))
+    (else (or (eq? r '%rsp) (eq? r 'sp) (eq? r '%sp)))))
+
+(define (%sec-arity-safe? inst)
+  (let ((op (car inst)))
+    (cond
+      ((eq? op '%proof-seal) #t)
+      ;; Support canonical 4-arg (%load dst base off / %store base off val)
+      ;; as well as 3-arg %mem/%stack shorthand used across TCB proofs.
+      ((and (memq op '(%load %load-byte-zx %store %store-byte))
+            (= (length inst) 3))
+       #t)
+      ((not (lookup-lir-op op)) #t)
+      (else (lir-op-arity-ok? inst)))))
+
+(define (%sec-target-allowed? tgt labels allowed-indirect)
+  (or (and (symbol? tgt) (%sec-mem-contains? tgt labels))
+      (and (list? allowed-indirect) (%sec-mem-contains? tgt allowed-indirect))))
+
+(define (%sec-extract-stack-write-addr inst)
+  (let ((op (car inst))
+        (len (length inst)))
+    (cond
+      ((and (memq op '(%store %store-byte)) (= len 3) (pair? (cadr inst)))
+       (let ((m (cadr inst)))
+         (cond
+           ((and (eq? (car m) '%mem) (pair? (cdr m)))
+            (cons (cadr m) (if (pair? (cddr m)) (caddr m) 0)))
+           ((and (eq? (car m) '%stack) (pair? (cdr m)))
+            (cons '%stack (cadr m)))
+           (else #f))))
+      ((and (memq op '(%store %store-byte)) (>= len 4))
+       (cons (cadr inst) (caddr inst)))
+      ((and (eq? op '%store-typed) (>= len 5))
+       (cons (caddr inst) (cadddr inst)))
+      ((and (memq op '(%mov %mov64 %movq)) (>= len 3) (pair? (cadr inst)))
+       (let ((m (cadr inst)))
+         (cond
+           ((and (eq? (car m) '%mem) (pair? (cdr m)))
+            (cons (cadr m) (if (pair? (cddr m)) (caddr m) 0)))
+           ((and (eq? (car m) '%stack) (pair? (cdr m)))
+            (cons '%stack (cadr m)))
+           (else #f))))
+      (else #f))))
+
+(define (%sec-branch-targets inst)
+  (let ((op (car inst))
+        (len (length inst)))
+    (cond
+      ((and (memq op '(%jump-cond %jump-if-false)) (>= len 3))
+       (list (caddr inst)))
+      ((and (eq? op '%jump-if) (>= len 5))
+       (list (caddr inst) (list-ref inst 4)))
+      ((eq? op '%jump-if-zero)
+       (if (>= len 3) (list (caddr inst)) (if (>= len 2) (list (cadr inst)) '())))
+      ((>= len 3) (list (caddr inst)))
+      ((>= len 2) (list (cadr inst)))
+      (else '()))))
+
+(define (axiom-check-lir-safety insts stack-reg frame-bytes allowed-indirect)
+  (if (not (list? insts))
+      (list #f (list 'AXIOM-SEC-002 'invalid-inst-stream insts))
+      (let ((labels (%sec-collect-labels insts))
+            (eff-frame (if (and (integer? frame-bytes) (>= frame-bytes 0))
+                           frame-bytes
+                           0))
+            (allowed (if (list? allowed-indirect) allowed-indirect '())))
+        (let loop ((xs insts) (push-depth 0))
+          (if (null? xs)
+              (if (= push-depth 0)
+                  (list #t 'ok)
+                  (list #f (list 'AXIOM-SEC-001 'unbalanced-stack-push-pop push-depth)))
+              (let ((inst (car xs)))
+                (if (not (and (pair? inst) (symbol? (car inst))))
+                    (list #f (list 'AXIOM-SEC-002 'malformed-instruction inst))
+                    (let* ((op (car inst))
+                           (kind (lir-sem-op-sym-kind op)))
+                      (cond
+                        ;; 1. Managed/GC dialect opcodes strictly forbidden in L_lir_core
+                        ((managed-dialect-opcode? op)
+                         (list #f (list 'AXIOM-SEC-002 'managed-dialect-opcode inst)))
+                        ;; 2. Instruction arity conformance
+                        ((not (%sec-arity-safe? inst))
+                         (list #f (list 'AXIOM-SEC-002 'invalid-lir-arity inst)))
+                        ;; 3. Direct jump target must be a known label (or explicitly whitelisted)
+                        ((eq? kind 'jump)
+                         (let ((tgt (if (pair? (cdr inst)) (cadr inst) #f)))
+                           (if (%sec-target-allowed? tgt labels allowed)
+                               (loop (cdr xs) push-depth)
+                               (list #f (list 'AXIOM-SEC-002 'unauthorized-jump-target inst)))))
+                        ;; 4. Branch targets must be known labels (or explicitly whitelisted)
+                        ((eq? kind 'branch)
+                         (let ((tgts (%sec-branch-targets inst)))
+                           (let tloop ((ts tgts))
+                             (if (null? ts)
+                                 (loop (cdr xs) push-depth)
+                                 (if (%sec-target-allowed? (car ts) labels allowed)
+                                     (tloop (cdr ts))
+                                     (list #f (list 'AXIOM-SEC-002 'unauthorized-branch-target inst)))))))
+                        ;; 5. Indirect jump/call ops forbidden unless target whitelisted
+                        ((memq op '(%call-indirect %jmp-indirect %br-indirect %call-closure))
+                         (let ((tgt (if (pair? (cdr inst)) (cadr inst) #f)))
+                           (if (and tgt (%sec-mem-contains? tgt allowed))
+                               (loop (cdr xs) push-depth)
+                               (list #f (list 'AXIOM-SEC-002 'unauthorized-indirect-call inst)))))
+                        ;; 6. Direct call must not take an unapproved register or memory operand
+                        ((memq op '(%call %direct-call %tailcall))
+                         (let ((tgt (if (pair? (cdr inst)) (cadr inst) #f)))
+                           (if (and (%sec-register-operand? tgt)
+                                    (not (%sec-mem-contains? tgt allowed)))
+                               (list #f (list 'AXIOM-SEC-002 'unauthorized-indirect-call inst))
+                               (loop (cdr xs) push-depth))))
+                        ;; 7. Stack push/pop balance tracking
+                        ((memq op '(%push %push64))
+                         (loop (cdr xs) (+ push-depth 1)))
+                        ((memq op '(%pop %pop64))
+                         (if (<= push-depth 0)
+                             (list #f (list 'AXIOM-SEC-001 'stack-underflow inst))
+                             (loop (cdr xs) (- push-depth 1))))
+                        ;; 8. Dynamic non-constant stack pointer mutation
+                        ((and (memq op '(%add %add64 %sub %sub64))
+                              (>= (length inst) 3)
+                              (%sec-stack-reg-sym? (cadr inst) stack-reg))
+                         (let ((delta (if (>= (length inst) 4) (cadddr inst) (caddr inst))))
+                           (if (integer? delta)
+                               (loop (cdr xs) push-depth)
+                               (list #f (list 'AXIOM-SEC-001 'dynamic-stack-adjust inst)))))
+                        ;; 9. Stack write bounds: disallow writes below -eff-frame or symbolic off
+                        (else
+                         (let ((waddr (%sec-extract-stack-write-addr inst)))
+                           (if (and waddr (%sec-stack-reg-sym? (car waddr) stack-reg))
+                               (let ((soff (%sec-signed-offset (cdr waddr))))
+                                 (if (and (integer? soff) (>= soff (- 0 eff-frame)))
+                                     (loop (cdr xs) push-depth)
+                                     (list #f (list 'AXIOM-SEC-001 'stack-oob-write inst))))
+                               (loop (cdr xs) push-depth)))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Constant-Time Non-Interference Checker (AXIOM-SEC-003 / CWE-208)
+;;; -----------------------------------------------------------------------
+
+(define (%sec-expr-depends-on-secret? expr secret-regs)
+  (cond
+    ((not (pair? expr)) #f)
+    ((and (eq? (car expr) 'sym-in) (pair? (cdr expr)))
+     (if (memq (cadr expr) secret-regs) #t #f))
+    (else
+     (or (%sec-expr-depends-on-secret? (car expr) secret-regs)
+         (%sec-expr-depends-on-secret? (cdr expr) secret-regs)))))
+
+(define (%sec-cmov-op? op)
+  (memq op '(%cmov %cmove %cmovne %cmovl %cmovle %cmovg %cmovge %cmovz %cmovnz %sel)))
+
+(define *sec-cond-tokens*
+  '(eq ne lt le gt ge ule ult uge ugt z nz e je jne))
+
+(define (%sec-sym-step st inst lemmas unary-facts fuel-box)
+  (if (and (pair? inst) (%sec-cmov-op? (car inst)) (>= (length inst) 3))
+      (if (not (%equiv-fuel-tick! fuel-box))
+          st
+          (let* ((op (car inst))
+                 (args (cdr inst))
+                 (dst (if (and (memq (car args) *sec-cond-tokens*) (pair? (cdr args)))
+                          (cadr args)
+                          (car args)))
+                 (sym-args (let loop ((xs args) (acc '()))
+                             (if (null? xs)
+                                 (reverse acc)
+                                 (let ((a (car xs)))
+                                   (if (memq a *sec-cond-tokens*)
+                                       (loop (cdr xs) (cons a acc))
+                                       (loop (cdr xs)
+                                             (cons (equiv-norm-expr (%sym-reg-ref st a #f)
+                                                                    lemmas unary-facts fuel-box)
+                                                   acc)))))))
+                 (flags-val (or (%sym-state-flags st) 'none))
+                 (cmov-val (list 'sym-cmov op flags-val sym-args)))
+            (list (%sym-reg-set (%sym-state-regs st) dst cmov-val)
+                  (%sym-state-mem st)
+                  (%sym-state-flags st)
+                  (%sym-state-path-cond st)
+                  (%sym-state-trace st))))
+      (proof-sym-step st inst lemmas unary-facts fuel-box)))
+
+(define (%sec-addr-expr st opnd)
+  (cond
+    ((and (pair? opnd) (eq? (car opnd) '%mem) (pair? (cdr opnd)))
+     (let* ((base (cadr opnd))
+            (off (if (pair? (cddr opnd)) (caddr opnd) 0))
+            (sbase (%sym-reg-ref st base #f))
+            (soff (if (integer? off) off (%sym-reg-ref st off #f))))
+       (list 'sym-addr sbase soff)))
+    ((and (pair? opnd) (eq? (car opnd) '%stack) (pair? (cdr opnd)))
+     (let ((off (cadr opnd)))
+       (list 'sym-addr '%stack (if (integer? off) off (%sym-reg-ref st off #f)))))
+    (else
+     (list 'sym-addr (%sym-reg-ref st opnd #f) 0))))
+
+(define (%sec-extract-mem-access-addrs st inst)
+  (let* ((op (car inst))
+         (kind (lir-sem-op-sym-kind op))
+         (argc (- (length inst) 1)))
+    (cond
+      ((and (eq? kind 'load) (>= argc 2))
+       (if (>= argc 3)
+           (let* ((sbase (%sym-reg-ref st (caddr inst) #f))
+                  (off (cadddr inst))
+                  (soff (if (integer? off) off (%sym-reg-ref st off #f))))
+             (list (list 'sym-addr sbase soff)))
+           (list (%sec-addr-expr st (caddr inst)))))
+      ((and (eq? kind 'store) (>= argc 2))
+       (if (>= argc 3)
+           (let* ((sbase (%sym-reg-ref st (cadr inst) #f))
+                  (off (caddr inst))
+                  (soff (if (integer? off) off (%sym-reg-ref st off #f))))
+             (list (list 'sym-addr sbase soff)))
+           (list (%sec-addr-expr st (cadr inst)))))
+      ((and (eq? kind 'copy) (>= argc 2))
+       (let ((dst (cadr inst))
+             (src (caddr inst)))
+         (append (if (and (pair? dst) (memq (car dst) '(%mem %stack)))
+                     (list (%sec-addr-expr st dst))
+                     '())
+                 (if (and (pair? src) (memq (car src) '(%mem %stack)))
+                     (list (%sec-addr-expr st src))
+                     '()))))
+      (else '()))))
+
+(define (%sec-branch-guard-expr st inst lemmas unary-facts fuel-box)
+  (let ((op (car inst)))
+    (cond
+      ((memq op '(%jump-if-false %jump-if))
+       (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))
+      ((%sym-state-flags st)
+       (equiv-norm-expr (%sym-state-flags st) lemmas unary-facts fuel-box))
+      ((eq? op '%jump-if-zero)
+       (if (>= (length inst) 3)
+           (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box)
+           (equiv-norm-expr (%sym-reg-ref st '%rax #f) lemmas unary-facts fuel-box)))
+      ((pair? (cdr inst))
+       (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))
+      (else #f))))
+
+(define (axiom-check-constant-time insts secret-regs lemmas unary-facts)
+  (if (or (null? secret-regs) (not (list? secret-regs)))
+      (list #t 'ok)
+      (let ((fuel-box (cons *proof-equiv-max-steps* '())))
+        (let exec ((xs insts) (st (proof-sym-init-state)) (visited '()) (depth 0))
+          (cond
+            ((<= (car fuel-box) 0)
+             (list #f (list 'AXIOM-SEC-003 'ct-budget-exceeded '() '())))
+            ((or (null? xs) (>= depth 32))
+             (list #t 'ok))
+            (else
+             (let* ((inst (car xs))
+                    (op (if (pair? inst) (car inst) #f))
+                    (kind (if op (lir-sem-op-sym-kind op) 'nop)))
+               (cond
+                 ((not op)
+                  (exec (cdr xs) st visited depth))
+                 ((eq? op '%label)
+                  (let ((lbl (cadr inst)))
+                    (if (member lbl visited)
+                        (list #t 'ok)
+                        (exec (cdr xs) st (cons lbl visited) depth))))
+                 ((eq? kind 'jump)
+                  (let ((tgt-lbl (cadr inst)))
+                    (if (member tgt-lbl visited)
+                        (list #t 'ok)
+                        (let ((tgt (axiom-cfg-find-label-tail insts tgt-lbl)))
+                          (if (not tgt)
+                              (list #t 'ok)
+                              (exec tgt st (cons tgt-lbl visited) (+ depth 1)))))))
+                 ((eq? kind 'ret)
+                  (list #t 'ok))
+                 ((eq? kind 'branch)
+                  (let ((guard-e (%sec-branch-guard-expr st inst lemmas unary-facts fuel-box)))
+                    (if (%sec-expr-depends-on-secret? guard-e secret-regs)
+                        (list #f (list 'AXIOM-SEC-003 'secret-branch guard-e inst))
+                        (let* ((tgts (%sec-branch-targets inst))
+                               (tr (let bchk ((ts tgts))
+                                     (if (null? ts)
+                                         (list #t 'ok)
+                                         (let ((lbl (car ts)))
+                                           (if (member lbl visited)
+                                               (bchk (cdr ts))
+                                               (let ((tail (axiom-cfg-find-label-tail insts lbl)))
+                                                 (if (not tail)
+                                                     (bchk (cdr ts))
+                                                     (let ((r (exec tail st (cons lbl visited) (+ depth 1))))
+                                                       (if (car r) (bchk (cdr ts)) r))))))))))
+                          (if (not (car tr))
+                              tr
+                              (exec (cdr xs) st visited (+ depth 1)))))))
+                 (else
+                  (let* ((addrs (%sec-extract-mem-access-addrs st inst))
+                         (bad-addr
+                          (let aloop ((as addrs))
+                            (if (null? as)
+                                #f
+                                (let ((na (equiv-norm-expr (car as) lemmas unary-facts fuel-box)))
+                                  (if (%sec-expr-depends-on-secret? na secret-regs)
+                                      na
+                                      (aloop (cdr as))))))))
+                    (if bad-addr
+                        (list #f (list 'AXIOM-SEC-003 'secret-mem-addr bad-addr inst))
+                        (exec (cdr xs)
+                              (%sec-sym-step st inst lemmas unary-facts fuel-box)
+                              visited
+                              depth))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Secret Annotation Extractor & Top-Level Security Gate
+;;; -----------------------------------------------------------------------
+
+(define (%sec-extract-from-list xs)
+  (let loop ((cur xs) (acc '()))
+    (if (null? cur)
+        (reverse acc)
+        (let ((item (car cur)))
+          (cond
+            ((and (pair? item) (memq (car item) '(:secret secret)))
+             (loop (cdr cur) (%sec-union-syms acc (cdr item))))
+            ((and (pair? item) (memq (car item) '(precondition :pre and)))
+             (loop (cdr cur) (%sec-union-syms acc (%sec-extract-from-list (cdr item)))))
+            (else (loop (cdr cur) acc)))))))
+
+(define (axiom-extract-secret-regs unary-facts cert)
+  (%sec-union-syms
+   (if (list? unary-facts) (%sec-extract-from-list unary-facts) '())
+   (if (and (list? cert) (pair? cert) (eq? (car cert) 'equiv-proof))
+       (%sec-extract-from-list (cdr cert))
+       '())))
+
+(define (%sec-resolve-abi obs-spec-or-regs frame-bytes)
+  (let ((spec (cond
+                ((symbol? obs-spec-or-regs) (lookup-obs-spec obs-spec-or-regs))
+                ((axiom-valid-obs-spec? obs-spec-or-regs) obs-spec-or-regs)
+                (else #f))))
+    (cond
+      (spec
+       (cons (obs-spec-stack-reg spec)
+             (if (and (integer? frame-bytes) (>= frame-bytes 0))
+                 frame-bytes
+                 (obs-spec-scratch-frame-bytes spec))))
+      (else
+       (cons '%rsp
+             (if (and (integer? frame-bytes) (>= frame-bytes 0))
+                 frame-bytes
+                 0))))))
+
+(define (axiom-security-check insts obs-spec-or-regs frame-bytes secret-regs unary-facts)
+  (let* ((abi (%sec-resolve-abi obs-spec-or-regs frame-bytes))
+         (stack-reg (car abi))
+         (eff-frame (cdr abi))
+         (safety-res (axiom-check-lir-safety insts stack-reg eff-frame '())))
+    (if (not (car safety-res))
+        safety-res
+        (let* ((extra-secrets (axiom-extract-secret-regs unary-facts #f))
+               (all-secrets (%sec-union-syms (if (list? secret-regs) secret-regs '())
+                                             extra-secrets)))
+          (axiom-check-constant-time insts all-secrets '() unary-facts)))))
+;;; =======================================================================
+;;; ULisp Axiom Minimal TCB Kernel: Equivalence Seal & Top-Level Entry
+;;; Conforms to DSN-33-46 §1.1, §3.1, §5.1 & Issue #1038 (Phase F1)
+;;; =======================================================================
+;;; Provides:
+;;;   - Exclusive SSOT ownership of unforgeable capability *proof-seal-cap*
+;;;   - Forged-seal AST defense (CWE-807)
+;;;   - Phase N1/N2 Meets hook boundary (axiom-meets-hook-register!)
+;;;   - Minimal TCB verification entrypoints:
+;;;       axiom-equiv-verify / axiom-equiv-verify-total / axiom-equiv-seal!
+;;;
+;;; TCB & Self-hosting constraints:
+;;;   - ZERO references to CLI, stats, define/total DSL, Lean4 export, file I/O
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+;;; Unforgeable capability object: identity verified strictly via eq? pointer equality.
+(define *proof-seal-cap* (make-vector 1 '%proof-seal-cap))
+
+(define *axiom-meets-hooks* (cons '() '()))
+
+(define (axiom-seal-cap-valid? cap)
+  (eq? cap *proof-seal-cap*))
+
+(define (proof-make-seal attrs expr)
+  (list '%proof-seal *proof-seal-cap* attrs expr))
+
+(define (proof-valid-seal? form)
+  (and (pair? form)
+       (eq? (car form) '%proof-seal)
+       (pair? (cdr form))
+       (eq? (cadr form) *proof-seal-cap*)
+       (pair? (cddr form))
+       (pair? (cdddr form))
+       (null? (cdr (cdddr form)))))
+
+(define (proof-seal-has-attr? form attr)
+  (and (proof-valid-seal? form)
+       (list? (caddr form))
+       (memq attr (caddr form))
+       #t))
+
+(define (proof-seal-inner form)
+  (if (and (pair? form) (pair? (cdr form)) (pair? (cddr form)) (pair? (cdddr form)))
+      (cadddr form)
+      form))
+
+;;; -----------------------------------------------------------------------
+;;; TCB Forged Seal / Attribute Boundary Scanner (CWE-807)
+;;; -----------------------------------------------------------------------
+
+(define *axiom-forged-attrs*
+  '(:equiv-verified :total-equiv :terminating :bounds-checked terminating bounds-checked))
+
+(define (axiom-forged-ast? form)
+  (let walk ((node form))
+    (if (not (pair? node))
+        (and (symbol? node) (memq node *axiom-forged-attrs*) #t)
+        (let ((head (car node)))
+          (cond
+            ((eq? head 'quote) #f)
+            ((eq? head '%proof-seal)
+             (if (proof-valid-seal? node)
+                 (walk (proof-seal-inner node))
+                 #t))
+            (else
+             (or (walk head) (walk (cdr node)))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Phase N1/N2 Meets Hook Boundary
+;;; -----------------------------------------------------------------------
+
+(define (axiom-meets-hooks-clear!)
+  (set-car! *axiom-meets-hooks* '()))
+
+(define (axiom-meets-hook-register! name proc)
+  (if (and (symbol? name) (procedure? proc))
+      (let* ((filtered (let loop ((xs (car *axiom-meets-hooks*)) (acc '()))
+                         (if (null? xs)
+                             (reverse acc)
+                             (if (eq? (caar xs) name)
+                                 (loop (cdr xs) acc)
+                                 (loop (cdr xs) (cons (car xs) acc)))))))
+        (set-car! *axiom-meets-hooks* (cons (cons name proc) filtered))
+        #t)
+      #f))
+
+(define (axiom-check-meets fn-name orig-insts opt-insts unary-facts)
+  (let loop ((hs (car *axiom-meets-hooks*)))
+    (if (null? hs)
+        (list #t 'ok)
+        (let* ((entry (car hs))
+               (name (car entry))
+               (proc (cdr entry))
+               (res (proc fn-name orig-insts opt-insts unary-facts)))
+          (if (or (eq? res #t) (and (pair? res) (eq? (car res) #t)))
+              (loop (cdr hs))
+              (list #f (list 'meets-failed name res)))))))
+
+;;; -----------------------------------------------------------------------
+;;; Sealed Object Minting (Only via Genuine *proof-seal-cap*)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-equiv-seal! cap-token attrs expr)
+  (if (not (axiom-seal-cap-valid? cap-token))
+      (list 'rejected 'unverified-seal 'PROOF-CWE-807)
+      (if (axiom-forged-ast? expr)
+          (list 'rejected 'forged-seal 'PROOF-CWE-807)
+          (proof-make-seal attrs expr))))
+
+;;; -----------------------------------------------------------------------
+;;; Pure TCB Verification Entrypoints (PartialEquiv & TotalEquiv)
+;;; -----------------------------------------------------------------------
+
+(define (%axiom-legacy-states-obseq? st1 st2 obs-regs norm-fn)
+  (let rloop ((rs obs-regs))
+    (if (null? rs)
+        (let ((m1 (norm-fn (%sym-state-mem st1)))
+              (m2 (norm-fn (%sym-state-mem st2))))
+          (if (not (equal? m1 m2))
+              (list #f (list 'mem-mismatch m1 m2))
+              (let ((t1 (%obs-norm-trace-events (%sym-state-trace st1) '(%c-call %syscall) norm-fn))
+                    (t2 (%obs-norm-trace-events (%sym-state-trace st2) '(%c-call %syscall) norm-fn)))
+                (if (equal? t1 t2)
+                    (list #t 'ok)
+                    (list #f (list 'trace-mismatch t1 t2))))))
+        (let* ((r (car rs))
+               (v1 (norm-fn (%sym-reg-ref st1 r #f)))
+               (v2 (norm-fn (%sym-reg-ref st2 r #f))))
+          (if (equal? v1 v2)
+              (rloop (cdr rs))
+              (list #f (list 'reg-mismatch r v1 v2)))))))
+
+(define (axiom-equiv-verify orig-insts opt-insts obs-spec-or-regs frame-bytes unary-facts)
+  (cond
+    ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+     (list 'rejected 'forged-seal 'PROOF-CWE-807))
+    ((and (symbol? obs-spec-or-regs) (not (lookup-obs-spec obs-spec-or-regs)))
+     (list 'rejected 'unknown-obs-spec obs-spec-or-regs))
+    ((and (not (symbol? obs-spec-or-regs))
+          (not (list? obs-spec-or-regs)))
+     (list 'rejected 'invalid-obs-spec obs-spec-or-regs))
+    ((and (list? obs-spec-or-regs)
+          (pair? obs-spec-or-regs)
+          (eq? (car obs-spec-or-regs) '%obs-spec)
+          (not (axiom-valid-obs-spec? obs-spec-or-regs)))
+     (list 'rejected 'invalid-obs-spec obs-spec-or-regs))
+    (else
+     (let* ((fuel-box (cons *proof-equiv-max-steps* '()))
+            (init-st (proof-sym-init-state))
+            (leaves1 (proof-sym-exec-cfg orig-insts init-st '() unary-facts fuel-box))
+            (leaves2 (proof-sym-exec-cfg opt-insts init-st '() unary-facts fuel-box))
+            (use-obs-spec? (or (symbol? obs-spec-or-regs)
+                               (axiom-valid-obs-spec? obs-spec-or-regs)))
+            (norm-fn (lambda (e) (equiv-norm-expr e '() unary-facts fuel-box))))
+       (cond
+         ((<= (car fuel-box) 0)
+          (list 'rejected 'budget-exceeded '()))
+         ((not (= (length leaves1) (length leaves2)))
+          (list 'rejected 'path-mismatch (list 'path-count-mismatch (length leaves1) (length leaves2))))
+         (else
+          (let ploop ((l1 leaves1) (l2 leaves2))
+            (if (null? l1)
+                (let* ((sec-regs (axiom-extract-secret-regs unary-facts #f))
+                       (sec-res (axiom-security-check opt-insts obs-spec-or-regs frame-bytes sec-regs unary-facts)))
+                  (if (car sec-res)
+                      (list 'proved *proof-seal-cap* 'PartialEquiv)
+                      (list 'rejected 'security-violation (cadr sec-res))))
+                (let* ((pc1 (caar l1)) (st1 (cadar l1))
+                       (pc2 (caar l2)) (st2 (cadar l2)))
+                  (if (not (equal? pc1 pc2))
+                      (list 'rejected 'path-cond-mismatch (list 'path-cond-mismatch pc1 pc2))
+                      (let ((eqr (if use-obs-spec?
+                                     (obs-spec-check-states obs-spec-or-regs st1 st2 frame-bytes norm-fn
+                                                            %sym-reg-ref %sym-state-mem %sym-state-trace)
+                                     (%axiom-legacy-states-obseq? st1 st2 obs-spec-or-regs norm-fn))))
+                        (if (car eqr)
+                            (ploop (cdr l1) (cdr l2))
+                            (let* ((detail (cadr eqr))
+                                   (reason (if (and (pair? detail)
+                                                    (memq (car detail) '(unknown-obs-spec invalid-obs-spec)))
+                                               (car detail)
+                                               'obs-mismatch)))
+                              (list 'rejected reason detail))))))))))))))
+
+(define (%axiom-insts-arity-safe? insts)
+  (let chk ((xs insts))
+    (if (null? xs)
+        #t
+        (let ((inst (car xs)))
+          (if (pair? inst)
+              (if (%sec-arity-safe? inst)
+                  (chk (cdr xs))
+                  #f)
+              (chk (cdr xs)))))))
+
+(define (axiom-equiv-verify-total fn-name orig-insts opt-insts obs-spec-or-regs frame-bytes cert unary-facts)
+  (cond
+    ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+     (list 'rejected 'forged-seal 'PROOF-CWE-807))
+    ((not (%axiom-insts-arity-safe? opt-insts))
+     (list 'rejected 'unsafe-lir-arity opt-insts))
+    (else
+     (let* ((sec-regs (axiom-extract-secret-regs unary-facts cert))
+            (sec-res (axiom-security-check opt-insts obs-spec-or-regs frame-bytes sec-regs unary-facts)))
+       (if (not (car sec-res))
+           (list 'rejected 'security-violation (cadr sec-res))
+           (let* ((has-loop? (or (%equiv-has-backedge? orig-insts)
+                                 (%equiv-has-backedge? opt-insts)))
+                  (trace-prefix-mode?
+                   (and (pair? cert)
+                        (eq? (car cert) 'equiv-proof)
+                        (let ((p (parse-equiv-proof-v2 cert)))
+                          (and p (eq? (list-ref p 8) 'trace-prefix)))))
+                  (term-ok? (or (not has-loop?)
+                                trace-prefix-mode?
+                                (proof-fn-terminating-sealed? fn-name)
+                                (and (pair? cert) (memq (car cert) '(define-equiv-certificate equiv-proof))))))
+             (if (not term-ok?)
+                 (list 'rejected 'unproved-termination fn-name)
+                 (let ((meets-res (axiom-check-meets fn-name orig-insts opt-insts unary-facts)))
+                   (if (not (car meets-res))
+                       (list 'rejected 'meets-failed (cadr meets-res))
+                       (let ((eq-res (cond
+                                       (trace-prefix-mode?
+                                        (axiom-verify-trace-prefix-simulation cert orig-insts opt-insts unary-facts))
+                                       ((and (pair? cert) (eq? (car cert) 'equiv-proof))
+                                        (axiom-verify-simulation cert orig-insts opt-insts unary-facts))
+                                       ((and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
+                                        (proof-verify-equiv-certificate cert orig-insts opt-insts unary-facts))
+                                       (else
+                                        (axiom-equiv-verify orig-insts opt-insts obs-spec-or-regs frame-bytes unary-facts)))))
+                         (if (and (pair? eq-res) (eq? (car eq-res) 'proved) (eq? (cadr eq-res) *proof-seal-cap*))
+                             (let ((seal-attrs (cond
+                                                 ((eq? (caddr eq-res) 'CompositionalRegionEquiv)
+                                                  '(:total-equiv :compositional-regions :equiv-verified))
+                                                 ((eq? (caddr eq-res) 'TracePrefixSimulation)
+                                                  '(:trace-sim-verified :simulation-equiv :equiv-verified))
+                                                 (else '(:total-equiv :equiv-verified)))))
+                               (list 'proved *proof-seal-cap* (if trace-prefix-mode? 'TracePrefixSimulation 'TotalEquiv)
+                                     (axiom-equiv-seal! *proof-seal-cap* seal-attrs opt-insts)))
+                             eq-res)))))))))))
+
+
+;;; -----------------------------------------------------------------------
+;;; Strict equiv_of_meets Composition (Phase N2 / Issue #1045)
+;;; Meets(c_L) /\ Meets(c_R) /\ PartialEquiv(c_L, c_R) /\ (P_L => P_R) => TotalEquiv
+;;; -----------------------------------------------------------------------
+
+(define (%axiom-reg-sym? s)
+  (and (symbol? s)
+       (or (memq s '(x0 x1 x2 x3 x4 x5 x6 x7 sp lr fp))
+           (let ((str (symbol->string s)))
+             (and (> (string-length str) 1)
+                  (char=? (string-ref str 0) #\%))))))
+
+(define (%axiom-norm-pre-formula f)
+  (cond
+    ((%axiom-reg-sym? f) (list 'sym-in f))
+    ((not (pair? f)) f)
+    ((eq? (car f) 'sym-in) f)
+    (else (cons (car f) (map %axiom-norm-pre-formula (cdr f))))))
+
+(define (%axiom-flatten-assumptions pre)
+  (cond
+    ((or (eq? pre #t) (null? pre)) '())
+    ((and (pair? pre) (eq? (car pre) 'and))
+     (let loop ((xs (cdr pre)) (acc '()))
+       (if (null? xs)
+           acc
+           (loop (cdr xs) (append acc (%axiom-flatten-assumptions (car xs)))))))
+    (else (list (%axiom-norm-pre-formula pre)))))
+
+(define (%axiom-check-pre-implication pre-L pre-R)
+  (cond
+    ((or (eq? pre-R #t) (null? pre-R))
+     (list 'valid 'trivial-pre-r))
+    ((equal? pre-L pre-R)
+     (list 'valid 'identical-pre))
+    (else
+     (let* ((assumps (%axiom-flatten-assumptions pre-L))
+            (goal (%axiom-norm-pre-formula pre-R)))
+       (axiom-bv-check-formula assumps goal)))))
+
+(define (axiom-equiv-of-meets-verify fn-name orig-insts opt-insts contract-L contract-R obs-spec frame-bytes cert)
+  (let ((ml (axiom-check-lir-meets fn-name orig-insts contract-L '())))
+    (if (not (car ml))
+        (list 'rejected 'meets-left-failed (cadr ml))
+        (let ((mr (axiom-check-lir-meets fn-name opt-insts contract-R '())))
+          (if (not (car mr))
+              (list 'rejected 'meets-right-failed (cadr mr))
+              (let ((pre-sat (axiom-check-precondition-sat (lir-contract-pre contract-L))))
+                (if (not (car pre-sat))
+                    (list 'rejected 'vacuous-precondition (lir-contract-pre contract-L))
+                    (let ((imp (%axiom-check-pre-implication
+                                (lir-contract-pre contract-L)
+                                (lir-contract-pre contract-R))))
+                      (if (not (and (pair? imp) (eq? (car imp) 'valid)))
+                          (list 'rejected 'precondition-strengthened imp)
+                          (let* ((cap-facts (append (axiom-contract->unary-facts contract-L)
+                                                    (axiom-contract->unary-facts contract-R)))
+                                 (eq-res (axiom-equiv-verify-total
+                                          fn-name orig-insts opt-insts obs-spec frame-bytes cert cap-facts)))
+                            (if (and (pair? eq-res)
+                                     (eq? (car eq-res) 'proved)
+                                     (axiom-seal-cap-valid? (cadr eq-res)))
+                                (list 'proved
+                                      *proof-seal-cap*
+                                      'EquivOfMeets
+                                      (axiom-equiv-seal! *proof-seal-cap*
+                                                         '(:total-equiv :equiv-of-meets :equiv-verified)
+                                                         opt-insts))
+                                eq-res)))))))))))
+;;; =======================================================================
+;;; ULisp Axiom 4-Stage Proof Audit Protocol
+;;; Conforms to DSN-33-46 §5.2 & Issue #1059 (Phase V4-2)
+;;; =======================================================================
+;;; Provides multi-layer defense against verifier bugs, unproved lemmas,
+;;; vacuous preconditions (False => anything), and notation spoofing:
+;;;   - Stage 1 (--audit-axioms): Transitive dependency & lemma re-check
+;;;   - Stage 2 (--fresh): Clean-state independent re-verification + Lean4 guard
+;;;   - Stage 3 (Vacuous Truth SAT & pp.all): LRAT precondition SAT check +
+;;;     fully expanded canonical theorem S-expression dump
+;;;   - Stage 4 (Model Boundary): Explicit verified vs trusted external boundary
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *axiom-audit-forbidden-syms*
+  '(sorry admit :assume assume :unproved unproved axiom native-decide))
+
+(define *axiom-audit-mem-preds*
+  '(non-overlapping? non-overlapping disjoint-range disjoint-base valid-ptr aligned))
+
+(register-sast-rule! 'AXIOM-AUDIT-UNPROVED "CWE-345" "Unproved lemma or assumption in proof bundle" "docs/designs/DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md")
+(register-sast-rule! 'AXIOM-VACUOUS-PRECOND "CWE-345" "Unsatisfiable vacuous precondition in equivalence proof" "docs/designs/DSN-33-46-ulisp_embedded_proof_verifier_and_relational_equivalence_architecture.md")
+
+(define (%audit-emit-diagnostic! code cwe ast-form message help-str fix-hint)
+  (let* ((sp (make-source-span (current-source-file) 1 1 1 1 #f 0))
+         (diag (make-diagnostic 'error code sp message)))
+    (if (and (string? help-str) (> (string-length help-str) 0))
+        (diagnostic-add-help! diag help-str))
+    (if ast-form
+        (diagnostic-set-ast-path! diag ast-form))
+    (if fix-hint
+        (diagnostic-set-fix-hint! diag fix-hint))
+    (report-diagnostic diag)
+    #f))
+
+;;; -----------------------------------------------------------------------
+;;; Stage 1: Transitive Axiom & Lemma Dependency Auditor (--audit-axioms)
+;;; -----------------------------------------------------------------------
+
+(define (%audit-scan-forbidden form)
+  (let ((acc-box (cons '() '())))
+    (let walk ((node form))
+      (cond
+        ((symbol? node)
+         (if (memq node *axiom-audit-forbidden-syms*)
+             (set-car! acc-box (cons node (car acc-box)))))
+        ((pair? node)
+         (if (not (eq? (car node) 'quote))
+             (begin
+               (walk (car node))
+               (walk (cdr node)))))))
+    (reverse (car acc-box))))
+
+(define (%audit-collect-external-calls insts side)
+  (if (not (list? insts))
+      '()
+      (let loop ((xs insts) (acc '()))
+        (if (null? xs)
+            (reverse acc)
+            (let ((inst (car xs)))
+              (if (and (pair? inst) (memq (car inst) '(%c-call %syscall)))
+                  (loop (cdr xs) (cons (list side inst) acc))
+                  (loop (cdr xs) acc)))))))
+
+(define (%audit-norm-reg-sym sym)
+  (if (not (symbol? sym))
+      sym
+      (if (memq sym '(x0 x1 x2 x3 x4 x5 x6 x7 sp lr fp))
+          (list 'sym-in sym)
+          (let ((s (symbol->string sym)))
+            (if (and (> (string-length s) 1) (char=? (string-ref s 0) #\%))
+                (list 'sym-in sym)
+                sym)))))
+
+(define (%audit-norm-bv-expr e)
+  (cond
+    ((integer? e) e)
+    ((symbol? e) (%audit-norm-reg-sym e))
+    ((not (pair? e)) e)
+    ((eq? (car e) 'sym-in) e)
+    ((eq? (car e) 'quote) e)
+    (else (cons (car e) (map %audit-norm-bv-expr (cdr e))))))
+
+(define (%audit-extract-raw-lemmas proof-form)
+  (cond
+    ((not (pair? proof-form)) '())
+    ((eq? (car proof-form) 'equiv-proof)
+     (let ((parsed (parse-equiv-proof-v2 proof-form)))
+       (if parsed
+           (list-ref parsed 4)
+           (let ((raw-lem (%sim-clause (cdr proof-form) 'lemmas)))
+             (if raw-lem raw-lem '())))))
+    ((eq? (car proof-form) 'define-equiv-certificate)
+     (let ((lf (assq ':lemmas (cddr proof-form))))
+       (if (and lf (pair? (cdr lf))) (cadr lf) '())))
+    ((eq? (car proof-form) 'equiv-bundle)
+     (let* ((fields (cdr proof-form))
+            (cert-f (assq ':cert fields))
+            (lem-f (assq ':lemmas fields))
+            (cert-lems (if (and cert-f (pair? (cdr cert-f)))
+                           (%audit-extract-raw-lemmas (cadr cert-f))
+                           '()))
+            (top-lems (if (and lem-f (pair? (cdr lem-f))) (cadr lem-f) '())))
+       (append top-lems cert-lems)))
+    ((list? proof-form) proof-form)
+    (else '())))
+
+(define (%audit-verify-single-lemma lem)
+  (cond
+    ((proof-valid-seal? lem)
+     (list #t 'sealed lem))
+    ((not (null? (%audit-scan-forbidden lem)))
+     (list #f 'forbidden-marker (%audit-scan-forbidden lem) lem))
+    ((and (pair? lem) (eq? (car lem) 'define-rewrite-lemma))
+     (let* ((body (cdr lem))
+            (lhs (cond ((= (length body) 3) (cadr body))
+                       ((= (length body) 2) (car body))
+                       (else #f)))
+            (rhs (cond ((= (length body) 3) (caddr body))
+                       ((= (length body) 2) (cadr body))
+                       (else #f)))
+            (name (if (= (length body) 3) (car body) 'rewrite-lemma)))
+       (if (not (and lhs rhs))
+           (list #f 'malformed-lemma lem)
+           (let ((res (axiom-bv-check-formula '()
+                                              (list '= (%audit-norm-bv-expr lhs)
+                                                       (%audit-norm-bv-expr rhs)))))
+             (if (and (pair? res) (eq? (car res) 'valid))
+                 (list #t name)
+                 (list #f 'unproved-lemma name res))))))
+    ((and (pair? lem) (= (length lem) 3) (symbol? (car lem)))
+     (let* ((name (car lem))
+            (lhs (%audit-norm-bv-expr (cadr lem)))
+            (rhs (%audit-norm-bv-expr (caddr lem)))
+            (res (axiom-bv-check-formula '() (list '= lhs rhs))))
+       (if (and (pair? res) (eq? (car res) 'valid))
+           (list #t name)
+           (list #f 'unproved-lemma name res))))
+    ((and (pair? lem) (= (length lem) 2) (symbol? (car lem))
+          (pair? (cadr lem)) (eq? (caadr lem) 'forall)
+          (= (length (cadr lem)) 3)
+          (pair? (caddr (cadr lem))) (eq? (car (caddr (cadr lem))) '=))
+     (let* ((name (car lem))
+            (eqf (caddr (cadr lem)))
+            (lhs (%audit-norm-bv-expr (cadr eqf)))
+            (rhs (%audit-norm-bv-expr (caddr eqf)))
+            (res (axiom-bv-check-formula '() (list '= lhs rhs))))
+       (if (and (pair? res) (eq? (car res) 'valid))
+           (list #t name)
+           (list #f 'unproved-lemma name res))))
+    (else
+     (list #f 'unrecognized-lemma lem))))
+
+(define (axiom-audit-dependencies proof-form orig-insts opt-insts)
+  (let* ((lemmas (%audit-extract-raw-lemmas proof-form))
+         (forbidden (append (%audit-scan-forbidden proof-form)
+                            (append (%audit-scan-forbidden orig-insts)
+                                    (%audit-scan-forbidden opt-insts))))
+         (ext-calls (append (%audit-collect-external-calls orig-insts 'orig)
+                            (%audit-collect-external-calls opt-insts 'opt)))
+         (ver-box (cons '() '()))
+         (unp-box (cons '() '())))
+    (let loop ((ls lemmas))
+      (if (pair? ls)
+          (let ((chk (%audit-verify-single-lemma (car ls))))
+            (if (car chk)
+                (set-car! ver-box (cons (cadr chk) (car ver-box)))
+                (set-car! unp-box (cons chk (car unp-box))))
+            (loop (cdr ls)))))
+    (let* ((verified (reverse (car ver-box)))
+           (unproved (reverse (car unp-box)))
+           (ok? (and (null? unproved) (null? forbidden)))
+           (report (list 'axiom-audit-report
+                         (list 'status (if ok? 'pass 'rejected))
+                         (list 'verified-lemmas verified)
+                         (list 'unproved-lemmas unproved)
+                         (list 'forbidden-markers forbidden)
+                         (list 'external-assumptions ext-calls)
+                         (list 'trusted-axioms '(lir-semantics-ssot lrat-checker-tcb)))))
+      (if (not ok?)
+          (%audit-emit-diagnostic!
+           'AXIOM-AUDIT-UNPROVED
+           "CWE-345"
+           '(axiom audit dependencies)
+           "Unproved rewrite lemma, sorry/admit marker, or unverified axiom detected during --audit-axioms"
+           "Prove all rewrite lemmas in 64-bit BV+LRAT or remove sorry/admit/:assume markers."
+           report))
+      report)))
+
+(define (axiom-audit-passed? report)
+  (and (pair? report)
+       (eq? (car report) 'axiom-audit-report)
+       (let ((st (assq 'status (cdr report))))
+         (and st (pair? (cdr st)) (eq? (cadr st) 'pass)))))
+
+;;; -----------------------------------------------------------------------
+;;; Stage 3: Vacuous Truth SAT Check & pp.all Canonical Theorem Dump
+;;; -----------------------------------------------------------------------
+
+(define (%audit-extract-bv-conjuncts pre-form)
+  (cond
+    ((or (eq? pre-form #t) (null? pre-form)) '())
+    ((eq? pre-form #f) (list #f))
+    ((not (pair? pre-form)) (list (%audit-norm-bv-expr pre-form)))
+    ((eq? (car pre-form) 'and)
+     (let loop ((xs (cdr pre-form)) (acc '()))
+       (if (null? xs)
+           acc
+           (loop (cdr xs) (append acc (%audit-extract-bv-conjuncts (car xs)))))))
+    ((memq (car pre-form) *axiom-audit-mem-preds*)
+     '())
+    (else
+     (list (%audit-norm-bv-expr pre-form)))))
+
+(define (axiom-check-precondition-sat pre-form)
+  (cond
+    ((or (eq? pre-form #t) (null? pre-form))
+     (list #t 'trivial-sat))
+    ((eq? pre-form #f)
+     (%audit-emit-diagnostic!
+      'AXIOM-VACUOUS-PRECOND
+      "CWE-345"
+      '(axiom precondition sat)
+      "Contradictory precondition (#f) yields vacuous equivalence proof"
+      "Replace unsatisfiable precondition with a satisfiable state constraint."
+      pre-form)
+     (list #f 'vacuous-precondition #f))
+    (else
+     (let ((conjs (%audit-extract-bv-conjuncts pre-form)))
+       (if (null? conjs)
+           (list #t 'mem-only-sat)
+           ;; Precondition P is vacuous iff (P => #f) is LRAT-verified valid!
+           (let ((res (axiom-bv-check-formula conjs #f)))
+             (cond
+               ((and (pair? res) (eq? (car res) 'valid))
+                (%audit-emit-diagnostic!
+                 'AXIOM-VACUOUS-PRECOND
+                 "CWE-345"
+                 '(axiom precondition sat)
+                 "Unsatisfiable precondition detected (vacuous truth: False => anything)"
+                 "Fix conflicting bounds/equalities in precondition so at least one 64-bit state satisfies it."
+                 pre-form)
+                (list #f 'vacuous-precondition pre-form))
+               ((and (pair? res) (eq? (car res) 'invalid))
+                (list #t 'precondition-sat (cadr res)))
+               (else
+                (list #t 'precondition-unrefuted res)))))))))
+
+(define (axiom-dump-expanded-theorem fn-name proof-form orig-insts opt-insts obs-spec-or-regs)
+  (let* ((parsed (if (and (pair? proof-form) (eq? (car proof-form) 'equiv-proof))
+                     (parse-equiv-proof-v2 proof-form)
+                     #f))
+         (raw-pre (if parsed (list-ref parsed 2) #t))
+         (expanded-pre (%audit-norm-bv-expr raw-pre))
+         (raw-spec (cond
+                     (parsed (list-ref parsed 5))
+                     ((symbol? obs-spec-or-regs)
+                      (let ((hit (lookup-obs-spec obs-spec-or-regs)))
+                        (if hit hit obs-spec-or-regs)))
+                     (else obs-spec-or-regs)))
+         (expanded-mps (if parsed (list-ref parsed 3) '()))
+         (expanded-regions (if (and parsed (>= (length parsed) 8)) (list-ref parsed 7) '()))
+         (fuel1 (cons *proof-equiv-max-steps* '()))
+         (fuel2 (cons *proof-equiv-max-steps* '()))
+         (st1 (proof-sym-exec-block orig-insts (proof-sym-init-state) '() '() fuel1))
+         (st2 (proof-sym-exec-block opt-insts (proof-sym-init-state) '() '() fuel2))
+         (obs-regs (cond
+                     ((axiom-valid-obs-spec? raw-spec)
+                      (append (obs-spec-outs raw-spec) (obs-spec-callee-saved raw-spec)))
+                     ((list? raw-spec) raw-spec)
+                     (else '(%ret))))
+         (orig-outs (map (lambda (r) (list r (%sym-reg-ref st1 r #f))) obs-regs))
+         (opt-outs  (map (lambda (r) (list r (%sym-reg-ref st2 r #f))) obs-regs)))
+    (list 'theorem-pp-all
+          (list 'fn fn-name)
+          (list 'bitwidth 64)
+          (list 'precondition expanded-pre)
+          (list 'obs-spec raw-spec)
+          (list 'matching-points expanded-mps)
+          (list 'regions expanded-regions)
+          (list 'orig-output orig-outs)
+          (list 'opt-output opt-outs))))
+
+;;; -----------------------------------------------------------------------
+;;; Stage 2: Clean-State Independent Re-Verification (--fresh)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-with-fresh-audit-state thunk)
+  (let ((saved-search (car *axiom-bv-search-proc*))
+        (saved-conflicts (axiom-bv-max-conflicts))
+        (saved-lrat-steps (lrat-max-steps)))
+    (axiom-bv-reset-search-proc!)
+    (axiom-bv-set-max-conflicts! 4096)
+    (lrat-set-max-steps! 262144)
+    (let ((res (thunk)))
+      (axiom-bv-set-search-proc! saved-search)
+      (axiom-bv-set-max-conflicts! saved-conflicts)
+      (lrat-set-max-steps! saved-lrat-steps)
+      res)))
+
+(define (axiom-verify-fresh fn-name orig-insts opt-insts obs-spec-or-regs frame-bytes cert unary-facts)
+  (axiom-with-fresh-audit-state
+   (lambda ()
+     (let ((audit-rep (axiom-audit-dependencies (if cert cert '()) orig-insts opt-insts)))
+       (if (not (axiom-audit-passed? audit-rep))
+           (list 'rejected 'audit-unproved-lemma audit-rep)
+           (let* ((pre-form (if (and (pair? cert) (eq? (car cert) 'equiv-proof))
+                                (let ((p (parse-equiv-proof-v2 cert)))
+                                  (if p (list-ref p 2) #t))
+                                #t))
+                  (sat-res (axiom-check-precondition-sat pre-form)))
+             (if (not (car sat-res))
+                 (list 'rejected 'vacuous-precondition pre-form)
+                 (axiom-equiv-verify-total fn-name orig-insts opt-insts obs-spec-or-regs frame-bytes cert unary-facts))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Stage 4: Explicit Model Boundary & Differential Oracle Link
+;;; -----------------------------------------------------------------------
+
+(define (axiom-model-boundary-report)
+  (list 'axiom-model-boundary
+        (list 'verified-scope
+              '(lir-core-semantics-preservation
+                total-and-simulation-equivalence
+                compositional-region-splitting
+                lrat-verified-64bit-bitvector-implication
+                precondition-sat-non-vacuity
+                abi-stack-and-constant-time-security
+                elf-text-binary-matching))
+        (list 'out-of-scope-trusted-boundary
+              '(host-os-kernel-and-syscalls
+                physical-cpu-microarchitecture-speculation
+                external-assembler-and-linker-when-used
+                frontend-c99-and-scheme-parser
+                explicit-undefined-behavior-inputs))
+        (list 'continuous-monitoring
+              '(dsn-33-45-four-layer-differential-oracle
+                lir-vm-emi-and-csmith-differential-testing))))
+;;; =======================================================================
+;;; ULisp Axiom Phase F6: Profiler-Driven Verified LIR Patch Application
+;;; Conforms to DSN-33-46 §4, §6 & Issue #1043
+;;; =======================================================================
+;;; Provides:
+;;;   - axiom-valid-patch-bundle-form? (CWE-20 S-expr schema validation)
+;;;   - axiom-verify-and-seal-patch-bundle (5-stage verification &
+;;;     *proof-seal-cap* + :equiv-verified sealing gate)
+;;;   - axiom-apply-patch-list-checked / axiom-apply-verified-patches
+;;;     (Pass 133+ fail-closed replacement requiring valid seal,
+;;;      :equiv-verified attribute, and exact original IR structural match)
+;;;   - axiom-extract-hot-lir-functions (Hot LIR function S-expr extractor)
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *axiom-verified-patches* (cons '() '()))
+(define *axiom-patch-prefilter-hook* (cons #f '()))
+(define *axiom-benchmark-gate-config* (cons #f '()))
+(define *axiom-last-benchmark-report* (cons #f '()))
+
+(define (axiom-reset-verified-patches!)
+  (set-car! *axiom-verified-patches* '()))
+
+(define (axiom-reset-benchmark-gate!)
+  (set-car! *axiom-benchmark-gate-config* #f)
+  (set-car! *axiom-last-benchmark-report* #f))
+
+;;; -----------------------------------------------------------------------
+;;; 1b. Stage 5b: Statistical Hardware Benchmark Significance Gate (#1062)
+;;; -----------------------------------------------------------------------
+
+(define (%pa-pos-num-list? xs)
+  (and (list? xs)
+       (pair? xs)
+       (let loop ((cur xs))
+         (or (null? cur)
+             (and (number? (car cur))
+                  (> (car cur) 0)
+                  (loop (cdr cur)))))))
+
+(define (%pa-insert-sorted-num x xs)
+  (if (or (null? xs) (<= x (car xs)))
+      (cons x xs)
+      (cons (car xs) (%pa-insert-sorted-num x (cdr xs)))))
+
+(define (%pa-sort-nums xs)
+  (let loop ((rem xs) (acc '()))
+    (if (null? rem)
+        acc
+        (loop (cdr rem) (%pa-insert-sorted-num (car rem) acc)))))
+
+(define (%pa-median-num xs)
+  (let* ((s (%pa-sort-nums xs))
+         (n (length s))
+         (mid (quotient n 2)))
+    (if (= (modulo n 2) 1)
+        (list-ref s mid)
+        (/ (+ (list-ref s (- mid 1)) (list-ref s mid)) 2))))
+
+(define (%pa-mean-num xs)
+  (let ((n (length xs)))
+    (let loop ((cur xs) (sum 0))
+      (if (null? cur)
+          (/ sum n)
+          (loop (cdr cur) (+ sum (car cur)))))))
+
+(define (%pa-sample-var xs mean-val)
+  (let ((n (length xs)))
+    (if (<= n 1)
+        0
+        (let loop ((cur xs) (acc 0))
+          (if (null? cur)
+              (/ acc (- n 1))
+              (let ((d (- (car cur) mean-val)))
+                (loop (cdr cur) (+ acc (* d d)))))))))
+
+(define (axiom-evaluate-benchmark-gate fn baseline-samples candidate-samples min-samples min-speedup-pct min-t-stat)
+  (let* ((eff-min-n (if (and (integer? min-samples) (>= min-samples 5)) min-samples 5))
+         (eff-speedup (if (and (number? min-speedup-pct) (>= min-speedup-pct 0)) min-speedup-pct 2))
+         (eff-t (if (and (number? min-t-stat) (>= min-t-stat 0)) min-t-stat 2)))
+    (cond
+      ((or (not (%pa-pos-num-list? baseline-samples))
+           (not (%pa-pos-num-list? candidate-samples)))
+       (list 'rejected 'benchmark-invalid-samples fn baseline-samples candidate-samples))
+      ((or (< (length baseline-samples) eff-min-n)
+           (< (length candidate-samples) eff-min-n))
+       (list 'rejected 'benchmark-insufficient-samples fn
+             (list 'baseline-n (length baseline-samples) 'candidate-n (length candidate-samples) 'required eff-min-n)))
+      (else
+       (let* ((nb (length baseline-samples))
+              (nc (length candidate-samples))
+              (mean-b (%pa-mean-num baseline-samples))
+              (mean-c (%pa-mean-num candidate-samples))
+              (med-b (%pa-median-num baseline-samples))
+              (med-c (%pa-median-num candidate-samples))
+              (var-b (%pa-sample-var baseline-samples mean-b))
+              (var-c (%pa-sample-var candidate-samples mean-c))
+              (se-sq (+ (/ var-b nb) (/ var-c nc)))
+              (diff (- mean-b mean-c))
+              (speedup-pct (* 100 (/ diff mean-b)))
+              (t-sq (if (> se-sq 0) (/ (* diff diff) se-sq) 999999))
+              (t-req-sq (* eff-t eff-t))
+              (metrics (list 'fn fn
+                             'speedup-pct speedup-pct
+                             't-sq t-sq
+                             'mean-base mean-b
+                             'mean-cand mean-c
+                             'median-base med-b
+                             'median-cand med-c)))
+         (set-car! *axiom-last-benchmark-report* metrics)
+         (cond
+           ((<= diff 0)
+            (list 'rejected 'benchmark-regression fn metrics))
+           ((< (* 100 diff) (* eff-speedup mean-b))
+            (list 'rejected 'benchmark-below-threshold fn metrics))
+           ((and (> se-sq 0) (< t-sq t-req-sq))
+            (list 'rejected 'benchmark-not-significant fn metrics))
+           (else
+            (list 'accepted metrics))))))))
+
+(define (axiom-register-benchmark-gate! cfg)
+  (if (not cfg)
+      (begin (set-car! *axiom-benchmark-gate-config* #f) #t)
+      (if (not (and (list? cfg) (pair? cfg) (memq (car cfg) '(benchmark-gate benchmark-policy))))
+          #f
+          (let* ((fields (cdr cfg))
+                 (ms-f (%pa-field fields 'min-samples))
+                 (sp-f (%pa-field fields 'min-speedup-pct))
+                 (ts-f (%pa-field fields 'min-t-stat))
+                 (sm-f (%pa-field fields 'samples))
+                 (min-n (if (and ms-f (integer? (cadr ms-f)) (>= (cadr ms-f) 5)) (cadr ms-f) 5))
+                 (min-sp (if (and sp-f (number? (cadr sp-f)) (>= (cadr sp-f) 0)) (cadr sp-f) 2))
+                 (min-t (if (and ts-f (number? (cadr ts-f)) (>= (cadr ts-f) 0)) (cadr ts-f) 2))
+                 (samples (if (and sm-f (list? (cadr sm-f))) (cadr sm-f) '())))
+            (set-car! *axiom-benchmark-gate-config* (list min-n min-sp min-t samples))
+            #t))))
+
+(define (%pa-safe-bench-path? path)
+  (and (string? path)
+       (> (string-length path) 0)
+       (sbi-safe-dep-path? path)
+       (diagnostic-safe-output-path? path)
+       (let ((len (string-length path)))
+         (let loop ((i 0))
+           (if (>= i len)
+               #t
+               (let ((ch (string-ref path i)))
+                 (if (or (char=? ch #\;)
+                         (char=? ch #\|)
+                         (char=? ch #\&)
+                         (char=? ch #\`)
+                         (char=? ch #\$)
+                         (char=? ch #\<)
+                         (char=? ch #\>)
+                         (char=? ch #\*))
+                     #f
+                     (loop (+ i 1)))))))))
+
+(define (axiom-load-benchmark-gate-file! path)
+  (if (not (%pa-safe-bench-path? path))
+      (list 'rejected 'AXIOM-BENCH-PATH path)
+      (if (not (file-exists? path))
+          (list 'rejected 'AXIOM-BENCH-MISSING path)
+          (let ((p (open-input-file path)))
+            (if (not p)
+                (list 'rejected 'AXIOM-BENCH-IO path)
+                (let ((form (read p)))
+                  (close-input-port p)
+                  (if (axiom-register-benchmark-gate! form)
+                      (list 'loaded path)
+                      (list 'rejected 'AXIOM-BENCH-SCHEMA form))))))))
+
+(define (%pa-lookup-bench-samples fn fields cfg-samples)
+  (let ((inline-f (%pa-field fields 'benchmark-samples)))
+    (if (and inline-f (list? (cadr inline-f)))
+        (let* ((bf (%pa-field (cadr inline-f) 'baseline))
+               (cf (%pa-field (cadr inline-f) 'candidate)))
+          (if (and bf cf)
+              (cons (cadr bf) (cadr cf))
+              #f))
+        (let loop ((xs cfg-samples))
+          (if (null? xs)
+              #f
+              (let ((e (car xs)))
+                (if (and (list? e) (>= (length e) 3) (eq? (car e) fn))
+                    (cons (cadr e) (caddr e))
+                    (loop (cdr xs)))))))))
+
+(define (axiom-verified-patches-list)
+  (car *axiom-verified-patches*))
+
+(define (axiom-register-patch-prefilter! proc)
+  (if (procedure? proc)
+      (begin
+        (set-car! *axiom-patch-prefilter-hook* proc)
+        #t)
+      (begin
+        (set-car! *axiom-patch-prefilter-hook* #f)
+        #f)))
+
+;;; -----------------------------------------------------------------------
+;;; 1. Patch Bundle Schema Validator (CWE-20)
+;;; -----------------------------------------------------------------------
+
+(define (%pa-field fields key)
+  (let loop ((xs fields))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) key) (pair? (cdar xs)))
+       (car xs))
+      (else (loop (cdr xs))))))
+
+(define (axiom-valid-patch-bundle-form? form)
+  (if (not (and (list? form) (pair? form) (eq? (car form) 'verified-lir-patch)))
+      #f
+      (let* ((fields (cdr form))
+             (fn-f (%pa-field fields 'fn))
+             (obs-f (%pa-field fields 'obs-spec))
+             (orig-f (%pa-field fields 'orig))
+             (opt-f (%pa-field fields 'opt))
+             (cert-f (%pa-field fields 'cert)))
+        (and fn-f (symbol? (cadr fn-f))
+             obs-f (or (symbol? (cadr obs-f)) (list? (cadr obs-f)))
+             orig-f (list? (cadr orig-f))
+             opt-f (list? (cadr opt-f))
+             cert-f #t))))
+
+;;; -----------------------------------------------------------------------
+;;; 2. 5-Stage Verification & *proof-seal-cap* Sealing Gate
+;;; -----------------------------------------------------------------------
+
+(define (%pa-extract-precondition cert pre-f)
+  (cond
+    ((and pre-f (pair? (cdr pre-f))) (cadr pre-f))
+    ((and (pair? cert) (eq? (car cert) 'equiv-proof))
+     (let loop ((cs (cdr cert)))
+       (cond
+         ((null? cs) '())
+         ((and (pair? (car cs)) (memq (caar cs) '(precondition :pre)) (pair? (cdar cs)))
+          (cadar cs))
+         (else (loop (cdr cs))))))
+    (else '())))
+
+(define (%pa-register-sealed-patch! entry)
+  (let* ((fn (car entry))
+         (cur (car *axiom-verified-patches*))
+         (filtered (let loop ((xs cur) (acc '()))
+                     (if (null? xs)
+                         (reverse acc)
+                         (if (eq? (caar xs) fn)
+                             (loop (cdr xs) acc)
+                             (loop (cdr xs) (cons (car xs) acc)))))))
+    (set-car! *axiom-verified-patches* (cons entry filtered))))
+
+(define (axiom-verify-and-seal-patch-bundle bundle)
+  (if (not (axiom-valid-patch-bundle-form? bundle))
+      (list 'rejected 'malformed-patch-bundle bundle)
+      (let* ((fields (cdr bundle))
+             (fn (cadr (%pa-field fields 'fn)))
+             (obs-spec (cadr (%pa-field fields 'obs-spec)))
+             (orig (cadr (%pa-field fields 'orig)))
+             (opt (cadr (%pa-field fields 'opt)))
+             (cert (cadr (%pa-field fields 'cert)))
+             (pre-f (%pa-field fields 'precondition))
+             (sec-f (%pa-field fields 'secret-regs))
+             (facts-f (%pa-field fields 'unary-facts))
+             (frame-f (%pa-field fields 'frame-bytes))
+             (pre (%pa-extract-precondition cert pre-f))
+             (secret-regs (if (and sec-f (list? (cadr sec-f))) (cadr sec-f) '()))
+             (base-facts (if (and facts-f (list? (cadr facts-f))) (cadr facts-f) '()))
+             (eff-facts (if (pair? secret-regs)
+                            (cons (cons ':secret secret-regs) base-facts)
+                            base-facts))
+             (frame-bytes (if (and frame-f (integer? (cadr frame-f))) (cadr frame-f) #f)))
+        ;; Stage 1: CWE-807 forged seal AST check before running solvers
+        (if (or (axiom-forged-ast? orig) (axiom-forged-ast? opt))
+            (list 'rejected 'forged-seal 'PROOF-CWE-807)
+            ;; Stage 2: Optional NON-TCB Reference VM differential prefilter
+            (let* ((pf-proc (car *axiom-patch-prefilter-hook*))
+                   (pf-res (if (and (procedure? pf-proc) (not (pair? cert)))
+                               (pf-proc orig opt pre obs-spec 1043 16)
+                               (list 'prefilter-skipped))))
+              (if (and (pair? pf-res) (eq? (car pf-res) 'prefilter-reject))
+                  (list 'rejected 'prefilter-rejected pf-res)
+                  ;; Stage 3: TCB Kernel verification (TotalEquiv + Security + BV-CDCL)
+                  (let ((v-res (axiom-equiv-verify-total fn orig opt obs-spec frame-bytes cert eff-facts)))
+                    (if (not (and (pair? v-res)
+                                  (eq? (car v-res) 'proved)
+                                  (pair? (cdr v-res))
+                                  (axiom-seal-cap-valid? (cadr v-res))
+                                  (>= (length v-res) 4)))
+                        (if (and (pair? v-res) (eq? (car v-res) 'rejected))
+                            v-res
+                            (list 'rejected 'verification-failed v-res))
+                        ;; Stage 4 & 5: Verify minted seal & :equiv-verified attr before Stage 5b gate
+                        (let ((sealed (list-ref v-res 3)))
+                          (if (and (proof-valid-seal? sealed)
+                                   (proof-seal-has-attr? sealed ':equiv-verified))
+                              (let* ((bg-cfg (car *axiom-benchmark-gate-config*))
+                                     (inline-samples (%pa-lookup-bench-samples fn fields (if bg-cfg (list-ref bg-cfg 3) '()))))
+                                (if (or bg-cfg inline-samples)
+                                    (if (not inline-samples)
+                                        (list 'rejected 'benchmark-gate-failed fn
+                                              (list 'benchmark-missing-samples fn))
+                                        (let* ((min-n (if bg-cfg (list-ref bg-cfg 0) 5))
+                                               (min-sp (if bg-cfg (list-ref bg-cfg 1) 2))
+                                               (min-t (if bg-cfg (list-ref bg-cfg 2) 2))
+                                               (bg-res (axiom-evaluate-benchmark-gate
+                                                        fn (car inline-samples) (cdr inline-samples)
+                                                        min-n min-sp min-t)))
+                                          (if (and (pair? bg-res) (eq? (car bg-res) 'accepted))
+                                              (let ((entry (list fn orig opt sealed)))
+                                                (%pa-register-sealed-patch! entry)
+                                                (list 'sealed fn sealed))
+                                              (list 'rejected 'benchmark-gate-failed fn bg-res))))
+                                    (let ((entry (list fn orig opt sealed)))
+                                      (%pa-register-sealed-patch! entry)
+                                      (list 'sealed fn sealed))))
+                              (list 'rejected 'forged-seal 'PROOF-CWE-807)))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 3. Safe Pass 133+ Replacement & Hot Function Extraction
+;;; -----------------------------------------------------------------------
+
+(define (%pa-body-clause clauses)
+  (let loop ((xs clauses))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) 'body)) (car xs))
+      (else (loop (cdr xs))))))
+
+(define (%pa-replace-body-clause clauses new-body)
+  (let loop ((xs clauses) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (if (and (pair? (car xs)) (eq? (caar xs) 'body))
+            (loop (cdr xs) (cons (cons 'body new-body) acc))
+            (loop (cdr xs) (cons (car xs) acc))))))
+
+(define (%pa-find-fn-body ir-program fn-name)
+  (if (not (and (pair? ir-program) (eq? (car ir-program) '%lir-program)))
+      #f
+      (if (eq? fn-name '%main)
+          (let ((m (assq '%lir-main (cdr ir-program))))
+            (if m
+                (let ((bc (%pa-body-clause (cdr m))))
+                  (if bc (cdr bc) #f))
+                #f))
+          (let ((fns-clause (assq '%lir-functions (cdr ir-program))))
+            (if (not fns-clause)
+                #f
+                (let loop ((fs (cdr fns-clause)))
+                  (cond
+                    ((null? fs) #f)
+                    ((and (pair? (car fs))
+                          (eq? (caar fs) '%lir-function)
+                          (pair? (cdar fs))
+                          (eq? (cadar fs) fn-name))
+                     (let ((bc (%pa-body-clause (cddar fs))))
+                       (if bc (cdr bc) #f)))
+                    (else (loop (cdr fs))))))))))
+
+(define (%pa-set-fn-body ir-program fn-name new-body)
+  (cons '%lir-program
+        (let cloop ((cs (cdr ir-program)) (acc '()))
+          (if (null? cs)
+              (reverse acc)
+              (let ((c (car cs)))
+                (cond
+                  ((and (eq? fn-name '%main) (pair? c) (eq? (car c) '%lir-main))
+                   (cloop (cdr cs)
+                          (cons (cons '%lir-main (%pa-replace-body-clause (cdr c) new-body)) acc)))
+                  ((and (not (eq? fn-name '%main)) (pair? c) (eq? (car c) '%lir-functions))
+                   (let ((new-fns
+                          (let floop ((fs (cdr c)) (facc '()))
+                            (if (null? fs)
+                                (reverse facc)
+                                (let ((f (car fs)))
+                                  (if (and (pair? f)
+                                           (eq? (car f) '%lir-function)
+                                           (pair? (cdr f))
+                                           (eq? (cadr f) fn-name))
+                                      (floop (cdr fs)
+                                             (cons (cons '%lir-function
+                                                         (cons fn-name (%pa-replace-body-clause (cddr f) new-body)))
+                                                   facc))
+                                      (floop (cdr fs) (cons f facc))))))))
+                     (cloop (cdr cs) (cons (cons '%lir-functions new-fns) acc))))
+                  (else (cloop (cdr cs) (cons c acc)))))))))
+
+(define (axiom-apply-patch-list-checked ir-program patch-entries)
+  (if (or (null? patch-entries)
+          (not (and (pair? ir-program) (eq? (car ir-program) '%lir-program))))
+      (list 'ok ir-program 0)
+      (let loop ((ps patch-entries) (cur-ir ir-program) (cnt 0))
+        (if (null? ps)
+            (list 'ok cur-ir cnt)
+            (let ((entry (car ps)))
+              (if (not (and (list? entry) (= (length entry) 4)))
+                  (list 'rejected 'malformed-patch-entry entry ir-program)
+                  (let* ((fn (list-ref entry 0))
+                         (orig (list-ref entry 1))
+                         (opt (list-ref entry 2))
+                         (sealed (list-ref entry 3)))
+                    (cond
+                      ;; Mandatory CWE-807 seal & :equiv-verified capability verification
+                      ((not (and (proof-valid-seal? sealed)
+                                 (proof-seal-has-attr? sealed ':equiv-verified)))
+                       (list 'rejected 'forged-seal fn ir-program))
+                      (else
+                       (let ((cur-body (%pa-find-fn-body cur-ir fn)))
+                         (cond
+                           ((not cur-body)
+                            (loop (cdr ps) cur-ir cnt))
+                           ;; Mandatory CWE-345 exact original IR match check
+                           ((not (equal? cur-body orig))
+                            (list 'rejected 'orig-ir-mismatch fn ir-program))
+                           (else
+                            (let ((verified-opt (proof-seal-inner sealed)))
+                              (if (not (equal? verified-opt opt))
+                                  (list 'rejected 'forged-seal fn ir-program)
+                                  (loop (cdr ps)
+                                        (%pa-set-fn-body cur-ir fn verified-opt)
+                                        (+ cnt 1))))))))))))))))
+
+(define (axiom-apply-verified-patches ir-program)
+  (let ((entries (car *axiom-verified-patches*)))
+    (if (null? entries)
+        ir-program
+        (let ((res (axiom-apply-patch-list-checked ir-program entries)))
+          (if (and (pair? res) (eq? (car res) 'ok))
+              (cadr res)
+              ir-program)))))
+
+(define (axiom-extract-hot-lir-functions ir-program target-fn)
+  (if (not (and (pair? ir-program) (eq? (car ir-program) '%lir-program)))
+      '()
+      (let* ((fns-clause (assq '%lir-functions (cdr ir-program)))
+             (fns (if fns-clause (cdr fns-clause) '()))
+             (fn-items
+              (let loop ((fs fns) (acc '()))
+                (if (null? fs)
+                    (reverse acc)
+                    (let ((f (car fs)))
+                      (if (and (pair? f) (eq? (car f) '%lir-function) (pair? (cdr f)))
+                          (let ((nm (cadr f))
+                                (bc (%pa-body-clause (cddr f))))
+                            (if (and bc (or (not target-fn) (eq? nm target-fn)))
+                                (loop (cdr fs) (cons (list 'lir-hot-fn (list 'name nm) (list 'insts (cdr bc))) acc))
+                                (loop (cdr fs) acc)))
+                          (loop (cdr fs) acc)))))))
+        (if (or (eq? target-fn '%main)
+                (and (not target-fn) (null? fn-items)))
+            (let ((m (assq '%lir-main (cdr ir-program))))
+              (if m
+                  (let ((bc (%pa-body-clause (cdr m))))
+                    (if bc
+                        (append fn-items (list (list 'lir-hot-fn (list 'name '%main) (list 'insts (cdr bc)))))
+                        fn-items))
+                  fn-items))
+            fn-items))))
+;;; =======================================================================
+;;; ULisp Axiom Phase N1: Typed LIR Capability Contracts & Meets Verifier
+;;; Conforms to DSN-33-46 §3.1, §3.6, §5.1 & Issue #1044
+;;; =======================================================================
+;;; Provides:
+;;;   - define-lir-contract registry & schema validator (CWE-20)
+;;;   - Typed register & borrow capability verification (ro/rw exclusivity,
+;;;     bounds [0, len), immutable ro write rejection: AXIOM-MEETS-001)
+;;;   - Loop decreases-k strict rank descent verification (AXIOM-MEETS-002)
+;;;   - Forged :meets-verified / :bounds-checked defense (AXIOM-MEETS-003)
+;;;   - Proven bounds-check elimination (axiom-eliminate-proven-bounds-checks)
+;;;   - Kernel Phase N1/N2 hook (axiom-install-typed-lir-meets-hook!)
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define *axiom-lir-contracts* (cons '() '()))
+
+(define *tl-valid-reg-types*
+  '(i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 ptr raw-bits))
+
+(define *tl-param-regs*
+  '(%rdi %rsi %rdx %rcx %r8 %r9 %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 x0 x1 x2 x3 x4 x5))
+
+(define (axiom-reset-lir-contracts!)
+  (set-car! *axiom-lir-contracts* '()))
+
+(define (axiom-lookup-lir-contract fn-name)
+  (if (symbol? fn-name)
+      (let ((hit (assq fn-name (car *axiom-lir-contracts*))))
+        (if hit (cdr hit) #f))
+      #f))
+
+(define (%tl-clause fields key)
+  (let loop ((xs fields))
+    (cond
+      ((null? xs) #f)
+      ((and (pair? (car xs)) (eq? (caar xs) key) (pair? (cdar xs)))
+       (car xs))
+      (else (loop (cdr xs))))))
+
+(define (%tl-norm-borrow-entry b)
+  (cond
+    ((and (list? b) (= (length b) 3))
+     b)
+    ((and (list? b) (= (length b) 4) (eq? (car b) 'borrow))
+     (cdr b))
+    (else #f)))
+
+(define (%tl-valid-reg-type-entry? e)
+  (and (list? e)
+       (= (length e) 2)
+       (symbol? (car e))
+       (memq (cadr e) *tl-valid-reg-types*)
+       #t))
+
+(define (%tl-valid-borrow-entry? b)
+  (let ((nb (%tl-norm-borrow-entry b)))
+    (and nb
+         (symbol? (car nb))
+         (integer? (cadr nb))
+         (> (cadr nb) 0)
+         (memq (caddr nb) '(ro rw))
+         #t)))
+
+(define (%tl-valid-frame-region? r)
+  (and (list? r)
+       (= (length r) 3)
+       (symbol? (car r))
+       (integer? (cadr r))
+       (>= (cadr r) 0)
+       (integer? (caddr r))
+       (> (caddr r) (cadr r))))
+
+(define (%tl-valid-frame-clause? fc)
+  (and (list? (cadr fc))
+       (let loop ((xs (cadr fc)))
+         (or (null? xs)
+             (and (%tl-valid-frame-region? (car xs))
+                  (loop (cdr xs)))))))
+
+(define (axiom-valid-lir-contract? form)
+  (if (not (and (list? form)
+                (>= (length form) 3)
+                (eq? (car form) 'define-lir-contract)
+                (symbol? (cadr form))))
+      #f
+      (let* ((fields (cddr form))
+             (rt-c (%tl-clause fields ':reg-types))
+             (br-c (%tl-clause fields ':borrow))
+             (mod-c (%tl-clause fields ':modifies))
+             (pre-c (%tl-clause fields ':preserves))
+             (dec-c (%tl-clause fields ':decreases)))
+        (and (if rt-c
+                 (and (list? (cadr rt-c))
+                      (let loop ((xs (cadr rt-c)))
+                        (or (null? xs)
+                            (and (%tl-valid-reg-type-entry? (car xs))
+                                 (loop (cdr xs))))))
+                 #t)
+             (if br-c
+                 (and (list? (cadr br-c))
+                      (let loop ((xs (cadr br-c)))
+                        (or (null? xs)
+                            (and (%tl-valid-borrow-entry? (car xs))
+                                 (loop (cdr xs))))))
+                 #t)
+             (if mod-c (%tl-valid-frame-clause? mod-c) #t)
+             (if pre-c (%tl-valid-frame-clause? pre-c) #t)
+             (if dec-c
+                 (or (symbol? (cadr dec-c)) (pair? (cadr dec-c)))
+                 #t)))))
+
+(define (lir-contract-fn c) (cadr c))
+
+(define (lir-contract-reg-types c)
+  (let ((hit (%tl-clause (cddr c) ':reg-types)))
+    (if hit (cadr hit) '())))
+
+(define (lir-contract-borrows c)
+  (let ((hit (%tl-clause (cddr c) ':borrow)))
+    (if hit
+        (let loop ((xs (cadr hit)) (acc '()))
+          (if (null? xs)
+              (reverse acc)
+              (loop (cdr xs) (cons (%tl-norm-borrow-entry (car xs)) acc))))
+        '())))
+
+(define (lir-contract-pre c)
+  (let ((hit (%tl-clause (cddr c) ':pre)))
+    (if hit (cadr hit) #t)))
+
+(define (lir-contract-post c)
+  (let ((hit (%tl-clause (cddr c) ':post)))
+    (if hit (cadr hit) #t)))
+
+(define (lir-contract-decreases c)
+  (let ((hit (%tl-clause (cddr c) ':decreases)))
+    (if hit (cadr hit) #f)))
+
+(define (lir-contract-modifies c)
+  (let ((hit (%tl-clause (cddr c) ':modifies)))
+    (if hit (cadr hit) '())))
+
+(define (lir-contract-preserves c)
+  (let ((hit (%tl-clause (cddr c) ':preserves)))
+    (if hit (cadr hit) '())))
+
+(define (axiom-register-lir-contract! form)
+  (if (not (axiom-valid-lir-contract? form))
+      #f
+      (let* ((fn (lir-contract-fn form))
+             (filtered (let loop ((xs (car *axiom-lir-contracts*)) (acc '()))
+                         (if (null? xs)
+                             (reverse acc)
+                             (if (eq? (caar xs) fn)
+                                 (loop (cdr xs) acc)
+                                 (loop (cdr xs) (cons (car xs) acc)))))))
+        (set-car! *axiom-lir-contracts* (cons (cons fn form) filtered))
+        form)))
+
+;;; -----------------------------------------------------------------------
+;;; 1. Borrow Exclusivity, Bounds & Immutability Verification (AXIOM-MEETS-001)
+;;; -----------------------------------------------------------------------
+
+(define (%tl-check-borrow-exclusivity borrows)
+  (let loop ((xs borrows) (seen '()))
+    (if (null? xs)
+        (list #t 'ok)
+        (let* ((b (car xs))
+               (reg (car b))
+               (mode (caddr b))
+               (prev (assq reg seen)))
+          (if (and prev (or (eq? mode 'rw) (eq? (cdr prev) 'rw)))
+              (list #f (list 'AXIOM-MEETS-001 'mutable-borrow-alias reg))
+              (loop (cdr xs) (cons (cons reg mode) seen)))))))
+
+(define (%tl-mty-bytes mty)
+  (cond
+    ((memq mty '(i8 u8)) 1)
+    ((memq mty '(i16 u16)) 2)
+    ((memq mty '(i32 u32 f32)) 4)
+    (else 8)))
+
+(define (%tl-inst-mem-access inst)
+  (if (not (pair? inst))
+      #f
+      (let ((op (car inst))
+            (len (length inst)))
+        (cond
+          ((and (eq? op '%load) (= len 4))
+           (list 'load (caddr inst) (cadddr inst) 8))
+          ((and (eq? op '%load) (= len 3) (pair? (caddr inst)) (eq? (car (caddr inst)) '%mem))
+           (let ((m (caddr inst)))
+             (list 'load (cadr m) (if (pair? (cddr m)) (caddr m) 0) 8)))
+          ((and (eq? op '%load-byte-zx) (= len 4))
+           (list 'load (caddr inst) (cadddr inst) 1))
+          ((and (eq? op '%load-byte-zx) (= len 3) (pair? (caddr inst)) (eq? (car (caddr inst)) '%mem))
+           (let ((m (caddr inst)))
+             (list 'load (cadr m) (if (pair? (cddr m)) (caddr m) 0) 1)))
+          ((and (eq? op '%load-typed) (>= len 5))
+           (list 'load (cadddr inst) (list-ref inst 4) (%tl-mty-bytes (cadr inst))))
+          ((and (eq? op '%store) (= len 4))
+           (list 'store (cadr inst) (caddr inst) 8))
+          ((and (eq? op '%store) (= len 3) (pair? (cadr inst)) (eq? (car (cadr inst)) '%mem))
+           (let ((m (cadr inst)))
+             (list 'store (cadr m) (if (pair? (cddr m)) (caddr m) 0) 8)))
+          ((and (eq? op '%store-byte) (= len 4))
+           (list 'store (cadr inst) (caddr inst) 1))
+          ((and (eq? op '%store-byte) (= len 3) (pair? (cadr inst)) (eq? (car (cadr inst)) '%mem))
+           (let ((m (cadr inst)))
+             (list 'store (cadr m) (if (pair? (cddr m)) (caddr m) 0) 1)))
+          ((and (eq? op '%store-typed) (>= len 5))
+           (list 'store (caddr inst) (cadddr inst) (%tl-mty-bytes (cadr inst))))
+          ((and (memq op '(%mov %mov64 %movq)) (= len 3) (pair? (cadr inst)) (eq? (car (cadr inst)) '%mem))
+           (let ((m (cadr inst)))
+             (list 'store (cadr m) (if (pair? (cddr m)) (caddr m) 0) 8)))
+          ((and (memq op '(%mov %mov64 %movq)) (= len 3) (pair? (caddr inst)) (eq? (car (caddr inst)) '%mem))
+           (let ((m (caddr inst)))
+             (list 'load (cadr m) (if (pair? (cddr m)) (caddr m) 0) 8)))
+          (else #f)))))
+
+(define (%tl-stack-reg? sym)
+  (memq sym '(%rsp sp %sp %stack)))
+
+(define (%tl-check-mem-accesses insts borrows)
+  (let loop ((xs insts))
+    (if (null? xs)
+        (list #t 'ok)
+        (let* ((inst (car xs))
+               (acc (%tl-inst-mem-access inst)))
+          (if (not acc)
+              (loop (cdr xs))
+              (let* ((kind (list-ref acc 0))
+                     (base (list-ref acc 1))
+                     (off (list-ref acc 2))
+                     (width (list-ref acc 3)))
+                (if (%tl-stack-reg? base)
+                    (loop (cdr xs))
+                    (let ((bhit (assq base borrows)))
+                      (cond
+                        ((not bhit)
+                         (if (and (pair? borrows) (memq base *tl-param-regs*))
+                             (list #f (list 'AXIOM-MEETS-001 'unborrowed-mem-access inst))
+                             (loop (cdr xs))))
+                        ((and (eq? kind 'store) (eq? (caddr bhit) 'ro))
+                         (list #f (list 'AXIOM-MEETS-001 'write-to-ro-borrow inst)))
+                        ((not (and (integer? off)
+                                   (>= off 0)
+                                   (<= (+ off width) (cadr bhit))))
+                         (list #f (list 'AXIOM-MEETS-001 'borrow-oob-access inst)))
+                        (else (loop (cdr xs))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 2. Loop Decreases-k Termination Rank Verifier (AXIOM-MEETS-002)
+;;; -----------------------------------------------------------------------
+
+(define (%tl-find-backedge-span insts)
+  (let loop ((xs insts) (seen '()))
+    (if (null? xs)
+        #f
+        (let ((inst (car xs)))
+          (cond
+            ((not (pair? inst)) (loop (cdr xs) seen))
+            ((eq? (car inst) '%label)
+             (loop (cdr xs) (cons (cons (cadr inst) xs) seen)))
+            ((memq (lir-sem-op-sym-kind (car inst)) '(jump branch))
+             (let* ((tgt (if (eq? (car inst) '%jump-cond) (caddr inst) (cadr inst)))
+                    (hit (assoc tgt seen)))
+               (if hit
+                   (let take ((ys (cdr hit)) (acc '()))
+                     (if (or (null? ys) (eq? ys xs))
+                         (reverse (cons inst acc))
+                         (take (cdr ys) (cons (car ys) acc))))
+                   (loop (cdr xs) seen))))
+            (else (loop (cdr xs) seen)))))))
+
+(define (%tl-rank-delta-in-span span rank-reg)
+  (let loop ((xs span) (delta 0) (has-guard? #f))
+    (if (null? xs)
+        (cons has-guard? delta)
+        (let ((inst (car xs)))
+          (if (not (pair? inst))
+              (loop (cdr xs) delta has-guard?)
+              (let ((op (car inst))
+                    (len (length inst)))
+                (cond
+                  ((and (eq? op '%cmp) (= len 3) (eq? (cadr inst) rank-reg) (integer? (caddr inst)) (<= (caddr inst) 0))
+                   (loop (cdr xs) delta #t))
+                  ((and (eq? op '%cmp) (= len 3) (eq? (cadr inst) rank-reg) (integer? (caddr inst)))
+                   (loop (cdr xs) delta #t))
+                  ((and (memq op '(%sub %sub64 %raw-sub)) (= len 3) (eq? (cadr inst) rank-reg))
+                   (if (and (integer? (caddr inst)) (> (caddr inst) 0))
+                       (loop (cdr xs) (- delta (caddr inst)) has-guard?)
+                       (cons #f 'unknown)))
+                  ((and (eq? op '%dec) (= len 2) (eq? (cadr inst) rank-reg))
+                   (loop (cdr xs) (- delta 1) has-guard?))
+                  ((and (memq op '(%add %add64 %raw-add)) (= len 3) (eq? (cadr inst) rank-reg))
+                   (if (integer? (caddr inst))
+                       (loop (cdr xs) (+ delta (caddr inst)) has-guard?)
+                       (cons #f 'unknown)))
+                  ((and (eq? op '%inc) (= len 2) (eq? (cadr inst) rank-reg))
+                   (loop (cdr xs) (+ delta 1) has-guard?))
+                  ((and (memq op '(%mov %xor %and %or %imul %load)) (>= len 2) (eq? (cadr inst) rank-reg))
+                   (cons #f 'unknown))
+                  (else (loop (cdr xs) delta has-guard?)))))))))
+
+(define (%tl-check-decreases insts rank-expr)
+  (let ((has-loop? (%equiv-has-backedge? insts)))
+    (cond
+      ((and has-loop? (not rank-expr))
+       (list #f (list 'AXIOM-MEETS-002 'missing-decreases-rank insts)))
+      ((not has-loop?)
+       (list #t 'ok))
+      ((not (symbol? rank-expr))
+       (list #f (list 'AXIOM-MEETS-002 'invalid-decreases-expr rank-expr)))
+      (else
+       (let ((span (%tl-find-backedge-span insts)))
+         (if (not span)
+             (list #t 'ok)
+             (let* ((res (%tl-rank-delta-in-span span rank-expr))
+                    (guard? (car res))
+                    (delta (cdr res)))
+               (if (and guard? (integer? delta) (< delta 0))
+                   (list #t 'ok)
+                   (list #f (list 'AXIOM-MEETS-002 'non-decreasing-rank rank-expr))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 3. Forged Meets Attribute Check (AXIOM-MEETS-003), Top-Level Gate & BCE
+;;; -----------------------------------------------------------------------
+
+(define (%tl-contains-meets-forged-sym? node)
+  (cond
+    ((not (pair? node))
+     (and (symbol? node) (eq? node ':meets-verified)))
+    ((eq? (car node) 'quote) #f)
+    (else
+     (or (%tl-contains-meets-forged-sym? (car node))
+         (%tl-contains-meets-forged-sym? (cdr node))))))
+
+(define (%tl-regions-overlap? r1 r2)
+  (and (eq? (car r1) (car r2))
+       (< (cadr r1) (caddr r2))
+       (> (caddr r1) (cadr r2))))
+
+(define (%tl-check-frame-disjointness modifies preserves)
+  (let loop-m ((ms modifies))
+    (if (null? ms)
+        (list #t 'ok)
+        (let ((mr (car ms)))
+          (let loop-p ((ps preserves))
+            (if (null? ps)
+                (loop-m (cdr ms))
+                (if (%tl-regions-overlap? mr (car ps))
+                    (list #f (list 'AXIOM-FRAME-001 'overlapping-modifies-preserves mr (car ps)))
+                    (loop-p (cdr ps)))))))))
+
+(define (%tl-check-frame-writes insts modifies preserves has-mod-decl?)
+  (if (and (not has-mod-decl?) (null? preserves))
+      (list #t 'ok)
+      (let loop ((xs insts))
+        (if (null? xs)
+            (list #t 'ok)
+            (let* ((inst (car xs))
+                   (acc (%tl-inst-mem-access inst)))
+              (if (or (not acc) (not (eq? (car acc) 'store)))
+                  (loop (cdr xs))
+                  (let ((base (list-ref acc 1))
+                        (off  (list-ref acc 2))
+                        (w    (list-ref acc 3)))
+                    (if (%tl-stack-reg? base)
+                        (loop (cdr xs))
+                        (if (not (integer? off))
+                            (list #f (list 'AXIOM-FRAME-002 'non-constant-frame-write inst))
+                            (let* ((hi (+ off w))
+                                   (hits-pres?
+                                    (let pchk ((ps preserves))
+                                      (and (pair? ps)
+                                           (or (and (eq? (caar ps) base)
+                                                    (< off (caddr (car ps)))
+                                                    (> hi (cadr (car ps))))
+                                               (pchk (cdr ps)))))))
+                              (cond
+                                (hits-pres?
+                                 (list #f (list 'AXIOM-FRAME-002 'write-to-preserved-region inst)))
+                                (has-mod-decl?
+                                 (let ((in-mod?
+                                        (let mchk ((ms modifies))
+                                          (and (pair? ms)
+                                               (or (and (eq? (caar ms) base)
+                                                        (>= off (cadr (car ms)))
+                                                        (<= hi (caddr (car ms))))
+                                                   (mchk (cdr ms)))))))
+                                   (if in-mod?
+                                       (loop (cdr xs))
+                                       (list #f (list 'AXIOM-FRAME-002 'undeclared-frame-write inst)))))
+                                (else
+                                 (let ((in-pres-base?
+                                        (let bchk ((ps preserves))
+                                          (and (pair? ps)
+                                               (or (eq? (caar ps) base)
+                                                   (bchk (cdr ps)))))))
+                                   (if in-pres-base?
+                                       (loop (cdr xs))
+                                       (list #f (list 'AXIOM-FRAME-002 'undeclared-frame-write inst))))))))))))))))
+
+(define (axiom-check-lir-meets fn-name insts contract unary-facts)
+  (cond
+    ((or (axiom-forged-ast? insts) (%tl-contains-meets-forged-sym? insts))
+     (list #f (list 'AXIOM-MEETS-003 'forged-seal fn-name)))
+    ((not (axiom-valid-lir-contract? contract))
+     (list #f (list 'AXIOM-MEETS-001 'invalid-contract contract)))
+    (else
+     (let* ((borrows (lir-contract-borrows contract))
+            (modifies (lir-contract-modifies contract))
+            (preserves (lir-contract-preserves contract))
+            (has-mod-decl? (and (%tl-clause (cddr contract) ':modifies) #t))
+            (ex-chk (%tl-check-borrow-exclusivity borrows)))
+       (if (not (car ex-chk))
+           ex-chk
+           (let ((fdis-chk (%tl-check-frame-disjointness modifies preserves)))
+             (if (not (car fdis-chk))
+                 fdis-chk
+                 (let ((mem-chk (%tl-check-mem-accesses insts borrows)))
+                   (if (not (car mem-chk))
+                       mem-chk
+                       (let ((fw-chk (%tl-check-frame-writes insts modifies preserves has-mod-decl?)))
+                         (if (not (car fw-chk))
+                             fw-chk
+                             (let ((dec-chk (%tl-check-decreases insts (lir-contract-decreases contract))))
+                               (if (not (car dec-chk))
+                                   dec-chk
+                                   (list #t (list 'meets-ok
+                                                  fn-name
+                                                  (axiom-equiv-seal! *proof-seal-cap*
+                                                                     '(:meets-verified)
+                                                                     insts))))))))))))))))
+
+(define (%tl-safe-bounds-check-removable? inst borrows)
+  (if (not (and (pair? inst)
+                (memq (car inst) '(%bounds-check %check-bounds))
+                (>= (length inst) 4)))
+      #f
+      (let* ((base (cadr inst))
+             (off (caddr inst))
+             (bound-limit (cadddr inst))
+             (bhit (assq base borrows)))
+        (and bhit
+             (integer? off)
+             (>= off 0)
+             (<= (+ off 8) (cadr bhit))
+             (if (integer? bound-limit)
+                 (<= bound-limit (cadr bhit))
+                 #t)))))
+
+(define (axiom-eliminate-proven-bounds-checks insts contract)
+  (let* ((fn-name (if (axiom-valid-lir-contract? contract) (lir-contract-fn contract) 'anon))
+         (mres (axiom-check-lir-meets fn-name insts contract '())))
+    (if (not (car mres))
+        (list 'rejected (cadr mres) insts)
+        (let ((borrows (lir-contract-borrows contract)))
+          (let loop ((xs insts) (acc '()) (removed 0))
+            (if (null? xs)
+                (let ((new-insts (reverse acc)))
+                  (list 'eliminated
+                        new-insts
+                        removed
+                        (axiom-equiv-seal! *proof-seal-cap*
+                                           '(:meets-verified :bounds-checked)
+                                           new-insts)))
+                (if (%tl-safe-bounds-check-removable? (car xs) borrows)
+                    (loop (cdr xs) acc (+ removed 1))
+                    (loop (cdr xs) (cons (car xs) acc) removed))))))))
+
+(define (axiom-install-typed-lir-meets-hook!)
+  (axiom-meets-hook-register!
+   'typed-lir-meets
+   (lambda (fn-name orig-insts opt-insts unary-facts)
+     (let ((c (axiom-lookup-lir-contract fn-name)))
+       (if (not c)
+           #t
+           (let ((res (axiom-check-lir-meets fn-name opt-insts c unary-facts)))
+             (if (car res)
+                 #t
+                 (cadr res))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Capability-to-Unary-Facts Derivation (Phase N2 / Issue #1045)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-contract->unary-facts contract)
+  (if (not (axiom-valid-lir-contract? contract))
+      '()
+      (let* ((borrows (lir-contract-borrows contract))
+             (modifies (lir-contract-modifies contract))
+             (preserves (lir-contract-preserves contract))
+             (ex-chk (%tl-check-borrow-exclusivity borrows))
+             (fdis-chk (%tl-check-frame-disjointness modifies preserves)))
+        (if (or (not (car ex-chk)) (not (car fdis-chk)))
+            '()
+            (let* ((borrow-facts
+                    (let outer ((xs borrows) (acc '()))
+                      (if (null? xs)
+                          (reverse acc)
+                          (let* ((b1 (car xs))
+                                 (r1 (car b1))
+                                 (l1 (cadr b1))
+                                 (m1 (caddr b1))
+                                 (acc2 (let inner ((ys (cdr xs)) (cur acc))
+                                         (if (null? ys)
+                                             cur
+                                             (let* ((b2 (car ys))
+                                                    (r2 (car b2))
+                                                    (l2 (cadr b2))
+                                                    (m2 (caddr b2)))
+                                               (if (and (not (eq? r1 r2))
+                                                        (or (eq? m1 'rw) (eq? m2 'rw)))
+                                                   (inner (cdr ys)
+                                                          (cons (list 'disjoint-range r1 0 l1 r2 0 l2)
+                                                                (cons (list 'disjoint-base r1 r2) cur)))
+                                                   (inner (cdr ys) cur)))))))
+                            (outer (cdr xs) acc2)))))
+                   (pres-facts
+                    (let ploop ((ps preserves) (acc '()))
+                      (if (null? ps)
+                          (reverse acc)
+                          (let ((pr (car ps)))
+                            (ploop (cdr ps)
+                                   (cons (list 'frame-preserved (car pr) (cadr pr) (caddr pr)) acc))))))
+                   (frame-disjoint-facts
+                    (let mloop ((ms modifies) (acc '()))
+                      (if (null? ms)
+                          (reverse acc)
+                          (let ((mr (car ms)))
+                            (let ploop2 ((ps preserves) (cur acc))
+                              (if (null? ps)
+                                  (mloop (cdr ms) cur)
+                                  (let ((pr (car ps)))
+                                    (ploop2 (cdr ps)
+                                            (cons (list 'disjoint-range
+                                                        (car mr) (cadr mr) (caddr mr)
+                                                        (car pr) (cadr pr) (caddr pr))
+                                                  cur))))))))))
+              (append borrow-facts (append pres-facts frame-disjoint-facts)))))))
+;;; =======================================================================
 ;;; ULisp Compiler: Lean-Style Proof Contract Verifier & Seal Registry
 ;;; Conforms to DSN-33-11, DSN-33-21 & Issue #994
 ;;; =======================================================================
@@ -13339,19 +19730,27 @@
 (register-sast-rule! 'PROOF-EQUIV-FAIL     "CWE-345" "Relational Equivalence Check Failed (Unsound Rewrite)" "")
 (register-sast-rule! 'PROOF-EQUIV-BUDGET   "CWE-400" "Symbolic Equivalence DAG/Step Budget Exhausted" "")
 (register-sast-rule! 'PROOF-CUTPOINT-FAIL  "CWE-345" "Loop Cut Point or Relational Invariant Verification Failed" "")
+(register-sast-rule! 'PROOF-OBS-SPEC-FAIL  "CWE-20"  "Invalid or Unknown ABI ObsSpec in Proof Kernel" "")
+(register-sast-rule! 'AXIOM-EQUIV-CEX      "CWE-345" "Bitvector Counterexample Found for Equivalence Obligation" "")
+(register-sast-rule! 'AXIOM-SEC-001        "CWE-787" "LIR Stack Out-of-Bounds / Unbalanced Stack Modification" "")
+(register-sast-rule! 'AXIOM-SEC-002        "CWE-94"  "Unauthorized Managed/GC Opcode or Indirect Control-Flow Target in L_lir_core" "")
+(register-sast-rule! 'AXIOM-SEC-003        "CWE-208" "Secret-Dependent Branch or Memory Access (Constant-Time Violation)" "")
+(register-sast-rule! 'AXIOM-INTERNAL-SPURIOUS-CEX "CWE-754" "Solver Counterexample Did Not Reproduce on Reference VM (Spurious CEX)" "")
+(register-sast-rule! 'AXIOM-PATCH-FAIL "CWE-345" "Verified LIR Patch Verification or Application Failed" "")
+(register-sast-rule! 'AXIOM-MEETS-001 "CWE-787" "Typed LIR Borrow Bounds, Read-Only Write, or Mutable Aliasing Violation" "")
+(register-sast-rule! 'AXIOM-MEETS-002 "CWE-835" "Typed LIR Loop Decreases Rank Missing or Non-Decreasing" "")
+(register-sast-rule! 'AXIOM-MEETS-003 "CWE-807" "Forged :meets-verified or :bounds-checked Attribute in Typed LIR" "")
+(register-sast-rule! 'AXIOM-EQUIV-OF-MEETS-FAIL "CWE-345" "Strict equiv_of_meets Composition Failed (Meets or Precondition Implication)" "")
+(register-sast-rule! 'AXIOM-VERIFY-TEXT-FAIL "CWE-345" "ELF .text Machine-Code Verification Failed (Binary Tamper or Divergence)" "")
 
-;;; Unforgeable capability object: identity verified strictly via eq? pointer equality.
-(define *proof-seal-cap* (make-vector 1 '%proof-seal-cap))
-
+;;; Note: *proof-seal-cap* ownership lives strictly inside TCB kernel (ulisp/axiom/equiv/kernel.scm).
 (define *proof-verify-enabled* (cons #f '()))
 (define *proof-stats-enabled* (cons #f '()))
 (define *proof-error-count* (cons 0 '()))
 (define *proof-verified-table* (make-vector 256 '()))
 (define *proof-fn-defs* (cons '() '()))
 (define *proof-theorem-env* (cons '() '()))
-(define *proof-equiv-max-nodes* 2048)
-(define *proof-equiv-max-steps* 4096)
-(define *proof-rewrite-lemmas* (cons '() '()))
+;;; Note: *proof-equiv-max-nodes*, *proof-equiv-max-steps*, *proof-rewrite-lemmas* live in axiom/equiv/normalize.scm.
 
 ;; Stats: #(total-proved theorem-proved theorem-erased scheme-bce c99-bce fuel-elided)
 (define *proof-stats* (vector 0 0 0 0 0 0))
@@ -13434,28 +19833,8 @@
     (report-diagnostic diag)
     #f))
 
-(define (proof-make-seal attrs expr)
-  (list '%proof-seal *proof-seal-cap* attrs expr))
-
-(define (proof-valid-seal? form)
-  (and (pair? form)
-       (eq? (car form) '%proof-seal)
-       (pair? (cdr form))
-       (eq? (cadr form) *proof-seal-cap*)
-       (pair? (cddr form))
-       (pair? (cdddr form))
-       (null? (cdr (cdddr form)))))
-
-(define (proof-seal-has-attr? form attr)
-  (and (proof-valid-seal? form)
-       (list? (caddr form))
-       (memq attr (caddr form))
-       #t))
-
-(define (proof-seal-inner form)
-  (if (and (pair? form) (pair? (cdr form)) (pair? (cddr form)) (pair? (cdddr form)))
-      (cadddr form)
-      form))
+;;; Note: proof-make-seal / proof-valid-seal? / proof-seal-has-attr? / proof-seal-inner
+;;; are defined in the minimal TCB kernel (ulisp/axiom/equiv/kernel.scm).
 
 (define (proof-report-forged-seal! form)
   (proof-report-error!
@@ -14100,13 +20479,7 @@
 ;;;    Conforms to DSN-33-46 & Issue #1016 (Small TCB Kernel)
 ;;; =======================================================================
 
-(define (%equiv-fuel-tick! fuel-box)
-  (let ((n (car fuel-box)))
-    (if (<= n 0)
-        #f
-        (begin
-          (set-car! fuel-box (- n 1))
-          #t))))
+;;; Note: %equiv-fuel-tick! and Sections 6.1-6.2 live in axiom/equiv/normalize.scm and symexec.scm.
 
 (define (%equiv-report-counterexample! code form message help-str ast-path fix-hint)
   (set-car! *proof-error-count* (+ (car *proof-error-count*) 1))
@@ -14121,505 +20494,98 @@
     (report-diagnostic diag)
     #f))
 
-;; -----------------------------------------------------------------------
-;; 6.1 Rewrite Lemmas & Hash-Consed mod 2^64 Normalization DAG
-;; -----------------------------------------------------------------------
+(define (proof-format-bv-counterexample-diagnostic! fn-name mp-pair cex-model)
+  (%equiv-report-counterexample!
+   'AXIOM-EQUIV-CEX
+   (list fn-name mp-pair)
+   (string-append "Bitvector counterexample found for "
+                  (if (symbol? fn-name) (symbol->string fn-name) "target"))
+   "Inspect concrete register/memory assignment in fix-hint and fix candidate optimization."
+   (list 'equiv mp-pair)
+   (list 'counterexample cex-model)))
 
-(define (proof-register-rewrite-lemma! name lhs rhs)
-  (let* ((cur (car *proof-rewrite-lemmas*))
-         (filtered (let loop ((xs cur) (acc '()))
-                     (if (null? xs)
-                         (reverse acc)
-                         (if (eq? (caar xs) name)
-                             (loop (cdr xs) acc)
-                             (loop (cdr xs) (cons (car xs) acc))))))
-         (entry (list name lhs rhs)))
-    (set-car! *proof-rewrite-lemmas* (cons entry filtered))
-    entry))
 
-(define (%equiv-pow2-u64 k)
-  (if (or (not (integer? k)) (< k 0) (>= k 64))
-      #f
-      (let loop ((i 0) (acc 1))
-        (if (= i k)
-            (lir-sem-u64 acc)
-            (loop (+ i 1) (* acc 2))))))
 
-(define (%equiv-sexpr->key e)
-  (let ((p (open-output-string)))
-    (write e p)
-    (get-output-string p)))
 
-(define (%equiv-expr<? a b)
-  (cond
-    ((and (integer? a) (not (integer? b))) #t)
-    ((and (not (integer? a)) (integer? b)) #f)
-    ((and (integer? a) (integer? b)) (< a b))
-    ((and (symbol? a) (symbol? b))
-     (string<? (symbol->string a) (symbol->string b)))
-    ((and (symbol? a) (not (symbol? b))) #t)
-    ((and (not (symbol? a)) (symbol? b)) #f)
-    (else (string<? (%equiv-sexpr->key a) (%equiv-sexpr->key b)))))
 
-(define (%equiv-intern dag-box expr)
-  (let* ((k (%equiv-sexpr->key expr))
-         (tbl (car dag-box))
-         (hit (assoc k tbl)))
-    (if hit
-        (cdr hit)
-        (if (>= (length tbl) *proof-equiv-max-nodes*)
-            expr
-            (begin
-              (set-car! dag-box (cons (cons k expr) tbl))
-              expr)))))
-
-(define (%equiv-mem-non-alias? a1 a2 unary-facts)
-  (cond
-    ((equal? a1 a2) #f)
-    ((and (pair? a1) (pair? a2)
-          (eq? (car a1) 'sym-addr) (eq? (car a2) 'sym-addr)
-          (= (length a1) 3) (= (length a2) 3)
-          (equal? (cadr a1) (cadr a2))
-          (integer? (caddr a1)) (integer? (caddr a2))
-          (not (= (caddr a1) (caddr a2))))
-     #t)
-    ((and (pair? a1) (pair? a2)
-          (eq? (car a1) 'sym-addr) (eq? (car a2) 'sym-addr)
-          (= (length a1) 3) (= (length a2) 3))
-     (let ((b1 (cadr a1)) (o1 (caddr a1))
-           (b2 (cadr a2)) (o2 (caddr a2)))
-       (let loop ((fs unary-facts))
-         (if (null? fs)
-             #f
-             (let ((f (car fs)))
-               (if (and (pair? f) (eq? (car f) 'non-alias) (= (length f) 5)
-                        (or (and (equal? (list-ref f 1) b1) (equal? (list-ref f 2) o1)
-                                 (equal? (list-ref f 3) b2) (equal? (list-ref f 4) o2))
-                            (and (equal? (list-ref f 1) b2) (equal? (list-ref f 2) o2)
-                                 (equal? (list-ref f 3) b1) (equal? (list-ref f 4) o1))))
-                   #t
-                   (loop (cdr fs))))))))
-    (else #f)))
-
-(define (%equiv-match-pattern pat expr env)
-  (cond
-    ((and (symbol? pat)
-          (let ((s (symbol->string pat)))
-            (and (> (string-length s) 1) (char=? (string-ref s 0) #\?))))
-     (let ((hit (assq pat env)))
-       (if hit
-           (if (equal? (cdr hit) expr) env #f)
-           (cons (cons pat expr) env))))
-    ((pair? pat)
-     (if (pair? expr)
-         (let ((e1 (%equiv-match-pattern (car pat) (car expr) env)))
-           (if e1
-               (%equiv-match-pattern (cdr pat) (cdr expr) e1)
-               #f))
-         #f))
-    (else
-     (if (equal? pat expr) env #f))))
-
-(define (%equiv-subst-pattern tmpl env)
-  (cond
-    ((symbol? tmpl)
-     (let ((hit (assq tmpl env)))
-       (if hit (cdr hit) tmpl)))
-    ((pair? tmpl)
-     (cons (%equiv-subst-pattern (car tmpl) env)
-           (%equiv-subst-pattern (cdr tmpl) env)))
-    (else tmpl)))
-
-(define (%equiv-apply-lemmas expr lemmas)
-  (let loop ((ls lemmas))
-    (if (null? ls)
-        expr
-        (let* ((lem (car ls))
-               (lhs (cadr lem))
-               (rhs (caddr lem))
-               (m (%equiv-match-pattern lhs expr '())))
-          (if m
-              (%equiv-subst-pattern rhs m)
-              (loop (cdr ls)))))))
-
-(define (%equiv-norm-core expr dag-box lemmas unary-facts fuel-box)
-  (if (not (%equiv-fuel-tick! fuel-box))
-      (list 'sym-budget-exceeded expr)
-      (cond
-        ((integer? expr)
-         (lir-sem-u64 expr))
-        ((not (pair? expr))
-         expr)
-        (else
-         (let* ((op (car expr))
-                (raw-args (cdr expr))
-                (args (map (lambda (a) (%equiv-norm-core a dag-box lemmas unary-facts fuel-box)) raw-args))
-                (reduced
-                 (cond
-                   ((and (eq? op 'sym-add) (= (length args) 2))
-                    (let ((a (car args)) (b (cadr args)))
-                      (cond
-                        ((and (integer? a) (integer? b)) (lir-sem-u64 (+ a b)))
-                        ((equal? a 0) b)
-                        ((equal? b 0) a)
-                        ((equal? a b) (%equiv-norm-core (list 'sym-mul a 2) dag-box lemmas unary-facts fuel-box))
-                        ;; (sym-add (sym-mul x c1) (sym-mul x c2)) => (sym-mul x (u64 (+ c1 c2)))
-                        ((and (pair? a) (eq? (car a) 'sym-mul) (= (length a) 3)
-                              (pair? b) (eq? (car b) 'sym-mul) (= (length b) 3)
-                              (equal? (cadr a) (cadr b))
-                              (integer? (caddr a)) (integer? (caddr b)))
-                         (%equiv-norm-core (list 'sym-mul (cadr a) (lir-sem-u64 (+ (caddr a) (caddr b))))
-                                           dag-box lemmas unary-facts fuel-box))
-                        ;; (sym-add (sym-add x c1) c2) & canonical (sym-add c2 (sym-add c1 x)) => (sym-add (+ c1 c2) x)
-                        ((and (integer? a) (pair? b) (eq? (car b) 'sym-add) (= (length b) 3) (integer? (cadr b)))
-                         (%equiv-norm-core (list 'sym-add (lir-sem-u64 (+ a (cadr b))) (caddr b))
-                                           dag-box lemmas unary-facts fuel-box))
-                        ((and (pair? a) (eq? (car a) 'sym-add) (= (length a) 3)
-                              (integer? (caddr a)) (integer? b))
-                         (%equiv-norm-core (list 'sym-add (cadr a) (lir-sem-u64 (+ (caddr a) b)))
-                                           dag-box lemmas unary-facts fuel-box))
-                        ((%equiv-expr<? b a) (list 'sym-add b a))
-                        (else (list 'sym-add a b)))))
-
-                   ((and (eq? op 'sym-sub) (= (length args) 2))
-                    (let ((a (car args)) (b (cadr args)))
-                      (cond
-                        ((and (integer? a) (integer? b)) (lir-sem-u64 (- a b)))
-                        ((equal? b 0) a)
-                        ((equal? a b) 0)
-                        (else (list 'sym-sub a b)))))
-
-                   ((and (eq? op 'sym-mul) (= (length args) 2))
-                    (let ((a (car args)) (b (cadr args)))
-                      (cond
-                        ((and (integer? a) (integer? b)) (lir-sem-u64 (* a b)))
-                        ((or (equal? a 0) (equal? b 0)) 0)
-                        ((equal? a 1) b)
-                        ((equal? b 1) a)
-                        ((and (integer? a) (pair? b) (eq? (car b) 'sym-mul) (= (length b) 3) (integer? (cadr b)))
-                         (%equiv-norm-core (list 'sym-mul (lir-sem-u64 (* a (cadr b))) (caddr b))
-                                           dag-box lemmas unary-facts fuel-box))
-                        ((and (pair? a) (eq? (car a) 'sym-mul) (= (length a) 3)
-                              (integer? (caddr a)) (integer? b))
-                         (%equiv-norm-core (list 'sym-mul (cadr a) (lir-sem-u64 (* (caddr a) b)))
-                                           dag-box lemmas unary-facts fuel-box))
-                        ((%equiv-expr<? b a) (list 'sym-mul b a))
-                        (else (list 'sym-mul a b)))))
-
-                   ((and (eq? op 'sym-shl) (= (length args) 2))
-                    (let ((a (car args)) (k (cadr args)))
-                      (let ((p2 (%equiv-pow2-u64 k)))
-                        (if p2
-                            (%equiv-norm-core (list 'sym-mul a p2) dag-box lemmas unary-facts fuel-box)
-                            (list 'sym-shl a k)))))
-
-                   ((and (eq? op 'sym-xor) (= (length args) 2))
-                    (let ((a (car args)) (b (cadr args)))
-                      (cond
-                        ((equal? a b) 0)
-                        ((equal? a 0) b)
-                        ((equal? b 0) a)
-                        ((%equiv-expr<? b a) (list 'sym-xor b a))
-                        (else (list 'sym-xor a b)))))
-
-                   ((and (eq? op 'sym-and) (= (length args) 2))
-                    (let ((a (car args)) (b (cadr args)))
-                      (cond
-                        ((or (equal? a 0) (equal? b 0)) 0)
-                        ((equal? a b) a)
-                        ((%equiv-expr<? b a) (list 'sym-and b a))
-                        (else (list 'sym-and a b)))))
-
-                   ((and (eq? op 'sym-or) (= (length args) 2))
-                    (let ((a (car args)) (b (cadr args)))
-                      (cond
-                        ((equal? a 0) b)
-                        ((equal? b 0) a)
-                        ((equal? a b) a)
-                        ((%equiv-expr<? b a) (list 'sym-or b a))
-                        (else (list 'sym-or a b)))))
-
-                   ((and (eq? op 'sym-neg) (= (length args) 1))
-                    (let ((a (car args)))
-                      (cond
-                        ((integer? a) (lir-sem-u64 (- 0 a)))
-                        ((and (pair? a) (eq? (car a) 'sym-neg) (= (length a) 2)) (cadr a))
-                        (else (list 'sym-neg a)))))
-
-                   ((and (eq? op 'sym-not) (= (length args) 1))
-                    (let ((a (car args)))
-                      (cond
-                        ((integer? a) (lir-sem-u64 (- (- 0 a) 1)))
-                        ((and (pair? a) (eq? (car a) 'sym-not) (= (length a) 2)) (cadr a))
-                        (else (list 'sym-not a)))))
-
-                   ((and (eq? op 'sym-load) (= (length args) 2))
-                    (let ((m (car args)) (addr (cadr args)))
-                      (let loop ((cur-m m))
-                        (if (and (pair? cur-m) (eq? (car cur-m) 'sym-store) (= (length cur-m) 4))
-                            (let ((prev-m (cadr cur-m))
-                                  (s-addr (caddr cur-m))
-                                  (s-val (cadddr cur-m)))
-                              (cond
-                                ((equal? addr s-addr) s-val)
-                                ((%equiv-mem-non-alias? addr s-addr unary-facts)
-                                 (loop prev-m))
-                                (else (list 'sym-load cur-m addr))))
-                            (list 'sym-load cur-m addr)))))
-
-                   ;; Reorder independent stores canonically when provably non-aliasing
-                   ((and (eq? op 'sym-store) (= (length args) 3))
-                    (let ((prev-m (car args)) (a2 (cadr args)) (v2 (caddr args)))
-                      (if (and (pair? prev-m) (eq? (car prev-m) 'sym-store) (= (length prev-m) 4)
-                               (%equiv-mem-non-alias? (caddr prev-m) a2 unary-facts)
-                               (%equiv-expr<? a2 (caddr prev-m)))
-                          (%equiv-norm-core
-                           (list 'sym-store
-                                 (list 'sym-store (cadr prev-m) a2 v2)
-                                 (caddr prev-m)
-                                 (cadddr prev-m))
-                           dag-box lemmas unary-facts fuel-box)
-                          (list 'sym-store prev-m a2 v2))))
-
-                   (else (cons op args))))
-                (rewritten (%equiv-apply-lemmas reduced lemmas)))
-           (let ((final (if (equal? rewritten reduced)
-                            reduced
-                            (%equiv-norm-core rewritten dag-box lemmas unary-facts fuel-box))))
-             (%equiv-intern dag-box final)))))))
-
-(define (equiv-norm-expr expr lemmas unary-facts fuel-box)
-  (let ((dag-box (cons '() '()))
-        (all-lemmas (append lemmas (car *proof-rewrite-lemmas*))))
-    (%equiv-norm-core expr dag-box all-lemmas unary-facts fuel-box)))
-
-;; -----------------------------------------------------------------------
-;; 6.2 Symbolic Machine State & Single-Step Execution (`sym-step`)
-;; -----------------------------------------------------------------------
-
-(define (proof-sym-init-state)
-  ;; (list regs-alist mem-expr flags-expr path-conds)
-  (list '() '(sym-mem init) #f '()))
-
-(define (%sym-state-regs st)      (list-ref st 0))
-(define (%sym-state-mem st)       (list-ref st 1))
-(define (%sym-state-flags st)     (list-ref st 2))
-(define (%sym-state-path-cond st) (list-ref st 3))
-
-(define (%sym-reg-ref st opnd mem-fn)
-  (cond
-    ((integer? opnd) (lir-sem-u64 opnd))
-    ((and (pair? opnd) (eq? (car opnd) '%mem))
-     (list 'sym-load (%sym-state-mem st)
-           (list 'sym-addr (%sym-reg-ref st (cadr opnd) mem-fn)
-                 (if (pair? (cddr opnd)) (caddr opnd) 0))))
-    ((and (pair? opnd) (eq? (car opnd) '%stack))
-     (list 'sym-load (%sym-state-mem st) (list 'sym-addr '%stack (cadr opnd))))
-    (else
-     (let ((hit (assoc opnd (%sym-state-regs st))))
-       (if hit (cdr hit) (list 'sym-in opnd))))))
-
-(define (%sym-addr-of opnd st)
-  (cond
-    ((and (pair? opnd) (eq? (car opnd) '%mem))
-     (list 'sym-addr (%sym-reg-ref st (cadr opnd) #f)
-           (if (pair? (cddr opnd)) (caddr opnd) 0)))
-    ((and (pair? opnd) (eq? (car opnd) '%stack))
-     (list 'sym-addr '%stack (cadr opnd)))
-    (else (list 'sym-addr opnd 0))))
-
-(define (%sym-reg-set regs reg val)
-  (let loop ((xs regs) (acc '()) (found? #f))
-    (if (null? xs)
-        (if found? (reverse acc) (reverse (cons (cons reg val) acc)))
-        (if (equal? (caar xs) reg)
-            (loop (cdr xs) (cons (cons reg val) acc) #t)
-            (loop (cdr xs) (cons (car xs) acc) found?)))))
-
-(define (proof-sym-step state inst lemmas unary-facts fuel-box)
-  (if (or (not (pair? inst)) (not (%equiv-fuel-tick! fuel-box)))
-      state
-      (let* ((op (car inst))
-             (kind (lir-sem-op-sym-kind op))
-             (regs (%sym-state-regs state))
-             (mem (%sym-state-mem state))
-             (flags (%sym-state-flags state))
-             (pcond (%sym-state-path-cond state))
-             (argc (- (length inst) 1)))
-        (cond
-          ((or (eq? kind 'nop) (eq? kind 'label) (eq? kind 'ret))
-           state)
-          ((and (eq? kind 'copy) (>= argc 2))
-           (let ((dst (cadr inst))
-                 (src (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
-             (if (and (pair? dst) (memq (car dst) '(%mem %stack)))
-                 (list regs (equiv-norm-expr (list 'sym-store mem (%sym-addr-of dst state) src)
-                                             lemmas unary-facts fuel-box)
-                       flags pcond)
-                 (list (%sym-reg-set regs dst src) mem flags pcond))))
-          ((and (memq kind '(add64 sub64 mul64 shl64 shr64 sar64 and64 or64 xor64)) (>= argc 2))
-           (let* ((sym-op (cond
-                            ((eq? kind 'add64) 'sym-add)
-                            ((eq? kind 'sub64) 'sym-sub)
-                            ((eq? kind 'mul64) 'sym-mul)
-                            ((eq? kind 'shl64) 'sym-shl)
-                            ((eq? kind 'shr64) 'sym-shr)
-                            ((eq? kind 'sar64) 'sym-sar)
-                            ((eq? kind 'and64) 'sym-and)
-                            ((eq? kind 'or64)  'sym-or)
-                            (else 'sym-xor)))
-                  (dst (cadr inst))
-                  (lhs (if (>= argc 3) (caddr inst) dst))
-                  (rhs (if (>= argc 3) (cadddr inst) (caddr inst)))
-                  (val (equiv-norm-expr (list sym-op
-                                              (%sym-reg-ref state lhs #f)
-                                              (%sym-reg-ref state rhs #f))
-                                        lemmas unary-facts fuel-box)))
-             (list (%sym-reg-set regs dst val) mem flags pcond)))
-          ((and (memq kind '(neg64 not64)) (>= argc 1))
-           (let* ((dst (cadr inst))
-                  (src (if (>= argc 2) (caddr inst) dst))
-                  (sym-op (if (eq? kind 'neg64) 'sym-neg 'sym-not))
-                  (val (equiv-norm-expr (list sym-op (%sym-reg-ref state src #f))
-                                        lemmas unary-facts fuel-box)))
-             (list (%sym-reg-set regs dst val) mem flags pcond)))
-          ((and (eq? kind 'cmp) (>= argc 2))
-           (let ((a (equiv-norm-expr (%sym-reg-ref state (cadr inst) #f) lemmas unary-facts fuel-box))
-                 (b (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box)))
-             (list regs mem (list 'sym-cmp a b) pcond)))
-          ((and (eq? kind 'load) (>= argc 2))
-           (let* ((dst (cadr inst))
-                  (addr (%sym-addr-of (caddr inst) state))
-                  (val (equiv-norm-expr (list 'sym-load mem addr) lemmas unary-facts fuel-box)))
-             (list (%sym-reg-set regs dst val) mem flags pcond)))
-          ((and (eq? kind 'store) (>= argc 2))
-           (let* ((addr (%sym-addr-of (cadr inst) state))
-                  (val (equiv-norm-expr (%sym-reg-ref state (caddr inst) #f) lemmas unary-facts fuel-box))
-                  (new-mem (equiv-norm-expr (list 'sym-store mem addr val) lemmas unary-facts fuel-box)))
-             (list regs new-mem flags pcond)))
-          (else
-           (let ((dst (if (pair? (cdr inst)) (cadr inst) #f)))
-             (if (and dst (not (pair? dst)))
-                 (list (%sym-reg-set regs dst (list 'sym-opaque op (cdr inst))) mem flags pcond)
-                 state)))))))
-
-(define (proof-sym-exec-block insts init-state lemmas unary-facts fuel-box)
-  (let loop ((xs insts) (st init-state))
-    (if (null? xs)
-        st
-        (loop (cdr xs) (proof-sym-step st (car xs) lemmas unary-facts fuel-box)))))
-
-(define (%cfg-find-label-tail all-insts lbl)
-  (let loop ((xs all-insts))
-    (cond
-      ((null? xs) '())
-      ((and (pair? (car xs)) (eq? (caar xs) '%label) (equal? (cadar xs) lbl))
-       (cdr xs))
-      (else (loop (cdr xs))))))
-
-(define (proof-sym-exec-cfg insts init-state lemmas unary-facts fuel-box)
-  (let exec ((xs insts) (st init-state) (depth 0))
-    (cond
-      ((or (null? xs) (<= (car fuel-box) 0) (>= depth 32))
-       (list (list (%sym-state-path-cond st) st)))
-      (else
-       (let* ((inst (car xs))
-              (kind (if (pair? inst) (lir-sem-op-sym-kind (car inst)) 'nop)))
-         (cond
-           ((eq? kind 'jump)
-            (let ((tgt (%cfg-find-label-tail insts (cadr inst))))
-              (if (null? tgt)
-                  (list (list (%sym-state-path-cond st) st))
-                  (exec tgt st (+ depth 1)))))
-           ((eq? kind 'branch)
-            (let* ((op (car inst))
-                   (cond-sym (if (eq? op '%jump-cond) (cadr inst) op))
-                   (lbl (if (eq? op '%jump-cond) (caddr inst) (if (pair? (cddr inst)) (caddr inst) (cadr inst))))
-                   (guard-e (if (%sym-state-flags st)
-                                (list 'pred cond-sym (%sym-state-flags st))
-                                (list 'pred cond-sym (equiv-norm-expr (%sym-reg-ref st (cadr inst) #f) lemmas unary-facts fuel-box))))
-                   (st-t (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
-                               (cons (list 'true guard-e) (%sym-state-path-cond st))))
-                   (st-f (list (%sym-state-regs st) (%sym-state-mem st) (%sym-state-flags st)
-                               (cons (list 'false guard-e) (%sym-state-path-cond st))))
-                   (tgt (%cfg-find-label-tail insts lbl)))
-              (append (if (null? tgt)
-                          (list (list (%sym-state-path-cond st-t) st-t))
-                          (exec tgt st-t (+ depth 1)))
-                      (exec (cdr xs) st-f (+ depth 1)))))
-           ((eq? kind 'ret)
-            (list (list (%sym-state-path-cond st) st)))
-           (else
-            (exec (cdr xs) (proof-sym-step st inst lemmas unary-facts fuel-box) depth))))))))
 
 ;; -----------------------------------------------------------------------
 ;; 6.3 ObsEq & PartialEquiv Checker
 ;; -----------------------------------------------------------------------
 
 (define (%equiv-states-obseq? st1 st2 obs-regs lemmas unary-facts fuel-box)
-  (let rloop ((rs obs-regs))
-    (if (null? rs)
-        (let ((m1 (equiv-norm-expr (%sym-state-mem st1) lemmas unary-facts fuel-box))
-              (m2 (equiv-norm-expr (%sym-state-mem st2) lemmas unary-facts fuel-box)))
-          (if (equal? m1 m2)
-              (list #t 'ok)
-              (list #f (list 'mem-mismatch m1 m2))))
-        (let* ((r (car rs))
-               (v1 (equiv-norm-expr (%sym-reg-ref st1 r #f) lemmas unary-facts fuel-box))
-               (v2 (equiv-norm-expr (%sym-reg-ref st2 r #f) lemmas unary-facts fuel-box)))
-          (if (equal? v1 v2)
-              (rloop (cdr rs))
-              (list #f (list 'reg-mismatch r v1 v2)))))))
+  (let ((norm-fn (lambda (e) (equiv-norm-expr e lemmas unary-facts fuel-box))))
+    (if (or (symbol? obs-regs) (axiom-valid-obs-spec? obs-regs))
+        (obs-spec-check-states obs-regs st1 st2 #f norm-fn %sym-reg-ref %sym-state-mem %sym-state-trace)
+        (%axiom-legacy-states-obseq? st1 st2 obs-regs norm-fn))))
+
+(define (%proof-emit-kernel-rejection! res orig-insts opt-insts fn-name)
+  (let ((reason (if (pair? (cdr res)) (cadr res) 'unknown))
+        (detail (if (pair? (cddr res)) (caddr res) '())))
+    (cond
+      ((eq? reason 'forged-seal)
+       (if (not (proof-scan-for-forged-seal! opt-insts))
+           #f
+           (proof-report-forged-seal! opt-insts)))
+      ((eq? reason 'budget-exceeded)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-BUDGET orig-insts
+        "Symbolic PartialEquiv verification budget exhausted (fail-closed)"
+        "Simplify CFG or register rewrite lemmas."
+        '(partial-equiv) '(patch reject-unsafe-opt)))
+      ((eq? reason 'path-mismatch)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Path count mismatch between original and optimized LIR"
+        "Ensure branch structure is preserved or supply matching certificates."
+        '(partial-equiv paths) detail))
+      ((eq? reason 'path-cond-mismatch)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Path condition mismatch during PartialEquiv verification"
+        "Check branch condition equivalence."
+        '(partial-equiv path-cond) detail))
+      ((memq reason '(unknown-obs-spec invalid-obs-spec))
+       (proof-report-error!
+        'PROOF-OBS-SPEC-FAIL opt-insts
+        "Unknown or invalid ABI obs-spec passed to Axiom kernel"
+        "Use sysv-amd64-obs, aapcs64-obs, or a validated define-obs-spec." ))
+      ((eq? reason 'unsafe-lir-arity)
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Optimized LIR violates define-lir-op opcode/arity safety invariant"
+        "Fix instruction arity before equivalence certification."
+        '(total-equiv safety) opt-insts))
+      ((eq? reason 'unproved-termination)
+       (%equiv-report-counterexample!
+        'PROOF-TOTALITY-FAIL opt-insts
+        "Cannot certify TotalEquiv on loop without define/total seal or loop certificate"
+        "Provide a define-equiv-certificate or define/total termination witness."
+        '(total-equiv termination) fn-name))
+      ((eq? reason 'security-violation)
+       (let ((sec-code (if (and (pair? detail) (symbol? (car detail)))
+                           (car detail)
+                           'AXIOM-SEC-001)))
+         (%equiv-report-counterexample!
+          sec-code opt-insts
+          "L_lir_core security / ABI safety or constant-time invariant violated"
+          "Remove below-frame writes, managed opcodes, unauthorized jumps, or :secret-dependent branches/loads."
+          '(total-equiv security) detail)))
+      (else
+       (%equiv-report-counterexample!
+        'PROOF-EQUIV-FAIL opt-insts
+        "Observable state mismatch: candidate rewrite is NOT equivalent"
+        "Inspect counterexample values and fix rewrite rule."
+        '(partial-equiv obs-eq) detail))))
+  res)
 
 (define (proof-verify-partial-equiv orig-insts opt-insts obs-regs unary-facts)
-  (if (not (proof-scan-for-forged-seal! opt-insts))
-      (list 'rejected 'forged-seal 'PROOF-CWE-807)
-      (let* ((fuel-box (cons *proof-equiv-max-steps* '()))
-             (init-st (proof-sym-init-state))
-             (leaves1 (proof-sym-exec-cfg orig-insts init-st '() unary-facts fuel-box))
-             (leaves2 (proof-sym-exec-cfg opt-insts init-st '() unary-facts fuel-box)))
-        (cond
-          ((<= (car fuel-box) 0)
-           (%equiv-report-counterexample!
-            'PROOF-EQUIV-BUDGET orig-insts
-            "Symbolic PartialEquiv verification budget exhausted (fail-closed)"
-            "Simplify CFG or register rewrite lemmas."
-            '(partial-equiv) '(patch reject-unsafe-opt))
-           (list 'rejected 'budget-exceeded '()))
-          ((not (= (length leaves1) (length leaves2)))
-           (let ((ce (list 'path-count-mismatch (length leaves1) (length leaves2))))
-             (%equiv-report-counterexample!
-              'PROOF-EQUIV-FAIL opt-insts
-              "Path count mismatch between original and optimized LIR"
-              "Ensure branch structure is preserved or supply matching certificates."
-              '(partial-equiv paths) ce)
-             (list 'rejected 'path-mismatch ce)))
-          (else
-           (let ploop ((l1 leaves1) (l2 leaves2))
-             (if (null? l1)
-                 (begin
-                   (proof-stat-inc! 0)
-                   (list 'proved *proof-seal-cap* 'PartialEquiv))
-                 (let* ((pc1 (caar l1)) (st1 (cadar l1))
-                        (pc2 (caar l2)) (st2 (cadar l2)))
-                   (if (not (equal? pc1 pc2))
-                       (let ((ce (list 'path-cond-mismatch pc1 pc2)))
-                         (%equiv-report-counterexample!
-                          'PROOF-EQUIV-FAIL opt-insts
-                          "Path condition mismatch during PartialEquiv verification"
-                          "Check branch condition equivalence."
-                          '(partial-equiv path-cond) ce)
-                         (list 'rejected 'path-cond-mismatch ce))
-                       (let ((eqr (%equiv-states-obseq? st1 st2 obs-regs '() unary-facts fuel-box)))
-                         (if (car eqr)
-                             (ploop (cdr l1) (cdr l2))
-                             (begin
-                               (%equiv-report-counterexample!
-                                'PROOF-EQUIV-FAIL opt-insts
-                                "Observable state mismatch: candidate rewrite is NOT equivalent"
-                                "Inspect counterexample values and fix rewrite rule."
-                                '(partial-equiv obs-eq) (cadr eqr))
-                               (list 'rejected 'obs-mismatch (cadr eqr))))))))))))))
+  (let ((res (axiom-equiv-verify orig-insts opt-insts obs-regs #f unary-facts)))
+    (if (and (pair? res) (eq? (car res) 'proved))
+        (begin
+          (proof-stat-inc! 0)
+          res)
+        (%proof-emit-kernel-rejection! res orig-insts opt-insts #f))))
 
 ;; -----------------------------------------------------------------------
 ;; 6.4 Loop S-Expr Certificates, TotalEquiv & AI Superoptimization Gate
@@ -14649,7 +20615,7 @@
   ;; side = 'orig uses (car p), side = 'opt uses (cdr p), both mapped to shared (sym-in (cut (car p)))
   (let loop ((ps inv-pairs) (acc '()))
     (if (null? ps)
-        (list (reverse acc) '(sym-mem cut) #f '())
+        (list (reverse acc) '(sym-mem cut) #f '() '())
         (let* ((p (car ps))
                (reg (if (eq? side 'orig) (car p) (cdr p)))
                (canon (list 'sym-in (list 'cut (car p)))))
@@ -14744,67 +20710,18 @@
                      (list 'proved *proof-seal-cap* 'LoopEquiv
                            (proof-make-seal '(:loop-equiv) opt-insts))))))))))
 
-(define (%equiv-has-backedge? insts)
-  (let loop ((xs insts) (seen-labels '()))
-    (if (null? xs)
-        #f
-        (let ((inst (car xs)))
-          (cond
-            ((not (pair? inst)) (loop (cdr xs) seen-labels))
-            ((eq? (car inst) '%label)
-             (loop (cdr xs) (cons (cadr inst) seen-labels)))
-            ((memq (lir-sem-op-sym-kind (car inst)) '(jump branch))
-             (let ((tgt (if (eq? (car inst) '%jump-cond) (caddr inst) (cadr inst))))
-               (if (member tgt seen-labels)
-                   #t
-                   (loop (cdr xs) seen-labels))))
-            (else (loop (cdr xs) seen-labels)))))))
+;;; Note: %equiv-has-backedge? lives in axiom/equiv/symexec.scm.
 
 (define (proof-verify-total-equiv fn-name orig-insts opt-insts obs-regs cert unary-facts)
-  ;; equiv-of-meets: Termination && Memory/Opcode Safety && Relational Equivalence
-  (if (not (proof-scan-for-forged-seal! opt-insts))
-      (list 'rejected 'forged-seal 'PROOF-CWE-807)
-      (let* ((safe-ops?
-              (let chk ((xs opt-insts))
-                (if (null? xs)
-                    #t
-                    (let ((inst (car xs)))
-                      (if (pair? inst)
-                          (let ((op (car inst)))
-                            (if (or (eq? op '%proof-seal)
-                                    (not (lookup-lir-op op))
-                                    (lir-op-arity-ok? inst))
-                                (chk (cdr xs))
-                                #f))
-                          (chk (cdr xs)))))))
-             (has-loop? (or (%equiv-has-backedge? orig-insts)
-                            (%equiv-has-backedge? opt-insts)))
-             (term-ok? (or (not has-loop?)
-                           (proof-fn-terminating-sealed? fn-name)
-                           (and (pair? cert) (eq? (car cert) 'define-equiv-certificate)))))
-        (cond
-          ((not safe-ops?)
-           (%equiv-report-counterexample!
-            'PROOF-EQUIV-FAIL opt-insts
-            "Optimized LIR violates define-lir-op opcode/arity safety invariant"
-            "Fix instruction arity before equivalence certification."
-            '(total-equiv safety) opt-insts)
-           (list 'rejected 'unsafe-lir-arity opt-insts))
-          ((not term-ok?)
-           (%equiv-report-counterexample!
-            'PROOF-TOTALITY-FAIL opt-insts
-            "Cannot certify TotalEquiv on loop without define/total seal or loop certificate"
-            "Provide a define-equiv-certificate or define/total termination witness."
-            '(total-equiv termination) fn-name)
-           (list 'rejected 'unproved-termination fn-name))
-          (else
-           (let ((eq-res (if (and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
-                             (proof-verify-equiv-certificate cert orig-insts opt-insts unary-facts)
-                             (proof-verify-partial-equiv orig-insts opt-insts obs-regs unary-facts))))
-             (if (and (pair? eq-res) (eq? (car eq-res) 'proved) (eq? (cadr eq-res) *proof-seal-cap*))
-                 (list 'proved *proof-seal-cap* 'TotalEquiv
-                       (proof-make-seal '(:total-equiv) opt-insts))
-                 eq-res)))))))
+  ;; Delegate TotalEquiv (Termination && Safety && Meets && Relational Equivalence) to minimal TCB kernel.
+  (let ((res (axiom-equiv-verify-total fn-name orig-insts opt-insts obs-regs #f cert unary-facts)))
+    (if (and (pair? res) (eq? (car res) 'proved))
+        (begin
+          (proof-stat-inc! 0)
+          res)
+        (if (and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
+            res
+            (%proof-emit-kernel-rejection! res orig-insts opt-insts fn-name)))))
 
 (define (proof-verify-superopt-candidate fn-name orig-insts opt-insts obs-regs cert unary-facts)
   (let ((res (proof-verify-total-equiv fn-name orig-insts opt-insts obs-regs cert unary-facts)))
@@ -14839,13 +20756,56 @@
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " * " (%equiv-expr->lean4 (caddr e)) ")"))
     ((and (pair? e) (eq? (car e) 'sym-shl) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " <<< " (%equiv-expr->lean4 (caddr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-shr) (= (length e) 3))
+     (string-append "(" (%equiv-expr->lean4 (cadr e)) " >>> " (%equiv-expr->lean4 (caddr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-sar) (= (length e) 3))
+     (string-append "(BitVec.sshiftRight " (%equiv-expr->lean4 (cadr e)) " (" (%equiv-expr->lean4 (caddr e)) ").toNat)"))
     ((and (pair? e) (eq? (car e) 'sym-xor) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " ^^^ " (%equiv-expr->lean4 (caddr e)) ")"))
     ((and (pair? e) (eq? (car e) 'sym-and) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " &&& " (%equiv-expr->lean4 (caddr e)) ")"))
     ((and (pair? e) (eq? (car e) 'sym-or) (= (length e) 3))
      (string-append "(" (%equiv-expr->lean4 (cadr e)) " ||| " (%equiv-expr->lean4 (caddr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-not) (= (length e) 2))
+     (string-append "(~~~" (%equiv-expr->lean4 (cadr e)) ")"))
+    ((and (pair? e) (eq? (car e) 'sym-neg) (= (length e) 2))
+     (string-append "(-" (%equiv-expr->lean4 (cadr e)) ")"))
     (else "sorry")))
+
+(define (%equiv-collect-lean4-vars e1 e2)
+  (let ((vars-box (cons '() '())))
+    (let walk ((node (list e1 e2)))
+      (if (pair? node)
+          (if (and (eq? (car node) 'sym-in) (pair? (cdr node)) (symbol? (cadr node)))
+              (let* ((raw (symbol->string (cadr node)))
+                     (clean (if (and (> (string-length raw) 0) (char=? (string-ref raw 0) #\%))
+                                (substring raw 1 (string-length raw))
+                                raw))
+                     (vname (string-append "in_" clean)))
+                (if (not (member vname (car vars-box)))
+                    (set-car! vars-box (cons vname (car vars-box)))))
+              (begin
+                (walk (car node))
+                (walk (cdr node))))))
+    (let ((vs (reverse (car vars-box))))
+      (if (null? vs)
+          "in_rdi in_rsi in_rax"
+          (let join ((xs (cdr vs)) (acc (car vs)))
+            (if (null? xs)
+                acc
+                (join (cdr xs) (string-append acc " " (car xs)))))))))
+
+(define (proof-lean4-contains-sorry? s)
+  (if (not (string? s))
+      #t
+      (let ((n (string-length s))
+            (needle "sorry")
+            (k 5))
+        (let loop ((i 0))
+          (cond
+            ((> (+ i k) n) #f)
+            ((string=? (substring s i (+ i k)) needle) #t)
+            (else (loop (+ i 1))))))))
 
 (define (proof-export-lean4-obligation thm-name orig-insts opt-insts obs-regs)
   (let* ((fuel1 (cons *proof-equiv-max-steps* '()))
@@ -14853,13 +20813,16 @@
          (st1 (proof-sym-exec-block orig-insts (proof-sym-init-state) '() '() fuel1))
          (st2 (proof-sym-exec-block opt-insts (proof-sym-init-state) '() '() fuel2))
          (r0 (if (pair? obs-regs) (car obs-regs) '%ret))
-         (e1 (%equiv-expr->lean4 (%sym-reg-ref st1 r0 #f)))
-         (e2 (%equiv-expr->lean4 (%sym-reg-ref st2 r0 #f)))
+         (raw1 (%sym-reg-ref st1 r0 #f))
+         (raw2 (%sym-reg-ref st2 r0 #f))
+         (e1 (%equiv-expr->lean4 raw1))
+         (e2 (%equiv-expr->lean4 raw2))
+         (params (%equiv-collect-lean4-vars raw1 raw2))
          (nm (if (symbol? thm-name) (symbol->string thm-name) "ulisp_equiv")))
-    (string-append "theorem " nm " (in_rdi in_rsi in_rax : BitVec 64) : "
+    (string-append "theorem " nm " (" params " : BitVec 64) : "
                    e1 " = " e2 " := by decide_or_bv_decide\n")))
 
-(define (proof-verify-equiv-file path export-lean4?)
+(define (proof-verify-equiv-file-audited path export-lean4? audit-axioms? fresh? dump-theorem? model-boundary?)
   (if (not (diagnostic-safe-output-path? path))
       (begin
         (display-stderr (string-append "ulisp: unsafe --verify-equiv path rejected (CWE-22): " path "\n"))
@@ -14887,21 +20850,147 @@
                          (opt (if opt-f (cadr opt-f) '()))
                          (obs (if obs-f (cadr obs-f) '(%ret)))
                          (cert (if cert-f (cadr cert-f) #f))
-                         (facts (if facts-f (cadr facts-f) '())))
-                    (if export-lean4?
+                         (facts (if facts-f (cadr facts-f) '()))
+                         (audit-target (if cert cert bundle))
+                         (audit-ok? (if audit-axioms?
+                                        (let ((rep (axiom-audit-dependencies audit-target orig opt)))
+                                          (if (axiom-audit-passed? rep)
+                                              #t
+                                              (begin
+                                                (display "REJECTED AuditAxioms: ")
+                                                (write rep)
+                                                (newline)
+                                                #f)))
+                                        #t)))
+                    (if dump-theorem?
                         (begin
-                          (display (proof-export-lean4-obligation fn-name orig opt obs))
-                          #t)
-                        (let ((res (proof-verify-superopt-candidate fn-name orig opt obs cert facts)))
-                          (if (and (pair? res) (eq? (car res) 'accepted))
-                              (begin
-                                (display "VERIFIED TotalEquiv: candidate sealed\n")
-                                #t)
-                              (begin
-                                (display "REJECTED TotalEquiv: ")
-                                (write res)
-                                (newline)
-                                #f)))))))))))
+                          (write (axiom-dump-expanded-theorem fn-name audit-target orig opt obs))
+                          (newline)))
+                    (if model-boundary?
+                        (begin
+                          (write (axiom-model-boundary-report))
+                          (newline)))
+                    (if (not audit-ok?)
+                        #f
+                        (if export-lean4?
+                            (let ((lean-out (proof-export-lean4-obligation fn-name orig opt obs)))
+                              (if (and audit-axioms? (proof-lean4-contains-sorry? lean-out))
+                                  (begin
+                                    (display-stderr "ulisp: rejected Lean4 export containing sorry under --audit-axioms\n")
+                                    #f)
+                                  (begin
+                                    (display lean-out)
+                                    #t)))
+                            (let ((res (if fresh?
+                                           (axiom-with-fresh-audit-state
+                                            (lambda ()
+                                              (proof-verify-superopt-candidate fn-name orig opt obs cert facts)))
+                                           (proof-verify-superopt-candidate fn-name orig opt obs cert facts))))
+                              (if (and (pair? res) (eq? (car res) 'accepted))
+                                  (begin
+                                    (display "VERIFIED TotalEquiv: candidate sealed\n")
+                                    #t)
+                                  (begin
+                                    (display "REJECTED TotalEquiv: ")
+                                    (write res)
+                                    (newline)
+                                    #f))))))))))))
+
+(define (proof-verify-equiv-file path export-lean4?)
+  (proof-verify-equiv-file-audited path export-lean4? #f #f #f #f))
+
+;; -----------------------------------------------------------------------
+;; 6.6 Verified LIR Patch Bundle Loader & Hot Function Exporter (#1043)
+;; -----------------------------------------------------------------------
+
+(define (%proof-safe-io-path? path)
+  (if (not (diagnostic-safe-output-path? path))
+      #f
+      (let ((len (string-length path)))
+        (let loop ((i 0))
+          (if (>= i len)
+              #t
+              (let ((ch (string-ref path i)))
+                (if (or (char=? ch #\;)
+                        (char=? ch #\|)
+                        (char=? ch #\&)
+                        (char=? ch #\`)
+                        (char=? ch #\$)
+                        (char=? ch #\<)
+                        (char=? ch #\>)
+                        (char=? ch #\*)
+                        (char=? ch #\?))
+                    #f
+                    (loop (+ i 1)))))))))
+
+(define (proof-apply-verified-patch-file path)
+  (if (not (%proof-safe-io-path? path))
+      (begin
+        (proof-report-error!
+         'AXIOM-PATCH-FAIL path
+         (string-append "Unsafe --apply-verified-patch path rejected (CWE-22): "
+                        (if (string? path) path "<non-string>"))
+         "Provide a normalized relative or clean path without '..' or shell metacharacters.")
+        #f)
+      (let ((p (open-input-file path)))
+        (if (not p)
+            (begin
+              (proof-report-error!
+               'AXIOM-PATCH-FAIL path
+               (string-append "Cannot open --apply-verified-patch file: " path)
+               "Verify the patch bundle file exists and is readable.")
+              #f)
+            (let ((form (read p)))
+              (close-input-port p)
+              (let ((patches
+                     (cond
+                       ((and (pair? form) (eq? (car form) 'verified-lir-patch))
+                        (list form))
+                       ((and (pair? form) (eq? (car form) 'verified-lir-patch-bundle))
+                        (cdr form))
+                       (else #f))))
+                (if (not patches)
+                    (begin
+                      (proof-report-error!
+                       'AXIOM-PATCH-FAIL form
+                       "Malformed verified LIR patch bundle S-expression"
+                       "Expected (verified-lir-patch ...) or (verified-lir-patch-bundle ...).")
+                      #f)
+                    (let loop ((xs patches) (ok? #t))
+                      (if (or (not ok?) (null? xs))
+                          ok?
+                          (let ((sres (axiom-verify-and-seal-patch-bundle (car xs))))
+                            (if (and (pair? sres) (eq? (car sres) 'sealed))
+                                (loop (cdr xs) #t)
+                                (begin
+                                  (proof-report-error!
+                                   'AXIOM-PATCH-FAIL (car xs)
+                                   "Verified LIR patch failed Axiom 5-stage verification (fail-closed)"
+                                   "Fix candidate equivalence, ABI safety, or constant-time violations.")
+                                  (loop (cdr xs) #f)))))))))))))
+
+(define (proof-dump-hot-lir-file ir-program path target-fn)
+  (if (not (%proof-safe-io-path? path))
+      (begin
+        (proof-report-error!
+         'AXIOM-PATCH-FAIL path
+         (string-append "Unsafe --dump-hot-lir path rejected (CWE-22): "
+                        (if (string? path) path "<non-string>"))
+         "Provide a clean output path without '..' or shell metacharacters.")
+        #f)
+      (let ((p (open-output-file path)))
+        (if (not p)
+            (begin
+              (proof-report-error!
+               'AXIOM-PATCH-FAIL path
+               (string-append "Cannot open --dump-hot-lir output file: " path)
+               "Ensure parent directory exists and is writable.")
+              #f)
+            (let ((fns (axiom-extract-hot-lir-functions ir-program target-fn)))
+              (write (cons 'hot-lir-export fns) p)
+              (newline p)
+              (close-output-port p)
+              #t)))))
 ;;; =======================================================================
 ;;; ULisp Compiler: Unified Pass Manager & Optimization Pipeline Scheduler
 ;;; Conforms to DSN-33 Architecture Specification & Issue #598
@@ -16218,6 +22307,39 @@
 (define (lir-tv-eligible-lang? lang)
   (if (memq lang '(L_mir_ssa L_lir_core L_lir_mach)) #t #f))
 
+;;; -----------------------------------------------------------------------
+;;; 6c. Post-Pass O(V+E) Result Checkers Control (Issue #1052)
+;;; -----------------------------------------------------------------------
+
+(define *post-pass-checkers-enabled* (cons #f '()))
+(define *post-pass-checkers-hook* (cons #f '()))
+
+(define (post-pass-checkers-enabled?)
+  (car *post-pass-checkers-enabled*))
+
+(define (enable-post-pass-checkers!)
+  (set-car! *post-pass-checkers-enabled* #t)
+  #t)
+
+(define (disable-post-pass-checkers!)
+  (set-car! *post-pass-checkers-enabled* #f)
+  #f)
+
+(define (register-post-pass-checkers-hook! proc)
+  (set-car! *post-pass-checkers-hook* proc)
+  proc)
+
+(define (post-pass-checkers-verify-step! pass-id src-ir tgt-ir)
+  (if (and (car *post-pass-checkers-enabled*)
+           (car *post-pass-checkers-hook*)
+           (pair? tgt-ir)
+           (eq? (car tgt-ir) '%lir-program))
+      (let ((res ((car *post-pass-checkers-hook*) pass-id tgt-ir src-ir)))
+        (if (and (pair? res) (not (car res)))
+            (error "Post-Pass Result Checker Violation in pass" (list pass-id res))
+            #t))
+      #t))
+
 (define (pass-vm-tv-verify-step! pass-id src-ir tgt-ir)
   (let ((n (verify-each-pass-vm-vectors)))
     (if (and n
@@ -16274,66 +22396,46 @@
         (reset-picopass-provenance!))
     (with-call-frame id input-ast
       (lambda ()
-        (if (pipeline-time-passes?)
-            (let* ((t0 (current-time-monotonic-us))
-                   (m0 (current-heap-alloc-bytes))
-                   (output-ast (invoke-pass-fn))
-                   (t1 (current-time-monotonic-us))
-                   (m1 (current-heap-alloc-bytes))
-                   (elapsed-us (let ((d (- t1 t0))) (if (< d 0) 0 d)))
-                   (alloc-bytes (let ((d (- m1 m0))) (if (< d 0) 0 d))))
-              (record-pass-timing! id pname elapsed-us alloc-bytes)
-              (if (or trace-mode (nanopass-trace-enabled?) (picopass-provenance-enabled?))
-                  (nanopass-display-ast-diff id input-ast output-ast))
-              (if (or (pipeline-print-after-all?)
-                      (eq? (pipeline-dump-ir) id)
-                      (eq? (pipeline-dump-ir) 'all))
-                  (dump-pass-ir id 'output output-ast))
-              (if (and verify-mode vphase)
-                  (if (not (verify-pass-output vphase output-ast))
-                      (error "IR Verifier Invariant Violation in pass" id)))
-              (if (and (self-sast-enabled?)
-                       (lir-tv-eligible-lang? (pass-out-lang pass-desc))
-                       (pair? output-ast)
-                       (eq? (car output-ast) '%lir-program))
-                  (sast-audit-lir-program output-ast))
-              (if (and (verify-each-pass-vm-vectors)
-                       (lir-tv-eligible-lang? (pass-in-lang pass-desc))
-                       (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
-                  (pass-vm-tv-verify-step! id input-ast output-ast))
-              (if (or (eq? (pass-out-lang pass-desc) 'L-Residual-ANF)
-                      (eq? vphase 'residual-anf)
-                      (eq? vphase 'stage-poly-lower))
-                  (if (not (verify-residual-anf-conformance output-ast))
-                      (error "Grammar Conformance Violation: residual AST contains meta-syntax in pass" id)
-                      output-ast)
-                  output-ast))
-            (let ((output-ast (invoke-pass-fn)))
-              (if (or trace-mode (nanopass-trace-enabled?) (picopass-provenance-enabled?))
-                  (nanopass-display-ast-diff id input-ast output-ast))
-              (if (or (pipeline-print-after-all?)
-                      (eq? (pipeline-dump-ir) id)
-                      (eq? (pipeline-dump-ir) 'all))
-                  (dump-pass-ir id 'output output-ast))
-              (if (and verify-mode vphase)
-                  (if (not (verify-pass-output vphase output-ast))
-                      (error "IR Verifier Invariant Violation in pass" id)))
-              (if (and (self-sast-enabled?)
-                       (lir-tv-eligible-lang? (pass-out-lang pass-desc))
-                       (pair? output-ast)
-                       (eq? (car output-ast) '%lir-program))
-                  (sast-audit-lir-program output-ast))
-              (if (and (verify-each-pass-vm-vectors)
-                       (lir-tv-eligible-lang? (pass-in-lang pass-desc))
-                       (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
-                  (pass-vm-tv-verify-step! id input-ast output-ast))
-              (if (or (eq? (pass-out-lang pass-desc) 'L-Residual-ANF)
-                      (eq? vphase 'residual-anf)
-                      (eq? vphase 'stage-poly-lower))
-                  (if (not (verify-residual-anf-conformance output-ast))
-                      (error "Grammar Conformance Violation: residual AST contains meta-syntax in pass" id)
-                      output-ast)
-                  output-ast)))))))
+        (let ((finalize-pass-output
+               (lambda (output-ast)
+                 (if (or trace-mode (nanopass-trace-enabled?) (picopass-provenance-enabled?))
+                     (nanopass-display-ast-diff id input-ast output-ast))
+                 (if (or (pipeline-print-after-all?)
+                         (eq? (pipeline-dump-ir) id)
+                         (eq? (pipeline-dump-ir) 'all))
+                     (dump-pass-ir id 'output output-ast))
+                 (if (and verify-mode vphase)
+                     (if (not (verify-pass-output vphase output-ast))
+                         (error "IR Verifier Invariant Violation in pass" id)))
+                 (if (and (self-sast-enabled?)
+                          (lir-tv-eligible-lang? (pass-out-lang pass-desc))
+                          (pair? output-ast)
+                          (eq? (car output-ast) '%lir-program))
+                     (sast-audit-lir-program output-ast))
+                 (if (and (verify-each-pass-vm-vectors)
+                          (lir-tv-eligible-lang? (pass-in-lang pass-desc))
+                          (lir-tv-eligible-lang? (pass-out-lang pass-desc)))
+                     (pass-vm-tv-verify-step! id input-ast output-ast))
+                 (if (lir-tv-eligible-lang? (pass-out-lang pass-desc))
+                     (post-pass-checkers-verify-step! id input-ast output-ast))
+                 (if (or (eq? (pass-out-lang pass-desc) 'L-Residual-ANF)
+                         (eq? vphase 'residual-anf)
+                         (eq? vphase 'stage-poly-lower))
+                     (if (not (verify-residual-anf-conformance output-ast))
+                         (error "Grammar Conformance Violation: residual AST contains meta-syntax in pass" id)
+                         output-ast)
+                     output-ast))))
+          (if (pipeline-time-passes?)
+              (let* ((t0 (current-time-monotonic-us))
+                     (m0 (current-heap-alloc-bytes))
+                     (output-ast (invoke-pass-fn))
+                     (t1 (current-time-monotonic-us))
+                     (m1 (current-heap-alloc-bytes))
+                     (elapsed-us (let ((d (- t1 t0))) (if (< d 0) 0 d)))
+                     (alloc-bytes (let ((d (- m1 m0))) (if (< d 0) 0 d))))
+                (record-pass-timing! id pname elapsed-us alloc-bytes)
+                (finalize-pass-output output-ast))
+              (finalize-pass-output (invoke-pass-fn))))))))
 
 (define (pm-post-pass-cleanup! pid)
   (cond
@@ -18129,6 +24231,11 @@
                                  new-facts)))))
                   (else
                    (loop (cdr xs) mem-locs facts)))))))))
+
+(define (dataflow-export-unary-facts-with-contract insts contract)
+  (let ((df-facts (dataflow-export-unary-facts insts))
+        (cap-facts (if contract (axiom-contract->unary-facts contract) '())))
+    (append df-facts cap-facts)))
 ;;; =======================================================================
 ;;; ULisp Compiler: Unified First-Class Symbol Binding & Scope Sets Engine
 ;;; Conforms to DSN-33-02 §3.2, DSN-38 §2 (B3/B4) & Issue #837
@@ -19429,6 +25536,21 @@
 (define *ctfe-elided-hard-limit* 1000000)
 (define *ctfe-fuel-elided-active* (cons #f '()))
 (define *ctfe-elided-steps* (cons 0 '()))
+(define *core-anf-dynamic-eval-mode* (cons #f '()))
+(define *core-anf-dynamic-depth-limit* 4096)
+
+(define (with-core-anf-dynamic-eval thunk)
+  (let ((prev (car *core-anf-dynamic-eval-mode*)))
+    (set-car! *core-anf-dynamic-eval-mode* #t)
+    (guard (ex (else
+                (set-car! *core-anf-dynamic-eval-mode* prev)
+                (raise ex)))
+      (let ((res (thunk)))
+        (set-car! *core-anf-dynamic-eval-mode* prev)
+        res))))
+
+(define (ctfe-fuel-exhausted? fuel)
+  (and fuel (<= fuel 0)))
 
 (define (ctfe-step-fuel fuel)
   (if (car *ctfe-fuel-elided-active*)
@@ -19438,6 +25560,11 @@
             0
             fuel))
       (- fuel 1)))
+
+(define (ctfe-dec-fuel fuel)
+  (if fuel
+      (ctfe-step-fuel fuel)
+      #f))
 
 ;;; Sentinel token representing evaluation failure, timeout, or free variable
 (define *ctfe-failure* (cons '%ctfe-failure 'unreduced))
@@ -19599,6 +25726,69 @@
 (define (%ctfe-num-guard r)
   (if (ctfe-valid-fixnum? r) r *ctfe-failure*))
 
+(define (%ctfe-utf8-cont? b)
+  (and (>= b #x80) (<= b #xBF)))
+
+(define (%ctfe-utf8-step str i len)
+  (let ((b0 (char->integer (string-ref str i))))
+    (cond
+      ((< b0 #x80) (cons b0 (+ i 1)))
+      ((and (>= b0 #xC2) (<= b0 #xDF) (< (+ i 1) len))
+       (let ((b1 (char->integer (string-ref str (+ i 1)))))
+         (if (%ctfe-utf8-cont? b1)
+             (cons (+ (* (- b0 #xC0) 64) (- b1 #x80)) (+ i 2))
+             (cons b0 (+ i 1)))))
+      ((and (>= b0 #xE0) (<= b0 #xEF) (< (+ i 2) len))
+       (let ((b1 (char->integer (string-ref str (+ i 1))))
+             (b2 (char->integer (string-ref str (+ i 2)))))
+         (if (and (%ctfe-utf8-cont? b1)
+                  (%ctfe-utf8-cont? b2)
+                  (not (and (= b0 #xE0) (< b1 #xA0)))
+                  (not (and (= b0 #xED) (>= b1 #xA0))))
+             (cons (+ (* (- b0 #xE0) 4096) (+ (* (- b1 #x80) 64) (- b2 #x80))) (+ i 3))
+             (cons b0 (+ i 1)))))
+      ((and (>= b0 #xF0) (<= b0 #xF4) (< (+ i 3) len))
+       (let ((b1 (char->integer (string-ref str (+ i 1))))
+             (b2 (char->integer (string-ref str (+ i 2))))
+             (b3 (char->integer (string-ref str (+ i 3)))))
+         (if (and (%ctfe-utf8-cont? b1)
+                  (%ctfe-utf8-cont? b2)
+                  (%ctfe-utf8-cont? b3)
+                  (not (and (= b0 #xF0) (< b1 #x90)))
+                  (not (and (= b0 #xF4) (> b1 #x8F))))
+             (cons (+ (* (- b0 #xF0) 262144)
+                      (+ (* (- b1 #x80) 4096)
+                         (+ (* (- b2 #x80) 64) (- b3 #x80))))
+                   (+ i 4))
+             (cons b0 (+ i 1)))))
+      (else (cons b0 (+ i 1))))))
+
+(define (%ctfe-utf8-string-length str)
+  (let ((blen (string-length str)))
+    (let scan ((i 0) (cp-count 0))
+      (if (>= i blen)
+          cp-count
+          (let ((b0 (char->integer (string-ref str i))))
+            (if (< b0 #x80)
+                (scan (+ i 1) (+ cp-count 1))
+                (let ((step (%ctfe-utf8-step str i blen)))
+                  (scan (cdr step) (+ cp-count 1)))))))))
+
+(define (%ctfe-utf8-string-ref str idx)
+  (let ((blen (string-length str)))
+    (let loop ((i 0) (k 0))
+      (if (>= i blen)
+          #f
+          (let ((b0 (char->integer (string-ref str i))))
+            (if (< b0 #x80)
+                (if (= k idx)
+                    (integer->char b0)
+                    (loop (+ i 1) (+ k 1)))
+                (let ((step (%ctfe-utf8-step str i blen)))
+                  (if (= k idx)
+                      (integer->char (car step))
+                      (loop (cdr step) (+ k 1))))))))))
+
 (define (ctfe-apply-primitive op args)
   (let ((nargs (length args)))
     (cond
@@ -19647,7 +25837,7 @@
            ((bitwise-not) (if (number? v) (ctfe-bitwise-not v) *ctfe-failure*))
            ((char->integer) (if (char? v) (char->integer v) *ctfe-failure*))
            ((integer->char) (if (and (number? v) (>= v 0) (<= v #x10ffff)) (integer->char v) *ctfe-failure*))
-           ((string-length) (if (string? v) (string-length v) *ctfe-failure*))
+           ((string-length) (if (string? v) (%ctfe-utf8-string-length v) *ctfe-failure*))
            ((vector-length) (if (vector? v) (vector-length v) *ctfe-failure*))
            ((guest-pack-fixnum) (if (number? v) (guest-pack-fixnum v) *ctfe-failure*))
            ((guest-unpack-fixnum) (if (number? v) (guest-unpack-fixnum v) *ctfe-failure*))
@@ -19715,8 +25905,8 @@
            ((char>=?) (if (and (char? v1) (char? v2)) (char>=? v1 v2) *ctfe-failure*))
            ((string=?) (if (and (string? v1) (string? v2)) (string=? v1 v2) *ctfe-failure*))
            ((string-ref)
-            (if (and (string? v1) (number? v2) (>= v2 0) (< v2 (string-length v1)))
-                (string-ref v1 v2)
+            (if (and (string? v1) (number? v2) (>= v2 0))
+                (or (%ctfe-utf8-string-ref v1 v2) *ctfe-failure*)
                 *ctfe-failure*))
            ((vector-ref)
             (if (and (vector? v1) (number? v2) (>= v2 0) (< v2 (vector-length v1)))
@@ -20162,7 +26352,7 @@
     ((eq? op 'length) (if (list? a) (length a) *ctfe-failure*))
     ((eq? op 'reverse) (if (list? a) (reverse a) *ctfe-failure*))
     ((eq? op '-) (if (number? a) (%ctfe-num-guard (- 0 a)) *ctfe-failure*))
-    ((eq? op 'string-length) (if (string? a) (string-length a) *ctfe-failure*))
+    ((eq? op 'string-length) (if (string? a) (%ctfe-utf8-string-length a) *ctfe-failure*))
     ((eq? op 'char->integer) (if (char? a) (char->integer a) *ctfe-failure*))
     ((eq? op 'integer->char) (if (and (number? a) (>= a 0) (<= a #x10ffff)) (integer->char a) *ctfe-failure*))
     ((eq? op 'vector-length) (if (vector? a) (vector-length a) *ctfe-failure*))
@@ -20197,8 +26387,8 @@
     ((eq? op 'string=?) (if (and (string? a) (string? b)) (string=? a b) *ctfe-failure*))
     ((eq? op 'boolean=?) (if (and (boolean? a) (boolean? b)) (eq? a b) *ctfe-failure*))
     ((eq? op 'symbol=?) (if (and (symbol? a) (symbol? b)) (eq? a b) *ctfe-failure*))
-    ((eq? op 'string-ref) (if (and (string? a) (number? b) (>= b 0) (< b (string-length a)))
-                              (string-ref a b)
+    ((eq? op 'string-ref) (if (and (string? a) (number? b) (>= b 0))
+                              (or (%ctfe-utf8-string-ref a b) *ctfe-failure*)
                               *ctfe-failure*))
     ((eq? op 'vector-ref) (if (and (vector? a) (number? b) (>= b 0) (< b (vector-length a)))
                               (vector-ref a b)
@@ -20226,8 +26416,8 @@
     ((eq? op 'vector-ref) (if (and (vector? a) (number? b) (>= b 0) (< b (vector-length a)))
                               (vector-ref a b)
                               *ctfe-failure*))
-    ((eq? op 'string-ref) (if (and (string? a) (number? b) (>= b 0) (< b (string-length a)))
-                              (string-ref a b)
+    ((eq? op 'string-ref) (if (and (string? a) (number? b) (>= b 0))
+                              (or (%ctfe-utf8-string-ref a b) *ctfe-failure*)
                               *ctfe-failure*))
     ((eq? op 'substring) (if (and (string? a) (number? b) (number? c)
                                   (>= b 0) (<= b c) (<= c (string-length a)))
@@ -20289,7 +26479,7 @@
   ;; In Now stage, lifting is an identity operation
   val)
 
-(define (make-now-dict)
+(define *now-dict-singleton*
   (%make-stage-dict-raw
     'now
     1
@@ -20302,6 +26492,9 @@
     now-dict-emit-call
     now-dict-lift-val
     default-stage-csp-error-reporter))
+
+(define (make-now-dict)
+  *now-dict-singleton*)
 
 ;;; -----------------------------------------------------------------------
 ;;; 6. Later Dictionary (Residualization & MIR-ANF Node Emitter)
@@ -20386,6 +26579,10 @@
 ;; Constructor helpers
 (define (make-static-val tag payload host-sp guest-sp)
   (%make-stage-val-raw tag 'pure-static payload host-sp guest-sp))
+
+(define *stage-val-true* (make-static-val 'boolean #t #f #f))
+(define *stage-val-false* (make-static-val 'boolean #f #f #f))
+(define *stage-val-unspecified* (make-static-val 'unspecified #f #f #f))
 
 (define (make-dynamic-val tag payload host-sp guest-sp)
   (%make-stage-val-raw tag 'pure-dynamic payload host-sp guest-sp))
@@ -20665,6 +26862,25 @@
 (define (register-core-anf-trace-hook! proc)
   (set-car! *core-anf-trace-hook-cell* proc)
   proc)
+
+(define (eval-in-stage-apply-known-prim-2 dict op sv1 sv2 loc)
+  (if (and (stage-dict-now? dict)
+           (stage-val-pure-static? sv1)
+           (stage-val-pure-static? sv2)
+           (not (stage-impure-primitive? op)))
+      (let* ((v1 (stage-val-payload sv1))
+             (v2 (stage-val-payload sv2))
+             (raw-res (now-dict-apply-prim-2 dict op v1 v2)))
+        (if (ctfe-failure? raw-res)
+            (eval-in-stage-apply-known-prim dict op (list sv1 sv2) loc)
+            (begin
+              (let ((hook (car *core-anf-trace-hook-cell*)))
+                (if (procedure? hook)
+                    (hook 'prim-op op (list v1 v2) raw-res)))
+              (if (and (not loc) (boolean? raw-res))
+                  (if raw-res *stage-val-true* *stage-val-false*)
+                  (make-static-val (stage-constant-type raw-res) raw-res loc #f)))))
+      (eval-in-stage-apply-known-prim dict op (list sv1 sv2) loc)))
 
 (define (eval-in-stage-apply-known-prim dict op args loc)
   (let ((nargs (length args)))
@@ -21243,277 +27459,367 @@
   (let ((entry (assq spec-fn (car *active-spec-body-cache-cell*))))
     (if entry (cdr entry) #f)))
 
-(define (eval-in-stage-apply dict env head args-exprs fuel depth)
+(define (stage-expr-captures-closure? expr)
+  (cond
+    ((not (pair? expr)) #f)
+    ((eq? (car expr) 'quote) #f)
+    ((memq (car expr) '(lambda case-lambda call/cc call-with-current-continuation %raw-call/cc letrec))
+     #t)
+    ((and (eq? (car expr) 'define)
+          (pair? (cdr expr))
+          (pair? (cadr expr)))
+     #t)
+    (else
+     (let loop ((xs expr))
+       (cond
+         ((null? xs) #f)
+         ((pair? xs)
+          (if (stage-expr-captures-closure? (car xs))
+              #t
+              (loop (cdr xs))))
+         (else
+          (stage-expr-captures-closure? xs)))))))
+
+(define (stage-build-frame-cells params vals tail-env)
+  (if (null? params)
+      tail-env
+      (cons (cons (car params) (car vals))
+            (stage-build-frame-cells (cdr params) (cdr vals) tail-env))))
+
+(define (stage-arity-matches? params vals)
+  (cond
+    ((null? params) (null? vals))
+    ((and (pair? params) (pair? vals))
+     (stage-arity-matches? (cdr params) (cdr vals)))
+    (else #f)))
+
+(define (stage-update-frame! params vals cells)
+  (if (not (null? params))
+      (begin
+        (set-cdr! (car cells) (car vals))
+        (stage-update-frame! (cdr params) (cdr vals) (cdr cells)))))
+
+(define (eval-in-stage-eval-args dict env args-exprs fuel depth)
   (let loop ((exprs args-exprs)
              (curr-fuel fuel)
              (acc '()))
     (cond
       ((null? exprs)
-       (let ((evaled-args (reverse acc)))
-         (if (stage-known-primitive? head)
-             (eval-in-stage-apply-known-prim dict head evaled-args #f)
-             ;; Variable or lambda application
-             (let ((callee-sv (eval-in-stage dict env head curr-fuel depth)))
-               (cond
-                 ((stage-csp-error? callee-sv) callee-sv)
-                 ((stage-dict-now? dict)
-                  (let ((callee (stage-val-payload callee-sv))
-                        (arg-vals (extract-payloads evaled-args)))
-                    (if (and (pair? callee)
-                             (or (eq? (car callee) '%ctfe-closure)
-                                 (eq? (car callee) '%res-closure))
-                             (= (length (cadr callee)) (length evaled-args)))
-                        (let* ((is-res? (eq? (car callee) '%res-closure))
-                               (params (cadr callee))
-                               (fbody (caddr callee))
-                               (cenv (cadddr callee))
-                               (tail (cddddr callee))
-                               (c-fname (if (and (not is-res?) (pair? tail))
-                                            (car tail)
-                                            (if (symbol? head) head #f)))
-                               (rec-specs (if is-res?
-                                              (if (pair? tail) (car tail) #f)
-                                              (if (and (pair? tail) (pair? (cdr tail)))
-                                                  (cadr tail)
-                                                  #f)))
-                               (rec-env (if rec-specs
-                                            (stage-bind-rec-specs cenv rec-specs)
-                                            (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
-                               (call-env (let bind ((ps params) (vs evaled-args) (ce rec-env))
-                                           (if (null? ps) ce (bind (cdr ps) (cdr vs) (stage-env-extend ce (car ps) (car vs)))))))
-                           (let ((elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
-                                 (prev-elide (car *ctfe-fuel-elided-active*)))
-                             (if elide-this?
-                                 (proof-record-fuel-elided!))
-                             (if (eq? prev-elide elide-this?)
-                                 (eval-in-stage dict call-env fbody curr-fuel depth)
-                                 (begin
-                                   (set-car! *ctfe-fuel-elided-active* elide-this?)
-                                   (let ((res (eval-in-stage dict call-env fbody curr-fuel depth)))
-                                     (set-car! *ctfe-fuel-elided-active* prev-elide)
-                                     res)))))
-                        (let ((res (stage-emit-call dict callee arg-vals)))
-                          (if (ctfe-failure? res)
-                              (stage-signal-csp-error dict 'now-call-failed (cons head arg-vals))
-                              (make-static-val (stage-constant-type res) res #f #f))))))
-                 (else
-                  ;; Later dict: if user closure + static/PSDS args + active memo table -> specialize-or-widen
-                  (let* ((callee-payload (stage-val-payload callee-sv))
-                         (memo (car *active-spec-memo-cell*)))
-                    (if (and memo
-                             (pair? callee-payload)
-                             (eq? (car callee-payload) '%ctfe-closure)
-                             (= (length (cadr callee-payload)) (length evaled-args))
-                             (stage-any-static-or-psds? evaled-args))
-                        (let* ((params (cadr callee-payload))
-                               (fbody (caddr callee-payload))
-                               (cenv (cadddr callee-payload))
-                               (c-fname (if (pair? (cddddr callee-payload))
-                                            (car (cddddr callee-payload))
-                                            (if (symbol? head) head 'anon$fn)))
-                               (rec-specs (if (and (pair? (cddddr callee-payload)) (pair? (cdr (cddddr callee-payload))))
-                                              (cadr (cddddr callee-payload))
-                                              #f))
-                               (fn-name (if (symbol? head) head c-fname))
-                               (prev-sizes-map (car *active-spec-arg-sizes-cell*))
-                               (prev-entry (assq fn-name prev-sizes-map))
-                               (prev-sizes (if prev-entry (cdr prev-entry) #f))
-                               (curr-sizes (stage-sv-structural-sizes evaled-args))
-                               (structural-step? (stage-structural-descent? prev-sizes curr-sizes))
-                               (compound-static-step? (stage-has-non-growing-compound-static? prev-sizes curr-sizes))
-                               (cur-depth (spec-memo-current-depth memo))
-                               (call-spec-depth (if (or structural-step? compound-static-step?) 0 cur-depth))
-                               (body-sv-box (cons #f '()))
-                               (builder
-                                (lambda (spec-fn arg-svs)
-                                  (let* ((rec-env (if rec-specs
-                                                      (stage-bind-rec-specs cenv rec-specs)
-                                                      (stage-env-extend cenv fn-name callee-sv)))
-                                         (env-and-dyn (stage-parameterize-args params arg-svs rec-env))
-                                         (call-env (car env-and-dyn))
-                                         (dyn-params (cdr env-and-dyn)))
-                                    (set-car! *active-spec-arg-sizes-cell*
-                                              (cons (cons fn-name curr-sizes) prev-sizes-map))
-                                    (let ((res-sv (eval-in-stage dict call-env fbody curr-fuel depth)))
-                                      (set-car! *active-spec-arg-sizes-cell* prev-sizes-map)
-                                      (set-car! body-sv-box res-sv)
-                                      (let ((res-pay (if (stage-val? res-sv)
-                                                         (stage-sv->residual-expr dict res-sv)
-                                                         res-sv)))
-                                        (list 'define (cons spec-fn dyn-params) res-pay))))))
-                               (spec-res (specialize-or-widen memo fn-name evaled-args call-spec-depth builder))
-                               (status (car spec-res))
-                               (target-fn (cadr spec-res))
-                               (dyn-arg-payloads (stage-extract-args-dyn-leaves evaled-args))
-                               (dyn-params-only (cdr (stage-parameterize-args params evaled-args '()))))
-                          (cond
-                            ((eq? status 'specialized)
-                             (let ((body-sv (car body-sv-box)))
-                               (if (stage-cyclic-spec-fn? target-fn)
-                                   (if (stage-csp-error? body-sv)
-                                       body-sv
-                                       (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
-                                   (begin
-                                     (stage-cache-body-sv! target-fn body-sv)
-                                     (cond
-                                       ((stage-csp-error? body-sv) body-sv)
-                                       ((stage-val-pure-static? body-sv)
-                                        body-sv)
-                                       ((equal? dyn-arg-payloads dyn-params-only)
-                                        (if (stage-val-pure-dynamic? body-sv)
-                                            (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)
-                                            body-sv))
-                                       (else
-                                        (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)))))))
-                            ((eq? status 'cached)
-                             (let ((cached-sv (stage-lookup-cached-body-sv target-fn)))
-                               (cond
-                                 ((not cached-sv)
-                                  ;; Cyclic specialization call: mark target-fn cyclic and emit direct residual call
-                                  (stage-mark-cyclic-spec-fn! target-fn)
-                                  (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
-                                 ((stage-val-pure-static? cached-sv)
-                                  cached-sv)
-                                 (else
-                                  (stage-inline-specialized-body dict cached-sv dyn-params-only dyn-arg-payloads)))))
-                            (else
-                             ;; Widened: emit generic residual call with all evaluated arguments lifted
-                             (let* ((arg-exprs (extract-lifted-payloads dict evaled-args))
-                                    (csp-err (find-first-csp-error arg-exprs)))
-                               (if csp-err
-                                   csp-err
-                                   (make-dynamic-val 'any (stage-emit-call dict target-fn arg-exprs) #f #f))))))
-                        ;; Standard Later dict call residualization
-                        (let* ((callee-expr (if (and (pair? callee-payload)
-                                                     (eq? (car callee-payload) '%ctfe-closure))
-                                                (if (symbol? head) head (if (pair? (cddddr callee-payload)) (car (cddddr callee-payload)) callee-payload))
-                                                callee-payload))
-                               (arg-exprs (extract-lifted-payloads dict evaled-args))
-                               (csp-err (find-first-csp-error arg-exprs)))
-                          (if csp-err
-                              csp-err
-                              (let ((res (stage-emit-call dict callee-expr arg-exprs)))
-                                (make-dynamic-val 'any res #f #f))))))))))))
-      ((<= curr-fuel 0)
-       (stage-signal-csp-error dict 'ctfe-fuel-exhausted head))
+       (cons (reverse acc) curr-fuel))
+      ((ctfe-fuel-exhausted? curr-fuel)
+       (stage-signal-csp-error dict 'ctfe-fuel-exhausted (car exprs)))
       (else
-       (let ((sv (eval-in-stage dict env (car exprs) (ctfe-step-fuel curr-fuel) depth)))
+       (let* ((next-fuel (ctfe-dec-fuel curr-fuel))
+              (sv (eval-in-stage dict env (car exprs) next-fuel depth)))
          (if (stage-csp-error? sv)
              sv
-             (loop (cdr exprs) (ctfe-step-fuel curr-fuel) (cons sv acc))))))))
+             (loop (cdr exprs) next-fuel (cons sv acc))))))))
+
+(define (eval-in-stage-apply dict env head args-exprs fuel depth)
+  (let ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                            (not (car *ctfe-fuel-elided-active*)))
+                       (- depth 1)
+                       depth)))
+    (let loop ((exprs args-exprs)
+               (curr-fuel fuel)
+               (acc '()))
+      (cond
+        ((null? exprs)
+         (let ((evaled-args (reverse acc)))
+           (if (stage-known-primitive? head)
+               (eval-in-stage-apply-known-prim dict head evaled-args #f)
+               ;; Variable or lambda application
+               (let ((callee-sv (eval-in-stage dict env head curr-fuel arg-depth)))
+                 (cond
+                   ((stage-csp-error? callee-sv) callee-sv)
+                   ((stage-dict-now? dict)
+                    (let ((callee (stage-val-payload callee-sv)))
+                      (if (and (pair? callee)
+                               (or (eq? (car callee) '%ctfe-closure)
+                                   (eq? (car callee) '%res-closure))
+                               (stage-arity-matches? (cadr callee) evaled-args))
+                          (let* ((is-res? (eq? (car callee) '%res-closure))
+                                 (params (cadr callee))
+                                 (fbody (caddr callee))
+                                 (cenv (cadddr callee))
+                                 (tail (cddddr callee))
+                                 (c-fname (if (and (not is-res?) (pair? tail))
+                                              (car tail)
+                                              (if (symbol? head) head #f)))
+                                 (rec-specs (if is-res?
+                                                (if (pair? tail) (car tail) #f)
+                                                (if (and (pair? tail) (pair? (cdr tail)))
+                                                    (cadr tail)
+                                                    #f)))
+                                 (rec-env (if rec-specs
+                                              (stage-bind-rec-specs cenv rec-specs)
+                                              (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
+                                 (call-env (stage-build-frame-cells params evaled-args rec-env))
+                                 (elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
+                                 (prev-elide (car *ctfe-fuel-elided-active*)))
+                            (if elide-this?
+                                (proof-record-fuel-elided!))
+                            (if (eq? prev-elide elide-this?)
+                                (eval-in-stage dict call-env fbody curr-fuel depth)
+                                (begin
+                                  (set-car! *ctfe-fuel-elided-active* elide-this?)
+                                  (let ((res (eval-in-stage dict call-env fbody curr-fuel depth)))
+                                    (set-car! *ctfe-fuel-elided-active* prev-elide)
+                                    res))))
+                          (let* ((arg-vals (extract-payloads evaled-args))
+                                 (res (stage-emit-call dict callee arg-vals)))
+                            (if (ctfe-failure? res)
+                                (stage-signal-csp-error dict 'now-call-failed (cons head arg-vals))
+                                (make-static-val (stage-constant-type res) res #f #f))))))
+                   (else
+                    ;; Later dict: if user closure + static/PSDS args + active memo table -> specialize-or-widen
+                    (let* ((callee-payload (stage-val-payload callee-sv))
+                           (memo (car *active-spec-memo-cell*)))
+                      (if (and memo
+                               (pair? callee-payload)
+                               (eq? (car callee-payload) '%ctfe-closure)
+                               (= (length (cadr callee-payload)) (length evaled-args))
+                               (stage-any-static-or-psds? evaled-args))
+                          (let* ((params (cadr callee-payload))
+                                 (fbody (caddr callee-payload))
+                                 (cenv (cadddr callee-payload))
+                                 (c-fname (if (pair? (cddddr callee-payload))
+                                              (car (cddddr callee-payload))
+                                              (if (symbol? head) head 'anon$fn)))
+                                 (rec-specs (if (and (pair? (cddddr callee-payload)) (pair? (cdr (cddddr callee-payload))))
+                                                (cadr (cddddr callee-payload))
+                                                #f))
+                                 (fn-name (if (symbol? head) head c-fname))
+                                 (prev-sizes-map (car *active-spec-arg-sizes-cell*))
+                                 (prev-entry (assq fn-name prev-sizes-map))
+                                 (prev-sizes (if prev-entry (cdr prev-entry) #f))
+                                 (curr-sizes (stage-sv-structural-sizes evaled-args))
+                                 (structural-step? (stage-structural-descent? prev-sizes curr-sizes))
+                                 (compound-static-step? (stage-has-non-growing-compound-static? prev-sizes curr-sizes))
+                                 (cur-depth (spec-memo-current-depth memo))
+                                 (call-spec-depth (if (or structural-step? compound-static-step?) 0 cur-depth))
+                                 (body-sv-box (cons #f '()))
+                                 (builder
+                                  (lambda (spec-fn arg-svs)
+                                    (let* ((rec-env (if rec-specs
+                                                        (stage-bind-rec-specs cenv rec-specs)
+                                                        (stage-env-extend cenv fn-name callee-sv)))
+                                           (env-and-dyn (stage-parameterize-args params arg-svs rec-env))
+                                           (call-env (car env-and-dyn))
+                                           (dyn-params (cdr env-and-dyn)))
+                                      (set-car! *active-spec-arg-sizes-cell*
+                                                (cons (cons fn-name curr-sizes) prev-sizes-map))
+                                      (let ((res-sv (eval-in-stage dict call-env fbody curr-fuel arg-depth)))
+                                        (set-car! *active-spec-arg-sizes-cell* prev-sizes-map)
+                                        (set-car! body-sv-box res-sv)
+                                        (let ((res-pay (if (stage-val? res-sv)
+                                                           (stage-sv->residual-expr dict res-sv)
+                                                           res-sv)))
+                                          (list 'define (cons spec-fn dyn-params) res-pay))))))
+                                 (spec-res (specialize-or-widen memo fn-name evaled-args call-spec-depth builder))
+                                 (status (car spec-res))
+                                 (target-fn (cadr spec-res))
+                                 (dyn-arg-payloads (stage-extract-args-dyn-leaves evaled-args))
+                                 (dyn-params-only (cdr (stage-parameterize-args params evaled-args '()))))
+                            (cond
+                              ((eq? status 'specialized)
+                               (let ((body-sv (car body-sv-box)))
+                                 (if (stage-cyclic-spec-fn? target-fn)
+                                     (if (stage-csp-error? body-sv)
+                                         body-sv
+                                         (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
+                                     (begin
+                                       (stage-cache-body-sv! target-fn body-sv)
+                                       (cond
+                                         ((stage-csp-error? body-sv) body-sv)
+                                         ((stage-val-pure-static? body-sv)
+                                          body-sv)
+                                         ((equal? dyn-arg-payloads dyn-params-only)
+                                          (if (stage-val-pure-dynamic? body-sv)
+                                              (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)
+                                              body-sv))
+                                         (else
+                                          (stage-inline-specialized-body dict body-sv dyn-params-only dyn-arg-payloads)))))))
+                              ((eq? status 'cached)
+                               (let ((cached-sv (stage-lookup-cached-body-sv target-fn)))
+                                 (cond
+                                   ((not cached-sv)
+                                    ;; Cyclic specialization call: mark target-fn cyclic and emit direct residual call
+                                    (stage-mark-cyclic-spec-fn! target-fn)
+                                    (make-dynamic-val 'any (stage-emit-call dict target-fn dyn-arg-payloads) #f #f))
+                                   ((stage-val-pure-static? cached-sv)
+                                    cached-sv)
+                                   (else
+                                    (stage-inline-specialized-body dict cached-sv dyn-params-only dyn-arg-payloads)))))
+                              (else
+                               ;; Widened: emit generic residual call with all evaluated arguments lifted
+                               (let* ((arg-exprs (extract-lifted-payloads dict evaled-args))
+                                      (csp-err (find-first-csp-error arg-exprs)))
+                                 (if csp-err
+                                     csp-err
+                                     (make-dynamic-val 'any (stage-emit-call dict target-fn arg-exprs) #f #f))))))
+                          ;; Standard Later dict call residualization
+                          (let* ((callee-expr (if (and (pair? callee-payload)
+                                                       (eq? (car callee-payload) '%ctfe-closure))
+                                                  (if (symbol? head) head (if (pair? (cddddr callee-payload)) (car (cddddr callee-payload)) callee-payload))
+                                                  callee-payload))
+                                 (arg-exprs (extract-lifted-payloads dict evaled-args))
+                                 (csp-err (find-first-csp-error arg-exprs)))
+                            (if csp-err
+                                csp-err
+                                (let ((res (stage-emit-call dict callee-expr arg-exprs)))
+                                  (make-dynamic-val 'any res #f #f))))))))))))
+        ((ctfe-fuel-exhausted? curr-fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted head))
+        (else
+         (let ((sv (eval-in-stage dict env (car exprs) (ctfe-dec-fuel curr-fuel) arg-depth)))
+           (if (stage-csp-error? sv)
+               sv
+               (loop (cdr exprs) (ctfe-dec-fuel curr-fuel) (cons sv acc)))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 11. Let Bindings Handler
 ;;; -----------------------------------------------------------------------
 
-(define (eval-in-stage-let dict env bindings body fuel depth)
+(define (eval-in-stage-let-env dict env bindings fuel depth)
   (let loop ((bs bindings)
              (curr-env env)
-             (curr-fuel fuel)
-             (acc-dyn '()))
+             (curr-fuel fuel))
     (cond
       ((null? bs)
-       ;; All bindings processed, evaluate body
-       (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
-         (cond
-           ((stage-csp-error? body-sv) body-sv)
-           ((null? acc-dyn) body-sv)
-           (else
-            ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
-            (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
-              (if (null? rem)
-                  (make-dynamic-val 'any curr-payload #f #f)
-                  (let* ((binding (car rem))
-                         (var (car binding))
-                         (rhs (cadr binding))
-                         (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
-                    (wrap (cdr rem) nested))))))))
-      ((<= curr-fuel 0)
-       (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
+       (cons curr-env curr-fuel))
+      ((ctfe-fuel-exhausted? curr-fuel)
+       (stage-signal-csp-error dict 'ctfe-fuel-exhausted bindings))
       (else
        (let* ((b (car bs))
               (var (car b))
               (val-expr (cadr b))
-              (val-sv (eval-in-stage dict curr-env val-expr (ctfe-step-fuel curr-fuel) depth)))
-         (cond
-           ((stage-csp-error? val-sv) val-sv)
-           ((stage-dict-now? dict)
-            ;; Now dict: always bind value into environment
-            (loop (cdr bs)
-                  (stage-env-extend curr-env var val-sv)
-                  (ctfe-step-fuel curr-fuel)
-                  acc-dyn))
-           (else
-            ;; Later dict:
-            ;; Pure-static or partially-static values are bound directly to env (inlined/projected at compile time!)
-            ;; Dynamic values are bound to env as dynamic variable reference, and scheduled for residual let
-            (if (or (stage-val-pure-static? val-sv)
-                    (stage-val-partially-static? val-sv))
-                (loop (cdr bs)
-                      (stage-env-extend curr-env var val-sv)
-                      (ctfe-step-fuel curr-fuel)
-                      acc-dyn)
-                (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
-                                   (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
-                                   var)))
+              (next-fuel (ctfe-dec-fuel curr-fuel))
+              (val-sv (eval-in-stage dict curr-env val-expr next-fuel depth)))
+         (if (stage-csp-error? val-sv)
+             val-sv
+             (loop (cdr bs)
+                   (stage-env-extend curr-env var val-sv)
+                   next-fuel)))))))
+
+(define (eval-in-stage-let dict env bindings body fuel depth)
+  (let ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                            (not (car *ctfe-fuel-elided-active*)))
+                       (- depth 1)
+                       depth)))
+    (let loop ((bs bindings)
+               (curr-env env)
+               (curr-fuel fuel)
+               (acc-dyn '()))
+      (cond
+        ((null? bs)
+         ;; All bindings processed, evaluate body (true tail call when acc-dyn is empty)
+         (if (null? acc-dyn)
+             (eval-in-stage dict curr-env body curr-fuel depth)
+             (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
+               (cond
+                 ((stage-csp-error? body-sv) body-sv)
+                 (else
+                  ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
+                  (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
+                    (if (null? rem)
+                        (make-dynamic-val 'any curr-payload #f #f)
+                        (let* ((binding (car rem))
+                               (var (car binding))
+                               (rhs (cadr binding))
+                               (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
+                          (wrap (cdr rem) nested)))))))))
+        ((ctfe-fuel-exhausted? curr-fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
+        (else
+         (let* ((b (car bs))
+                (var (car b))
+                (val-expr (cadr b))
+                (val-sv (eval-in-stage dict curr-env val-expr (ctfe-dec-fuel curr-fuel) arg-depth)))
+           (cond
+             ((stage-csp-error? val-sv) val-sv)
+             ((stage-dict-now? dict)
+              ;; Now dict: always bind value into environment
+              (loop (cdr bs)
+                    (stage-env-extend curr-env var val-sv)
+                    (ctfe-dec-fuel curr-fuel)
+                    acc-dyn))
+             (else
+              ;; Later dict:
+              ;; Pure-static or partially-static values are bound directly to env (inlined/projected at compile time!)
+              ;; Dynamic values are bound to env as dynamic variable reference, and scheduled for residual let
+              (if (or (stage-val-pure-static? val-sv)
+                      (stage-val-partially-static? val-sv))
                   (loop (cdr bs)
-                        (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
-                        (ctfe-step-fuel curr-fuel)
-                        (cons (list res-var (stage-val-payload val-sv)) acc-dyn)))))))))))
+                        (stage-env-extend curr-env var val-sv)
+                        (ctfe-dec-fuel curr-fuel)
+                        acc-dyn)
+                  (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
+                                     (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
+                                     var)))
+                    (loop (cdr bs)
+                          (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
+                          (ctfe-dec-fuel curr-fuel)
+                          (cons (list res-var (stage-val-payload val-sv)) acc-dyn))))))))))))
 
 (define (eval-in-stage-let* dict env bindings body fuel depth)
-  (let loop ((bs bindings)
-             (curr-env env)
-             (curr-fuel fuel)
-             (acc-dyn '()))
-    (cond
-      ((null? bs)
-       ;; All bindings processed, evaluate body
-       (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
-         (cond
-           ((stage-csp-error? body-sv) body-sv)
-           ((null? acc-dyn) body-sv)
-           (else
-            ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
-            (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
-              (if (null? rem)
-                  (make-dynamic-val 'any curr-payload #f #f)
-                  (let* ((binding (car rem))
-                         (var (car binding))
-                         (rhs (cadr binding))
-                         (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
-                    (wrap (cdr rem) nested))))))))
-      ((<= curr-fuel 0)
-       (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
-      (else
-       (let* ((b (car bs))
-              (var (car b))
-              (val-expr (cadr b))
-              ;; Sequential let*: each binding sees prior bindings in curr-env
-              (val-sv (eval-in-stage dict curr-env val-expr (ctfe-step-fuel curr-fuel) depth)))
-         (cond
-           ((stage-csp-error? val-sv) val-sv)
-           ((stage-dict-now? dict)
-            ;; Now dict: always bind value into environment sequentially
-            (loop (cdr bs)
-                  (stage-env-extend curr-env var val-sv)
-                  (ctfe-step-fuel curr-fuel)
-                  acc-dyn))
-           (else
-            ;; Later dict (let*): keep pure-static and partially-static values in env
-            (if (or (stage-val-pure-static? val-sv)
-                    (stage-val-partially-static? val-sv))
-                (loop (cdr bs)
-                      (stage-env-extend curr-env var val-sv)
-                      (ctfe-step-fuel curr-fuel)
-                      acc-dyn)
-                (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
-                                   (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
-                                   var)))
+  (let ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                            (not (car *ctfe-fuel-elided-active*)))
+                       (- depth 1)
+                       depth)))
+    (let loop ((bs bindings)
+               (curr-env env)
+               (curr-fuel fuel)
+               (acc-dyn '()))
+      (cond
+        ((null? bs)
+         ;; All bindings processed, evaluate body (true tail call when acc-dyn is empty)
+         (if (null? acc-dyn)
+             (eval-in-stage dict curr-env body curr-fuel depth)
+             (let ((body-sv (eval-in-stage dict curr-env body curr-fuel depth)))
+               (cond
+                 ((stage-csp-error? body-sv) body-sv)
+                 (else
+                  ;; Wrap residual let-anf bindings from acc-dyn (in reverse order)
+                  (let wrap ((rem acc-dyn) (curr-payload (stage-val-payload body-sv)))
+                    (if (null? rem)
+                        (make-dynamic-val 'any curr-payload #f #f)
+                        (let* ((binding (car rem))
+                               (var (car binding))
+                               (rhs (cadr binding))
+                               (nested (stage-bind-let dict var rhs (lambda () curr-payload))))
+                          (wrap (cdr rem) nested)))))))))
+        ((ctfe-fuel-exhausted? curr-fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted body))
+        (else
+         (let* ((b (car bs))
+                (var (car b))
+                (val-expr (cadr b))
+                ;; Sequential let*: each binding sees prior bindings in curr-env
+                (val-sv (eval-in-stage dict curr-env val-expr (ctfe-dec-fuel curr-fuel) arg-depth)))
+           (cond
+             ((stage-csp-error? val-sv) val-sv)
+             ((stage-dict-now? dict)
+              ;; Now dict: always bind value into environment sequentially
+              (loop (cdr bs)
+                    (stage-env-extend curr-env var val-sv)
+                    (ctfe-dec-fuel curr-fuel)
+                    acc-dyn))
+             (else
+              ;; Later dict (let*): keep pure-static and partially-static values in env
+              (if (or (stage-val-pure-static? val-sv)
+                      (stage-val-partially-static? val-sv))
                   (loop (cdr bs)
-                        (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
-                        (ctfe-step-fuel curr-fuel)
-                        (cons (list res-var (stage-val-payload val-sv)) acc-dyn)))))))))))
+                        (stage-env-extend curr-env var val-sv)
+                        (ctfe-dec-fuel curr-fuel)
+                        acc-dyn)
+                  (let ((res-var (if (pair? (car *active-spec-arg-sizes-cell*))
+                                     (stage-poly-lower-gensym (string-append (symbol->string var) "$"))
+                                     var)))
+                    (loop (cdr bs)
+                          (stage-env-extend curr-env var (make-dynamic-val (stage-val-tag val-sv) res-var #f #f))
+                          (ctfe-dec-fuel curr-fuel)
+                          (cons (list res-var (stage-val-payload val-sv)) acc-dyn))))))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 12. Main eval-in-stage Core Loop
@@ -21596,8 +27902,38 @@
     (list 'letrec (list (list loop-name (cons 'lambda (cons vars body-exprs))))
           (cons loop-name inits))))
 
-(define (eval-in-stage-letrec dict env bindings body fuel depth)
+(define (eval-in-stage-letrec-env dict env bindings fuel depth)
   (let* ((rec-specs
+          (let collect ((bs bindings) (acc '()))
+            (if (null? bs)
+                (reverse acc)
+                (let* ((b (car bs))
+                       (name (car b))
+                       (rhs (stage-unwrap-bta (cadr b))))
+                  (if (and (pair? rhs) (eq? (car rhs) 'lambda) (pair? (cdr rhs)) (pair? (cddr rhs)))
+                      (collect (cdr bs)
+                               (cons (list name (cadr rhs) (stage-wrap-body (cddr rhs))) acc))
+                      (collect (cdr bs) acc))))))
+         (rec-env (stage-bind-rec-specs env rec-specs)))
+    (let bind-non-fn ((bs bindings) (ce rec-env))
+      (if (null? bs)
+          ce
+          (let* ((b (car bs))
+                 (name (car b))
+                 (rhs (stage-unwrap-bta (cadr b))))
+            (if (and (pair? rhs) (eq? (car rhs) 'lambda))
+                (bind-non-fn (cdr bs) ce)
+                (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-dec-fuel fuel) depth)))
+                  (if (stage-csp-error? val-sv)
+                      val-sv
+                      (bind-non-fn (cdr bs) (stage-env-extend ce name val-sv))))))))))
+
+(define (eval-in-stage-letrec dict env bindings body fuel depth)
+  (let* ((arg-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                             (not (car *ctfe-fuel-elided-active*)))
+                        (- depth 1)
+                        depth))
+         (rec-specs
           (let collect ((bs bindings) (acc '()))
             (if (null? bs)
                 (reverse acc)
@@ -21618,7 +27954,7 @@
                        (rhs (stage-unwrap-bta (cadr b))))
                   (if (and (pair? rhs) (eq? (car rhs) 'lambda))
                       (bind-non-fn (cdr bs) ce acc-dyn)
-                      (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-step-fuel fuel) depth)))
+                      (let ((val-sv (eval-in-stage dict rec-env (cadr b) (ctfe-dec-fuel fuel) arg-depth)))
                         (cond
                           ((stage-csp-error? val-sv) (cons val-sv '()))
                           ((or (stage-dict-now? dict)
@@ -21631,13 +27967,14 @@
                                         (cons (list name (stage-val-payload val-sv)) acc-dyn))))))))))
          (final-env (car init-env))
          (dyn-non-fn (cdr init-env)))
-    (if (stage-csp-error? final-env)
-        final-env
-        (let ((body-sv (eval-in-stage dict final-env body (ctfe-step-fuel fuel) depth)))
-          (cond
-            ((stage-csp-error? body-sv) body-sv)
-            ((stage-dict-now? dict) body-sv)
-            (else
+    (cond
+      ((stage-csp-error? final-env) final-env)
+      ((stage-dict-now? dict)
+       (eval-in-stage dict final-env body (ctfe-dec-fuel fuel) depth))
+      (else
+       (let ((body-sv (eval-in-stage dict final-env body (ctfe-dec-fuel fuel) depth)))
+         (if (stage-csp-error? body-sv)
+             body-sv
              (let* ((body-pay (stage-sv->residual-expr dict body-sv))
                     (base-pay (let wrap ((rem (reverse dyn-non-fn)) (cur body-pay))
                                 (if (null? rem)
@@ -21660,7 +27997,7 @@
                                                  ce
                                                  (bind-p (cdr ps)
                                                          (stage-env-extend ce (car ps) (make-dynamic-val 'any (car ps) #f #f))))))
-                                   (lbody-sv (eval-in-stage dict fn-env fbody (ctfe-step-fuel fuel) depth)))
+                                   (lbody-sv (eval-in-stage dict fn-env fbody (ctfe-dec-fuel fuel) depth)))
                               (if (stage-csp-error? lbody-sv)
                                   lbody-sv
                                   (let ((def (list fname (list 'lambda params (stage-sv->residual-expr dict lbody-sv)))))
@@ -21675,8 +28012,80 @@
                  (else
                   (make-dynamic-val 'any (list 'letrec kept-defs base-pay) #f #f))))))))))
 
-(define (eval-in-stage-program dict env defs main-expr fuel depth)
+(define (eval-in-stage-program-env dict env defs main-expr fuel depth)
   (let* ((norm-forms
+          (let norm ((ds defs) (idx 0) (acc '()))
+            (if (null? ds)
+                (reverse acc)
+                (let ((d (car ds)))
+                  (if (and (pair? d) (eq? (car d) 'define) (pair? (cdr d)))
+                      (let ((target (cadr d)))
+                        (if (pair? target)
+                            (norm (cdr ds) (+ idx 1)
+                                  (cons (list 'define (car target)
+                                              (list 'lambda (cdr target) (stage-wrap-body (cddr d))))
+                                        acc))
+                            (norm (cdr ds) (+ idx 1)
+                                  (cons (list 'define target (stage-unwrap-bta (caddr d))) acc))))
+                      (norm (cdr ds) (+ idx 1)
+                            (cons (list 'stmt d) acc)))))))
+         (cell-entries
+          (let collect ((ns norm-forms) (acc '()))
+            (if (null? ns)
+                (reverse acc)
+                (let ((n (car ns)))
+                  (if (eq? (car n) 'define)
+                      (collect (cdr ns)
+                               (cons (cons (cadr n)
+                                           (cons '%core-anf-cell *stage-val-unspecified*))
+                                     acc))
+                      (collect (cdr ns) acc))))))
+         (prog-env (let bind-c ((cs cell-entries) (ce env))
+                     (if (null? cs)
+                         ce
+                         (bind-c (cdr cs) (stage-env-extend ce (caar cs) (cdar cs)))))))
+    (for-each
+     (lambda (n)
+       (if (eq? (car n) 'define)
+           (let ((var (cadr n))
+                 (rhs (caddr n)))
+             (if (and (pair? rhs) (eq? (car rhs) 'lambda) (pair? (cdr rhs)) (pair? (cddr rhs)))
+                 (let* ((params (cadr rhs))
+                        (fbody (stage-wrap-body (cddr rhs)))
+                        (c-sv (make-static-val 'closure (list '%ctfe-closure params fbody prog-env var) #f #f))
+                        (entry (assq var cell-entries)))
+                   (if entry (set-cdr! (cdr entry) c-sv)))))))
+     norm-forms)
+    (let loop ((ns norm-forms) (cf fuel))
+      (cond
+        ((null? ns)
+         (cons prog-env cf))
+        ((ctfe-fuel-exhausted? cf)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted main-expr))
+        (else
+         (let ((n (car ns)))
+           (if (eq? (car n) 'define)
+               (let ((var (cadr n))
+                     (rhs (caddr n)))
+                 (if (and (pair? rhs) (eq? (car rhs) 'lambda))
+                     (loop (cdr ns) (ctfe-dec-fuel cf))
+                     (let ((v-sv (eval-in-stage dict prog-env rhs (ctfe-dec-fuel cf) depth)))
+                       (if (stage-csp-error? v-sv)
+                           v-sv
+                           (let ((entry (assq var cell-entries)))
+                             (if entry (set-cdr! (cdr entry) v-sv))
+                             (loop (cdr ns) (ctfe-dec-fuel cf)))))))
+               (let ((s-sv (eval-in-stage dict prog-env (cadr n) (ctfe-dec-fuel cf) depth)))
+                 (if (stage-csp-error? s-sv)
+                     s-sv
+                     (loop (cdr ns) (ctfe-dec-fuel cf)))))))))))
+
+(define (eval-in-stage-program dict env defs main-expr fuel depth)
+  (let* ((stmt-depth (if (and (car *core-anf-dynamic-eval-mode*)
+                              (not (car *ctfe-fuel-elided-active*)))
+                         (- depth 1)
+                         depth))
+         (norm-forms
           (let norm ((ds defs) (idx 0) (acc '()))
             (if (null? ds)
                 (reverse acc)
@@ -21693,59 +28102,10 @@
                       (norm (cdr ds) (+ idx 1)
                             (cons (list 'stmt d) acc))))))))
     (if (stage-dict-now? dict)
-        (let* ((cell-entries
-                (let collect ((ns norm-forms) (acc '()))
-                  (if (null? ns)
-                      (reverse acc)
-                      (let ((n (car ns)))
-                        (if (eq? (car n) 'define)
-                            (collect (cdr ns)
-                                     (cons (cons (cadr n)
-                                                 (cons '%core-anf-cell
-                                                       (make-static-val 'unspecified #f #f #f)))
-                                           acc))
-                            (collect (cdr ns) acc))))))
-               (prog-env (let bind-c ((cs cell-entries) (ce env))
-                           (if (null? cs)
-                               ce
-                               (bind-c (cdr cs) (stage-env-extend ce (caar cs) (cdar cs)))))))
-          ;; Initialize function definitions first for mutual recursion
-          (for-each
-           (lambda (n)
-             (if (eq? (car n) 'define)
-                 (let ((var (cadr n))
-                       (rhs (caddr n)))
-                   (if (and (pair? rhs) (eq? (car rhs) 'lambda) (pair? (cdr rhs)) (pair? (cddr rhs)))
-                       (let* ((params (cadr rhs))
-                              (fbody (stage-wrap-body (cddr rhs)))
-                              (c-sv (make-static-val 'closure (list '%ctfe-closure params fbody prog-env var) #f #f))
-                              (entry (assq var cell-entries)))
-                         (if entry (set-cdr! (cdr entry) c-sv)))))))
-           norm-forms)
-          ;; Evaluate non-lambda top-level definitions and statements sequentially
-          (let loop ((ns norm-forms) (cf fuel))
-            (cond
-              ((null? ns)
-               (eval-in-stage dict prog-env main-expr cf depth))
-              ((<= cf 0)
-               (stage-signal-csp-error dict 'ctfe-fuel-exhausted main-expr))
-              (else
-               (let ((n (car ns)))
-                 (if (eq? (car n) 'define)
-                     (let ((var (cadr n))
-                           (rhs (caddr n)))
-                       (if (and (pair? rhs) (eq? (car rhs) 'lambda))
-                           (loop (cdr ns) (ctfe-step-fuel cf))
-                           (let ((v-sv (eval-in-stage dict prog-env rhs (ctfe-step-fuel cf) depth)))
-                             (if (stage-csp-error? v-sv)
-                                 v-sv
-                                 (let ((entry (assq var cell-entries)))
-                                   (if entry (set-cdr! (cdr entry) v-sv))
-                                   (loop (cdr ns) (ctfe-step-fuel cf)))))))
-                     (let ((s-sv (eval-in-stage dict prog-env (cadr n) (ctfe-step-fuel cf) depth)))
-                       (if (stage-csp-error? s-sv)
-                           s-sv
-                           (loop (cdr ns) (ctfe-step-fuel cf))))))))))
+        (let ((res (eval-in-stage-program-env dict env defs main-expr fuel stmt-depth)))
+          (if (stage-csp-error? res)
+              res
+              (eval-in-stage dict (car res) main-expr (cdr res) depth)))
         ;; Later dict: convert definitions to letrec-form and delegate
         (let* ((bindings
                 (let build ((ns norm-forms) (k 0) (acc '()))
@@ -21759,6 +28119,49 @@
           (if (null? bindings)
               (eval-in-stage dict env main-expr fuel depth)
               (eval-in-stage-letrec dict env bindings main-expr fuel depth))))))
+
+(define (eval-in-stage-begin-prep dict env exprs fuel depth)
+  (let loop ((es exprs)
+             (curr-env env)
+             (curr-fuel fuel)
+             (last-sv *stage-val-unspecified*))
+    (cond
+      ((null? es)
+       (list '%begin-done last-sv))
+      ((ctfe-fuel-exhausted? curr-fuel)
+       (stage-signal-csp-error dict 'ctfe-fuel-exhausted exprs))
+      (else
+       (let ((raw-form (car es)))
+         (cond
+           ((and (pair? raw-form) (eq? (car raw-form) 'define-theorem))
+            (let ((prev-err (proof-error-count)))
+              (proof-expand-define-theorem raw-form)
+              (if (> (proof-error-count) prev-err)
+                  (stage-signal-csp-error dict 'proof-theorem-failed raw-form)
+                  (loop (cdr es) curr-env (ctfe-dec-fuel curr-fuel) *stage-val-true*))))
+           ((and (pair? raw-form) (memq (car raw-form) '(define define/total)) (pair? (cdr raw-form)))
+            (let* ((prev-err (proof-error-count))
+                   (form (if (eq? (car raw-form) 'define/total)
+                             (proof-expand-define-total raw-form)
+                             raw-form)))
+              (if (> (proof-error-count) prev-err)
+                  (stage-signal-csp-error dict 'proof-totality-failed raw-form)
+                  (let* ((target (cadr form))
+                         (def-name (if (pair? target) (car target) target))
+                         (def-sv (eval-in-stage dict curr-env form (ctfe-dec-fuel curr-fuel) depth)))
+                    (if (stage-csp-error? def-sv)
+                        def-sv
+                        (loop (cdr es)
+                              (stage-env-extend curr-env def-name def-sv)
+                              (ctfe-dec-fuel curr-fuel)
+                              def-sv))))))
+           ((null? (cdr es))
+            (list '%begin-tail curr-env raw-form (ctfe-dec-fuel curr-fuel)))
+           (else
+            (let ((sv (eval-in-stage dict curr-env raw-form (ctfe-dec-fuel curr-fuel) depth)))
+              (if (stage-csp-error? sv)
+                  sv
+                  (loop (cdr es) curr-env (ctfe-dec-fuel curr-fuel) sv))))))))))
 
 (define (eval-in-stage-invoke-sv dict sv arg-svs fuel depth)
   (let ((callee (stage-val-payload sv)))
@@ -21788,466 +28191,539 @@
               (make-static-val (stage-constant-type res) res #f #f))))))
 
 (define (eval-in-stage dict env expr fuel depth)
-  ;; 1. Resource bounds check (CWE-400 guard)
-  (cond
-    ((<= fuel 0)
-     (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
-    ((<= depth 0)
-     (stage-signal-csp-error dict 'ctfe-depth-overflow expr))
+  (let ((now-d? (stage-dict-now? dict))
+        (dyn-m? (car *core-anf-dynamic-eval-mode*)))
+    (let step ((env env) (expr expr) (fuel fuel) (depth depth) (tail-target #f))
+      ;; 1. Resource bounds check (CWE-400 guard)
+      (cond
+        ((ctfe-fuel-exhausted? fuel)
+         (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
+        ((<= depth 0)
+         (stage-signal-csp-error dict 'ctfe-depth-overflow expr))
 
-    ;; 2. Literals / Constants
-    ((or (number? expr) (boolean? expr) (char? expr) (string? expr) (null? expr))
-     (make-static-val (stage-constant-type expr) expr #f #f))
+        ;; 2. Literals / Constants
+        ((boolean? expr)
+         (if expr *stage-val-true* *stage-val-false*))
+        ((or (number? expr) (char? expr) (string? expr) (null? expr))
+         (make-static-val (stage-constant-type expr) expr #f #f))
 
-    ;; 3. Quoted forms
-    ((and (pair? expr) (eq? (car expr) 'quote))
-     (if (and (pair? (cdr expr)) (null? (cddr expr)))
-         (make-static-val 'quoted (cadr expr) #f #f)
-         (stage-signal-csp-error dict 'invalid-quote-syntax expr)))
+        ;; 3. Quoted forms
+        ((and (pair? expr) (eq? (car expr) 'quote))
+         (if (and (pair? (cdr expr)) (null? (cddr expr)))
+             (make-static-val 'quoted (cadr expr) #f #f)
+             (stage-signal-csp-error dict 'invalid-quote-syntax expr)))
 
-    ;; 4. Symbols (Variable References)
-    ((symbol? expr)
-     (let ((entry (stage-env-lookup-entry env expr)))
-       (if entry
-           (let* ((raw-found (cdr entry))
-                  (found (if (and (pair? raw-found) (eq? (car raw-found) '%core-anf-cell))
-                             (cdr raw-found)
-                             raw-found)))
-             (cond
-               ((stage-val? found) found)
-               ((and (pair? found)
-                     (or (eq? (car found) '%ctfe-closure)
-                         (eq? (car found) '%res-closure)))
-                (make-static-val 'closure found #f #f))
-               (else
-                (make-static-val (stage-constant-type found) found #f #f))))
-           (if (stage-dict-now? dict)
-               (stage-signal-csp-error dict 'unbound-variable expr)
-               (make-dynamic-val 'unknown expr #f #f)))))
-
-    ;; 5. Non-pair forms (bytevectors, vectors, etc.)
-    ((not (pair? expr))
-     (make-static-val 'constant expr #f #f))
-
-    ;; 6. Compound expressions
-    (else
-     (let ((head (car expr))
-           (f1 (ctfe-step-fuel fuel))
-           (d1 (if (car *ctfe-fuel-elided-active*) depth (- depth 1))))
-       (case head
-         ;; Top-level program wrapper from R7RS Core ANF frontend: (%program defs main)
-         ((%program)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (eval-in-stage-program dict env (cadr expr) (caddr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-program-syntax expr)))
-
-         ;; Residual ANF wrapper forms (L-Residual-ANF / L_anf)
-         ((atom-value)
-          (if (pair? (cdr expr))
-              (let ((v (cadr expr)))
-                (if (and (pair? v) (eq? (car v) 'quote))
-                    (make-static-val 'quoted (cadr v) #f #f)
-                    (eval-in-stage dict env v f1 d1)))
-              (stage-signal-csp-error dict 'invalid-atom-value-syntax expr)))
-
-         ((%global-ref)
-          (if (pair? (cdr expr))
-              (eval-in-stage dict env (cadr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-global-ref-syntax expr)))
-
-         ((call-anf)
-          (if (pair? (cdr expr))
-              (eval-in-stage-apply dict env (cadr expr) (cddr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-call-anf-syntax expr)))
-
-         ((local-slot-ref)
-          (if (pair? (cdr expr))
-              (let ((idx-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? idx-sv)
-                    idx-sv
-                    (if (and (stage-dict-now? dict) (stage-val-pure-static? idx-sv))
-                        (let ((b (assq (stage-val-payload idx-sv) env)))
-                          (if b
-                              (make-static-val (stage-constant-type (cdr b)) (cdr b) #f #f)
-                              (stage-signal-csp-error dict 'unbound-local-slot (stage-val-payload idx-sv))))
-                        (make-dynamic-val 'any (list 'local-slot-ref (stage-sv->residual-expr dict idx-sv)) #f #f))))
-              (stage-signal-csp-error dict 'invalid-local-slot-ref expr)))
-
-         ;; Mutable variable assignment
-         ((set! %global-set!)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let* ((var (cadr expr))
-                     (val-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                (cond
-                  ((stage-csp-error? val-sv) val-sv)
-                  ((stage-dict-now? dict)
-                   (let ((entry (stage-env-lookup-entry env var)))
-                     (if (and entry (pair? (cdr entry)) (eq? (car (cdr entry)) '%core-anf-cell))
-                         (begin
-                           (set-cdr! (cdr entry) val-sv)
-                           val-sv)
-                         (stage-signal-csp-error dict 'immutable-or-unbound-set! expr))))
-                  (else
-                   (make-dynamic-val 'any (list 'set! var (stage-sv->residual-expr dict val-sv)) #f #f))))
-              (stage-signal-csp-error dict 'invalid-set-syntax expr)))
-
-         ;; Multiple values (R7RS values / %values)
-         ((values %values)
-          (let loop ((as (cdr expr)) (cf f1) (acc '()))
-            (cond
-              ((null? as)
-               (let ((svs (reverse acc)))
+        ;; 4. Symbols (Variable References)
+        ((symbol? expr)
+         (let ((entry (stage-env-lookup-entry env expr)))
+           (if entry
+               (let* ((raw-found (cdr entry))
+                      (found (if (and (pair? raw-found) (eq? (car raw-found) '%core-anf-cell))
+                                 (cdr raw-found)
+                                 raw-found)))
                  (cond
-                   ((= (length svs) 1) (car svs))
-                   ((and (stage-dict-now? dict) (all-pure-static? svs))
-                    (make-static-val 'values (cons '%core-anf-values (extract-payloads svs)) #f #f))
-                   ((stage-dict-now? dict)
-                    (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))
+                   ((stage-val? found) found)
+                   ((and (pair? found)
+                         (or (eq? (car found) '%ctfe-closure)
+                             (eq? (car found) '%res-closure)))
+                    (make-static-val 'closure found #f #f))
                    (else
-                    (let* ((lifted (extract-lifted-payloads dict svs))
-                           (csp-err (find-first-csp-error lifted)))
-                      (if csp-err
-                          csp-err
-                          (make-dynamic-val 'any (cons '%values lifted) #f #f)))))))
-              ((<= cf 0)
-               (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
-              (else
-               (let ((sv (eval-in-stage dict env (car as) (ctfe-step-fuel cf) d1)))
-                 (if (stage-csp-error? sv)
-                     sv
-                     (loop (cdr as) (ctfe-step-fuel cf) (cons sv acc))))))))
+                    (make-static-val (stage-constant-type found) found #f #f))))
+               (if now-d?
+                   (stage-signal-csp-error dict 'unbound-variable expr)
+                   (make-dynamic-val 'unknown expr #f #f)))))
 
-         ;; Multiple-value receiver (call-with-values / %call-with-values)
-         ((call-with-values %call-with-values)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((prod-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? prod-sv)
-                    prod-sv
-                    (let ((cons-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                      (if (stage-csp-error? cons-sv)
-                          cons-sv
-                          (if (stage-dict-now? dict)
-                              (let ((produced-sv (eval-in-stage-invoke-sv dict prod-sv '() f1 d1)))
-                                (if (stage-csp-error? produced-sv)
-                                    produced-sv
-                                    (let* ((pay (stage-val-payload produced-sv))
-                                           (arg-svs (if (and (pair? pay) (eq? (car pay) '%core-anf-values))
-                                                        (map (lambda (v)
-                                                               (make-static-val (stage-constant-type v) v #f #f))
-                                                             (cdr pay))
-                                                        (list produced-sv))))
-                                      (eval-in-stage-invoke-sv dict cons-sv arg-svs f1 d1))))
-                              (make-dynamic-val
-                               'any
-                               (list '%call-with-values
-                                     (stage-sv->residual-expr dict prod-sv)
-                                     (stage-sv->residual-expr dict cons-sv))
-                               #f #f))))))
-              (stage-signal-csp-error dict 'invalid-call-with-values-syntax expr)))
+        ;; 5. Non-pair forms (bytevectors, vectors, etc.)
+        ((not (pair? expr))
+         (make-static-val 'constant expr #f #f))
 
-         ;; First-class continuation (call/cc / %raw-call/cc)
-         ((call/cc call-with-current-continuation %raw-call/cc)
-          (if (pair? (cdr expr))
-              (let ((proc-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+        ;; 6. Compound expressions (direct self-tail jumps on tail forms)
+        (else
+         (let* ((head (car expr))
+                (f1 (ctfe-dec-fuel fuel))
+                (d1 (if (car *ctfe-fuel-elided-active*) depth (- depth 1)))
+                (dtail (if dyn-m? depth d1)))
+           (cond
+             ;; Top-level program wrapper from R7RS Core ANF frontend: (%program defs main)
+             ((eq? head '%program)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (if now-d?
+                      (let ((prep (eval-in-stage-program-env dict env (cadr expr) (caddr expr) f1 d1)))
+                        (if (stage-csp-error? prep)
+                            prep
+                            (step (car prep) (caddr expr) (cdr prep) dtail tail-target)))
+                      (eval-in-stage-program dict env (cadr expr) (caddr expr) f1 d1))
+                  (stage-signal-csp-error dict 'invalid-program-syntax expr)))
+
+             ;; Residual ANF wrapper forms (L-Residual-ANF / L_anf)
+             ((eq? head 'atom-value)
+              (if (pair? (cdr expr))
+                  (let ((v (cadr expr)))
+                    (if (and (pair? v) (eq? (car v) 'quote))
+                        (make-static-val 'quoted (cadr v) #f #f)
+                        (step env v f1 dtail tail-target)))
+                  (stage-signal-csp-error dict 'invalid-atom-value-syntax expr)))
+
+             ((eq? head '%global-ref)
+              (if (pair? (cdr expr))
+                  (step env (cadr expr) f1 dtail tail-target)
+                  (stage-signal-csp-error dict 'invalid-global-ref-syntax expr)))
+
+             ((eq? head 'local-slot-ref)
+              (if (pair? (cdr expr))
+                  (let ((idx-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? idx-sv)
+                        idx-sv
+                        (if (and now-d? (stage-val-pure-static? idx-sv))
+                            (let ((b (assq (stage-val-payload idx-sv) env)))
+                              (if b
+                                  (make-static-val (stage-constant-type (cdr b)) (cdr b) #f #f)
+                                  (stage-signal-csp-error dict 'unbound-local-slot (stage-val-payload idx-sv))))
+                            (make-dynamic-val 'any (list 'local-slot-ref (stage-sv->residual-expr dict idx-sv)) #f #f))))
+                  (stage-signal-csp-error dict 'invalid-local-slot-ref expr)))
+
+             ;; Mutable variable assignment
+             ((or (eq? head 'set!) (eq? head '%global-set!))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let* ((var (cadr expr))
+                         (val-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? val-sv) val-sv)
+                      (now-d?
+                       (let ((entry (stage-env-lookup-entry env var)))
+                         (if (and entry (pair? (cdr entry)) (eq? (car (cdr entry)) '%core-anf-cell))
+                             (begin
+                               (set-cdr! (cdr entry) val-sv)
+                               val-sv)
+                             (stage-signal-csp-error dict 'immutable-or-unbound-set! expr))))
+                      (else
+                       (make-dynamic-val 'any (list 'set! var (stage-sv->residual-expr dict val-sv)) #f #f))))
+                  (stage-signal-csp-error dict 'invalid-set-syntax expr)))
+
+             ;; Multiple values (R7RS values / %values)
+             ((or (eq? head 'values) (eq? head '%values))
+              (let loop ((as (cdr expr)) (cf f1) (acc '()))
                 (cond
-                  ((stage-csp-error? proc-sv) proc-sv)
-                  ((stage-dict-now? dict)
-                   (let ((hook (car *core-anf-trace-hook-cell*)))
-                     (if (procedure? hook)
-                         (hook 'deopt-callcc expr env #f)))
-                   (call-with-current-continuation
-                    (lambda (k)
-                      (let* ((k-proc (lambda (val) (k (make-static-val (stage-constant-type val) val #f #f))))
-                             (k-sv (make-static-val 'procedure k-proc #f #f)))
-                        (eval-in-stage-invoke-sv dict proc-sv (list k-sv) f1 d1)))))
-                  (else
-                   (make-dynamic-val 'any (list '%raw-call/cc (stage-sv->residual-expr dict proc-sv)) #f #f))))
-              (stage-signal-csp-error dict 'invalid-callcc-syntax expr)))
-
-         ;; Meta-tracing JIT merge point & speculative type guard hooks (Issue #1027)
-         ((jit-merge-point jit-merge-point!)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((tag-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? tag-sv)
-                    tag-sv
-                    (let ((st-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                      (if (stage-csp-error? st-sv)
-                          st-sv
-                          (if (stage-dict-now? dict)
-                              (let ((hook (car *core-anf-trace-hook-cell*)))
-                                (if (procedure? hook)
-                                    (hook 'merge-point
-                                          (stage-val-payload tag-sv)
-                                          (stage-val-payload st-sv)
-                                          env))
-                                (make-static-val 'boolean #f #f #f))
-                              (make-dynamic-val
-                               'any
-                               (list 'jit-merge-point
-                                     (stage-sv->residual-expr dict tag-sv)
-                                     (stage-sv->residual-expr dict st-sv))
-                               #f #f))))))
-              (stage-signal-csp-error dict 'invalid-jit-merge-point expr)))
-
-         ((jit-guard-type jit-guard-type!)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
-              (let ((v-sv (eval-in-stage dict env (cadr expr) f1 d1)))
-                (if (stage-csp-error? v-sv)
-                    v-sv
-                    (let ((t-sv (eval-in-stage dict env (caddr expr) f1 d1)))
-                      (if (stage-csp-error? t-sv)
-                          t-sv
-                          (let ((f-sv (eval-in-stage dict env (cadddr expr) f1 d1)))
-                            (if (stage-csp-error? f-sv)
-                                f-sv
-                                (if (stage-dict-now? dict)
-                                    (let ((hook (car *core-anf-trace-hook-cell*)))
-                                      (if (procedure? hook)
-                                          (hook 'guard-type
-                                                (stage-val-payload v-sv)
-                                                (stage-val-payload t-sv)
-                                                (stage-val-payload f-sv)))
-                                      v-sv)
-                                    (make-dynamic-val
-                                     'any
-                                     (list 'jit-guard-type
-                                           (stage-sv->residual-expr dict v-sv)
-                                           (stage-sv->residual-expr dict t-sv)
-                                           (stage-sv->residual-expr dict f-sv))
-                                     #f #f))))))))
-              (stage-signal-csp-error dict 'invalid-jit-guard-type expr)))
-
-         ;; Conditional: (if / if-anf test then [else])
-         ((if if-anf)
-          (let ((test-expr (cadr expr))
-                (then-expr (caddr expr))
-                (else-expr (if (null? (cdddr expr)) #f (cadddr expr))))
-            (let ((test-sv (eval-in-stage dict env test-expr f1 d1)))
-              (cond
-                ((stage-csp-error? test-sv) test-sv)
-                ((stage-val-pure-static? test-sv)
-                 ;; Static branch decision: dead branch is eliminated at compile-time!
-                 (if (stage-val-payload test-sv)
-                     (eval-in-stage dict env then-expr f1 depth)
-                     (if else-expr
-                         (eval-in-stage dict env else-expr f1 depth)
-                         (make-static-val 'boolean #f #f #f))))
-                (else
-                 ;; Dynamic / PSDS branch: emit residual if-anf
-                 (let ((res-expr
-                        (stage-emit-if
-                         dict
-                         (stage-val-payload test-sv)
-                         (lambda ()
-                           (let ((th-sv (eval-in-stage dict env then-expr f1 d1)))
-                             (if (stage-val? th-sv) (stage-val-payload th-sv) th-sv)))
-                         (lambda ()
-                           (if else-expr
-                               (let ((el-sv (eval-in-stage dict env else-expr f1 d1)))
-                                 (if (stage-val? el-sv) (stage-val-payload el-sv) el-sv))
-                               #f)))))
-                   (make-dynamic-val 'any res-expr #f #f)))))))
-
-         ;; Sequential: (begin e ...) with internal define support
-         ((begin)
-          (let loop ((es (cdr expr))
-                     (curr-env env)
-                     (curr-fuel f1)
-                     (last-sv (make-static-val 'unspecified #f #f #f)))
-            (cond
-              ((null? es) last-sv)
-              ((<= curr-fuel 0) (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
-              (else
-               (let ((raw-form (car es)))
-                 (cond
-                   ((and (pair? raw-form) (eq? (car raw-form) 'define-theorem))
-                    (let ((prev-err (proof-error-count)))
-                      (proof-expand-define-theorem raw-form)
-                      (if (> (proof-error-count) prev-err)
-                          (stage-signal-csp-error dict 'proof-theorem-failed raw-form)
-                          (loop (cdr es) curr-env (ctfe-step-fuel curr-fuel)
-                                (make-static-val 'boolean #t #f #f)))))
-                   ((and (pair? raw-form) (memq (car raw-form) '(define define/total)) (pair? (cdr raw-form)))
-                    (let* ((prev-err (proof-error-count))
-                           (form (if (eq? (car raw-form) 'define/total)
-                                     (proof-expand-define-total raw-form)
-                                     raw-form)))
-                      (if (> (proof-error-count) prev-err)
-                          (stage-signal-csp-error dict 'proof-totality-failed raw-form)
-                          (let* ((target (cadr form))
-                                 (def-name (if (pair? target) (car target) target))
-                                 (def-sv (eval-in-stage dict curr-env form (ctfe-step-fuel curr-fuel) d1)))
-                            (if (stage-csp-error? def-sv)
-                                def-sv
-                                (loop (cdr es)
-                                      (stage-env-extend curr-env def-name def-sv)
-                                      (ctfe-step-fuel curr-fuel)
-                                      def-sv))))))
-                   (else
-                    (let ((sv (eval-in-stage dict curr-env raw-form (ctfe-step-fuel curr-fuel) d1)))
-                      (if (stage-csp-error? sv)
-                          sv
-                          (loop (cdr es) curr-env (ctfe-step-fuel curr-fuel) sv))))))))))
-
-         ;; Proof forms when evaluated directly
-         ((define/total)
-          (let* ((prev-err (proof-error-count))
-                 (def-form (proof-expand-define-total expr)))
-            (if (> (proof-error-count) prev-err)
-                (stage-signal-csp-error dict 'proof-totality-failed expr)
-                (eval-in-stage dict env def-form f1 depth))))
-         ((define-theorem)
-          (let ((prev-err (proof-error-count)))
-            (proof-expand-define-theorem expr)
-            (if (> (proof-error-count) prev-err)
-                (stage-signal-csp-error dict 'proof-theorem-failed expr)
-                (make-static-val 'boolean #t #f #f))))
-         ((%proof-seal)
-          (if (proof-valid-seal? expr)
-              (eval-in-stage dict env (proof-seal-inner expr) f1 depth)
-              (stage-signal-csp-error dict 'proof-forged-seal expr)))
-
-         ;; Function / variable definition: (define (fn params ...) body ...)
-         ((define)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((target (cadr expr)))
-                (if (pair? target)
-                    (let ((fn-name (car target))
-                          (params (cdr target))
-                          (fbody (stage-wrap-body (cddr expr))))
-                      (make-static-val 'closure (list '%ctfe-closure params fbody env fn-name) #f #f))
-                    (eval-in-stage dict env (caddr expr) f1 d1)))
-              (stage-signal-csp-error dict 'invalid-define-syntax expr)))
-
-         ;; Derived conditionals & short-circuit logic
-         ((cond)
-          (eval-in-stage dict env (stage-desugar-cond (cdr expr)) f1 d1))
-
-         ((and)
-          (eval-in-stage dict env (stage-desugar-and (cdr expr)) f1 d1))
-
-         ((or)
-          (eval-in-stage dict env (stage-desugar-or (cdr expr)) f1 d1))
-
-         ;; Local Bindings: named let or standard let / let-anf / let-call
-         ((let let-anf let-call)
-          (cond
-            ((and (eq? head 'let)
-                  (pair? (cdr expr))
-                  (symbol? (cadr expr))
-                  (pair? (cddr expr))
-                  (pair? (cdddr expr)))
-             (eval-in-stage dict env (stage-desugar-named-let (cadr expr) (caddr expr) (cdddr expr)) f1 d1))
-            ((and (pair? (cdr expr)) (pair? (cddr expr)))
-             (let ((bindings (cadr expr))
-                   (body (stage-wrap-body (cddr expr))))
-               (eval-in-stage-let dict env bindings body f1 d1)))
-            (else
-             (stage-signal-csp-error dict 'invalid-let-syntax expr))))
-
-         ;; Mutual / Recursive Bindings: (letrec ((var val) ...) body ...)
-         ((letrec)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((bindings (cadr expr))
-                    (body (stage-wrap-body (cddr expr))))
-                (eval-in-stage-letrec dict env bindings body f1 d1))
-              (stage-signal-csp-error dict 'invalid-let-syntax expr)))
-
-         ;; Case Dispatch: (case key-expr ((datum ...) body ...) ... [(else body ...)])
-         ((case)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (eval-in-stage dict env (stage-desugar-case (cadr expr) (cddr expr)) f1 d1)
-              (stage-signal-csp-error dict 'invalid-case-syntax expr)))
-
-         ;; Sequential Bindings: (let* ((var val) ...) body ...)
-         ((let*)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((bindings (cadr expr))
-                    (body (stage-wrap-body (cddr expr))))
-                (eval-in-stage-let* dict env bindings body f1 d1))
-              (stage-signal-csp-error dict 'invalid-let-syntax expr)))
-
-         ;; Pure Lambda Definition & Local Invocation
-         ((lambda)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((params (cadr expr))
-                    (lbody (stage-wrap-body (cddr expr))))
-                (if (stage-dict-now? dict)
-                    (make-static-val 'closure (list '%ctfe-closure params lbody env) #f #f)
-                    (make-dynamic-val 'procedure expr #f #f)))
-              (stage-signal-csp-error dict 'invalid-lambda-syntax expr)))
-
-         ;; Meta-Stage Constructs (DSN-33-03 §6.1)
-         ((stage-now)
-          (if (pair? (cdr expr))
-              (let* ((now-d (make-now-dict))
-                     (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
-                (cond
-                  ((stage-csp-error? sv) sv)
-                  ((stage-dict-now? dict) sv)
-                  (else
-                   ;; In Later dict: lift the evaluated static value into residual code
-                   (let ((p (stage-val-payload sv)))
-                     (make-static-val (stage-val-tag sv) p (stage-val-host-span sv) (stage-val-guest-span sv))))))
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ((stage-later)
-          (if (pair? (cdr expr))
-              (let ((later-d (make-later-dict)))
-                (eval-in-stage later-d env (cadr expr) f1 d1))
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ((stage-lift)
-          (if (pair? (cdr expr))
-              (let* ((now-d (make-now-dict))
-                     (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
-                (cond
-                  ((stage-csp-error? sv) sv)
-                  ((stage-val-pure-static? sv)
-                   (let* ((later-d (make-later-dict))
-                          (lifted (stage-lift-val later-d (stage-val-payload sv) sv)))
-                     (if (stage-csp-error? lifted)
-                         lifted
-                         (make-static-val 'lifted lifted (stage-val-host-span sv) (stage-val-guest-span sv)))))
-                  (else
-                   (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))))
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ((stage-quasiquote)
-          (if (pair? (cdr expr))
-              (eval-in-stage dict env (cadr expr) f1 d1)
-              (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
-
-         ;; BTA 4-Valued Lattice Annotated Form (DSN-33-03 §2.5, §4.1 & Issue #891)
-         ((%bta-annotated)
-          (if (and (pair? (cdr expr)) (pair? (cddr expr)))
-              (let ((bt (cadr expr))
-                    (inner (caddr expr)))
-                (cond
-                  ;; Speculatively reduce static & pure expressions at compile-time (Now)
-                  ((and (eq? bt 'static) (stage-pure-expression? inner))
-                   (let* ((now-d (make-now-dict))
-                          (res-sv (eval-in-stage now-d env inner f1 d1)))
+                  ((null? as)
+                   (let ((svs (reverse acc)))
                      (cond
-                       ((stage-csp-error? res-sv)
-                        ;; Speculative Trap guard: fallback to ordinary evaluation if Now errors
-                        (eval-in-stage dict env inner f1 d1))
-                       ((stage-dict-now? dict)
-                        res-sv)
+                       ((= (length svs) 1) (car svs))
+                       ((and now-d? (all-pure-static? svs))
+                        (make-static-val 'values (cons '%core-anf-values (extract-payloads svs)) #f #f))
+                       (now-d?
+                        (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))
                        (else
-                        ;; In Later dict: promote evaluated static constant into residual AST
-                        (make-static-val (stage-val-tag res-sv)
-                                         (stage-val-payload res-sv)
-                                         (stage-val-host-span res-sv)
-                                         (stage-val-guest-span res-sv))))))
+                        (let* ((lifted (extract-lifted-payloads dict svs))
+                               (csp-err (find-first-csp-error lifted)))
+                          (if csp-err
+                              csp-err
+                              (make-dynamic-val 'any (cons '%values lifted) #f #f)))))))
+                  ((ctfe-fuel-exhausted? cf)
+                   (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
                   (else
-                   ;; Otherwise transparently evaluate inner expression under current dictionary
-                   (eval-in-stage dict env inner f1 d1))))
-              (stage-signal-csp-error dict 'invalid-bta-syntax expr)))
+                   (let ((sv (eval-in-stage dict env (car as) (ctfe-dec-fuel cf) d1)))
+                     (if (stage-csp-error? sv)
+                         sv
+                         (loop (cdr as) (ctfe-dec-fuel cf) (cons sv acc))))))))
 
-         ;; Function / Primitive Application
-         (else
-          (eval-in-stage-apply dict env head (cdr expr) f1 d1)))))))
+             ;; Multiple-value receiver (call-with-values / %call-with-values)
+             ((or (eq? head 'call-with-values) (eq? head '%call-with-values))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((prod-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? prod-sv)
+                        prod-sv
+                        (let ((cons-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                          (if (stage-csp-error? cons-sv)
+                              cons-sv
+                              (if now-d?
+                                  (let ((produced-sv (eval-in-stage-invoke-sv dict prod-sv '() f1 d1)))
+                                    (if (stage-csp-error? produced-sv)
+                                        produced-sv
+                                        (let* ((pay (stage-val-payload produced-sv))
+                                               (arg-svs (if (and (pair? pay) (eq? (car pay) '%core-anf-values))
+                                                            (map (lambda (v)
+                                                                   (make-static-val (stage-constant-type v) v #f #f))
+                                                                 (cdr pay))
+                                                            (list produced-sv))))
+                                          (eval-in-stage-invoke-sv dict cons-sv arg-svs f1 dtail))))
+                                  (make-dynamic-val
+                                   'any
+                                   (list '%call-with-values
+                                         (stage-sv->residual-expr dict prod-sv)
+                                         (stage-sv->residual-expr dict cons-sv))
+                                   #f #f))))))
+                  (stage-signal-csp-error dict 'invalid-call-with-values-syntax expr)))
+
+             ;; First-class continuation (call/cc / %raw-call/cc)
+             ((or (eq? head 'call/cc) (eq? head 'call-with-current-continuation) (eq? head '%raw-call/cc))
+              (if (pair? (cdr expr))
+                  (let ((proc-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? proc-sv) proc-sv)
+                      (now-d?
+                       (let ((hook (car *core-anf-trace-hook-cell*)))
+                         (if (procedure? hook)
+                             (hook 'deopt-callcc expr env #f)))
+                       (call-with-current-continuation
+                        (lambda (k)
+                          (let* ((k-proc (lambda (val) (k (make-static-val (stage-constant-type val) val #f #f))))
+                                 (k-sv (make-static-val 'procedure k-proc #f #f)))
+                            (eval-in-stage-invoke-sv dict proc-sv (list k-sv) f1 d1)))))
+                      (else
+                       (make-dynamic-val 'any (list '%raw-call/cc (stage-sv->residual-expr dict proc-sv)) #f #f))))
+                  (stage-signal-csp-error dict 'invalid-callcc-syntax expr)))
+
+             ;; Meta-tracing JIT merge point & speculative type guard hooks (Issue #1027)
+             ((or (eq? head 'jit-merge-point) (eq? head 'jit-merge-point!))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((tag-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? tag-sv)
+                        tag-sv
+                        (let ((st-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                          (if (stage-csp-error? st-sv)
+                              st-sv
+                              (if now-d?
+                                  (let ((hook (car *core-anf-trace-hook-cell*)))
+                                    (if (procedure? hook)
+                                        (hook 'merge-point
+                                              (stage-val-payload tag-sv)
+                                              (stage-val-payload st-sv)
+                                              env))
+                                    *stage-val-false*)
+                                  (make-dynamic-val
+                                   'any
+                                   (list 'jit-merge-point
+                                         (stage-sv->residual-expr dict tag-sv)
+                                         (stage-sv->residual-expr dict st-sv))
+                                   #f #f))))))
+                  (stage-signal-csp-error dict 'invalid-jit-merge-point expr)))
+
+             ((or (eq? head 'jit-guard-type) (eq? head 'jit-guard-type!))
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)) (pair? (cdddr expr)))
+                  (let ((v-sv (eval-in-stage dict env (cadr expr) f1 d1)))
+                    (if (stage-csp-error? v-sv)
+                        v-sv
+                        (let ((t-sv (eval-in-stage dict env (caddr expr) f1 d1)))
+                          (if (stage-csp-error? t-sv)
+                              t-sv
+                              (let ((f-sv (eval-in-stage dict env (cadddr expr) f1 d1)))
+                                (if (stage-csp-error? f-sv)
+                                    f-sv
+                                    (if now-d?
+                                        (let ((hook (car *core-anf-trace-hook-cell*)))
+                                          (if (procedure? hook)
+                                              (hook 'guard-type
+                                                    (stage-val-payload v-sv)
+                                                    (stage-val-payload t-sv)
+                                                    (stage-val-payload f-sv)))
+                                          v-sv)
+                                        (make-dynamic-val
+                                         'any
+                                         (list 'jit-guard-type
+                                               (stage-sv->residual-expr dict v-sv)
+                                               (stage-sv->residual-expr dict t-sv)
+                                               (stage-sv->residual-expr dict f-sv))
+                                         #f #f))))))))
+                  (stage-signal-csp-error dict 'invalid-jit-guard-type expr)))
+
+             ;; Conditional: (if / if-anf test then [else])
+             ((or (eq? head 'if) (eq? head 'if-anf))
+              (let ((test-expr (cadr expr))
+                    (then-expr (caddr expr))
+                    (else-expr (if (null? (cdddr expr)) #f (cadddr expr))))
+                (let ((test-sv (eval-in-stage dict env test-expr f1 d1)))
+                  (cond
+                    ((stage-csp-error? test-sv) test-sv)
+                    ((stage-val-pure-static? test-sv)
+                     ;; Static branch decision: dead branch is eliminated at compile-time!
+                     (if (stage-val-payload test-sv)
+                         (step env then-expr f1 depth tail-target)
+                         (if else-expr
+                             (step env else-expr f1 depth tail-target)
+                             *stage-val-false*)))
+                    (else
+                     ;; Dynamic / PSDS branch: emit residual if-anf
+                     (let ((res-expr
+                            (stage-emit-if
+                             dict
+                             (stage-val-payload test-sv)
+                             (lambda ()
+                               (let ((th-sv (eval-in-stage dict env then-expr f1 d1)))
+                                 (if (stage-val? th-sv) (stage-val-payload th-sv) th-sv)))
+                             (lambda ()
+                               (if else-expr
+                                   (let ((el-sv (eval-in-stage dict env else-expr f1 d1)))
+                                     (if (stage-val? el-sv) (stage-val-payload el-sv) el-sv))
+                                   #f)))))
+                       (make-dynamic-val 'any res-expr #f #f)))))))
+
+             ;; Sequential: (begin e ...) with internal define support
+             ((eq? head 'begin)
+              (let ((prep (eval-in-stage-begin-prep dict env (cdr expr) f1 d1)))
+                (cond
+                  ((stage-csp-error? prep) prep)
+                  ((eq? (car prep) '%begin-tail)
+                   (step (cadr prep) (caddr prep) (cadddr prep) dtail tail-target))
+                  (else (cadr prep)))))
+
+             ;; Proof forms when evaluated directly
+             ((eq? head 'define/total)
+              (let* ((prev-err (proof-error-count))
+                     (def-form (proof-expand-define-total expr)))
+                (if (> (proof-error-count) prev-err)
+                    (stage-signal-csp-error dict 'proof-totality-failed expr)
+                    (step env def-form f1 depth tail-target))))
+             ((eq? head 'define-theorem)
+              (let ((prev-err (proof-error-count)))
+                (proof-expand-define-theorem expr)
+                (if (> (proof-error-count) prev-err)
+                    (stage-signal-csp-error dict 'proof-theorem-failed expr)
+                    *stage-val-true*)))
+             ((eq? head '%proof-seal)
+              (if (proof-valid-seal? expr)
+                  (step env (proof-seal-inner expr) f1 depth tail-target)
+                  (stage-signal-csp-error dict 'proof-forged-seal expr)))
+
+             ;; Function / variable definition: (define (fn params ...) body ...)
+             ((eq? head 'define)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((target (cadr expr)))
+                    (if (pair? target)
+                        (let ((fn-name (car target))
+                              (params (cdr target))
+                              (fbody (stage-wrap-body (cddr expr))))
+                          (make-static-val 'closure (list '%ctfe-closure params fbody env fn-name) #f #f))
+                        (eval-in-stage dict env (caddr expr) f1 d1)))
+                  (stage-signal-csp-error dict 'invalid-define-syntax expr)))
+
+             ;; Derived conditionals & short-circuit logic
+             ((eq? head 'cond)
+              (step env (stage-desugar-cond (cdr expr)) f1 dtail tail-target))
+
+             ((eq? head 'and)
+              (step env (stage-desugar-and (cdr expr)) f1 dtail tail-target))
+
+             ((eq? head 'or)
+              (step env (stage-desugar-or (cdr expr)) f1 dtail tail-target))
+
+             ;; Local Bindings: named let or standard let / let-anf / let-call
+             ((or (eq? head 'let) (eq? head 'let-anf) (eq? head 'let-call))
+              (cond
+                ((and (eq? head 'let)
+                      (pair? (cdr expr))
+                      (symbol? (cadr expr))
+                      (pair? (cddr expr))
+                      (pair? (cdddr expr)))
+                 (step env (stage-desugar-named-let (cadr expr) (caddr expr) (cdddr expr)) f1 dtail tail-target))
+                ((and (pair? (cdr expr)) (pair? (cddr expr)))
+                 (let ((bindings (cadr expr))
+                       (body (stage-wrap-body (cddr expr))))
+                   (if now-d?
+                       (if (and (pair? bindings) (null? (cdr bindings)))
+                           ;; Single-binding Now fast path (typical let-anf / let-call)
+                           (let* ((b (car bindings))
+                                  (val-sv (eval-in-stage dict env (cadr b) (ctfe-dec-fuel f1) d1)))
+                             (if (stage-csp-error? val-sv)
+                                 val-sv
+                                 (step (stage-env-extend env (car b) val-sv)
+                                       body (ctfe-dec-fuel f1) dtail tail-target)))
+                           (let ((res (eval-in-stage-let-env dict env bindings f1 d1)))
+                             (if (stage-csp-error? res)
+                                 res
+                                 (step (car res) body (cdr res) dtail tail-target))))
+                       (eval-in-stage-let dict env bindings body f1 d1))))
+                (else
+                 (stage-signal-csp-error dict 'invalid-let-syntax expr))))
+
+             ;; Mutual / Recursive Bindings: (letrec ((var val) ...) body ...)
+             ((eq? head 'letrec)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((bindings (cadr expr))
+                        (body (stage-wrap-body (cddr expr))))
+                    (if now-d?
+                        (let ((final-env (eval-in-stage-letrec-env dict env bindings f1 d1)))
+                          (if (stage-csp-error? final-env)
+                              final-env
+                              (step final-env body (ctfe-dec-fuel f1) dtail tail-target)))
+                        (eval-in-stage-letrec dict env bindings body f1 d1)))
+                  (stage-signal-csp-error dict 'invalid-let-syntax expr)))
+
+             ;; Case Dispatch: (case key-expr ((datum ...) body ...) ... [(else body ...)])
+             ((eq? head 'case)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (step env (stage-desugar-case (cadr expr) (cddr expr)) f1 dtail tail-target)
+                  (stage-signal-csp-error dict 'invalid-case-syntax expr)))
+
+             ;; Sequential Bindings: (let* ((var val) ...) body ...)
+             ((eq? head 'let*)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((bindings (cadr expr))
+                        (body (stage-wrap-body (cddr expr))))
+                    (if now-d?
+                        (let ((res (eval-in-stage-let-env dict env bindings f1 d1)))
+                          (if (stage-csp-error? res)
+                              res
+                              (step (car res) body (cdr res) dtail tail-target)))
+                        (eval-in-stage-let* dict env bindings body f1 d1)))
+                  (stage-signal-csp-error dict 'invalid-let-syntax expr)))
+
+             ;; Pure Lambda Definition & Local Invocation
+             ((eq? head 'lambda)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((params (cadr expr))
+                        (lbody (stage-wrap-body (cddr expr))))
+                    (if now-d?
+                        (make-static-val 'closure (list '%ctfe-closure params lbody env) #f #f)
+                        (make-dynamic-val 'procedure expr #f #f)))
+                  (stage-signal-csp-error dict 'invalid-lambda-syntax expr)))
+
+             ;; Meta-Stage Constructs (DSN-33-03 §6.1)
+             ((eq? head 'stage-now)
+              (if (pair? (cdr expr))
+                  (let* ((now-d (make-now-dict))
+                         (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? sv) sv)
+                      (now-d? sv)
+                      (else
+                       (let ((p (stage-val-payload sv)))
+                         (make-static-val (stage-val-tag sv) p (stage-val-host-span sv) (stage-val-guest-span sv))))))
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ((eq? head 'stage-later)
+              (if (pair? (cdr expr))
+                  (let ((later-d (make-later-dict)))
+                    (eval-in-stage later-d env (cadr expr) f1 d1))
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ((eq? head 'stage-lift)
+              (if (pair? (cdr expr))
+                  (let* ((now-d (make-now-dict))
+                         (sv (eval-in-stage now-d env (cadr expr) f1 d1)))
+                    (cond
+                      ((stage-csp-error? sv) sv)
+                      ((stage-val-pure-static? sv)
+                       (let* ((later-d (make-later-dict))
+                              (lifted (stage-lift-val later-d (stage-val-payload sv) sv)))
+                         (if (stage-csp-error? lifted)
+                             lifted
+                             (make-static-val 'lifted lifted (stage-val-host-span sv) (stage-val-guest-span sv)))))
+                      (else
+                       (stage-signal-csp-error dict 'now-stage-cannot-evaluate-dynamic expr))))
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ((eq? head 'stage-quasiquote)
+              (if (pair? (cdr expr))
+                  (eval-in-stage dict env (cadr expr) f1 d1)
+                  (stage-signal-csp-error dict 'invalid-stage-syntax expr)))
+
+             ;; BTA 4-Valued Lattice Annotated Form (DSN-33-03 §2.5, §4.1 & Issue #891)
+             ((eq? head '%bta-annotated)
+              (if (and (pair? (cdr expr)) (pair? (cddr expr)))
+                  (let ((bt (cadr expr))
+                        (inner (caddr expr)))
+                    (cond
+                      ((and (eq? bt 'static) (stage-pure-expression? inner))
+                       (let* ((now-d (make-now-dict))
+                              (res-sv (eval-in-stage now-d env inner f1 d1)))
+                         (cond
+                           ((stage-csp-error? res-sv)
+                            (step env inner f1 dtail tail-target))
+                           (now-d?
+                            res-sv)
+                           (else
+                            (make-static-val (stage-val-tag res-sv)
+                                             (stage-val-payload res-sv)
+                                             (stage-val-host-span res-sv)
+                                             (stage-val-guest-span res-sv))))))
+                      (else
+                       (step env inner f1 dtail tail-target))))
+                  (stage-signal-csp-error dict 'invalid-bta-syntax expr)))
+
+             ((and (eq? head 'call-anf) (not (pair? (cdr expr))))
+              (stage-signal-csp-error dict 'invalid-call-anf-syntax expr))
+
+             ((not now-d?)
+              (if (eq? head 'call-anf)
+                  (eval-in-stage-apply dict env (cadr expr) (cddr expr) f1 d1)
+                  (eval-in-stage-apply dict env head (cdr expr) f1 d1)))
+
+             ;; Unified Now-mode Function / Primitive Application (call-anf & direct application)
+             (else
+              (let ((app-head (if (eq? head 'call-anf) (cadr expr) head))
+                    (app-args (if (eq? head 'call-anf) (cddr expr) (cdr expr))))
+                (if (and (stage-known-primitive? app-head)
+                         (pair? app-args)
+                         (pair? (cdr app-args))
+                         (null? (cddr app-args)))
+                    (let* ((fa (ctfe-dec-fuel f1))
+                           (sv1 (eval-in-stage dict env (car app-args) fa d1)))
+                      (if (stage-csp-error? sv1)
+                          sv1
+                          (let* ((fb (ctfe-dec-fuel fa))
+                                 (sv2 (eval-in-stage dict env (cadr app-args) fb d1)))
+                            (if (stage-csp-error? sv2)
+                                sv2
+                                (eval-in-stage-apply-known-prim-2 dict app-head sv1 sv2 #f)))))
+                    (let ((args-res (eval-in-stage-eval-args dict env app-args f1 d1)))
+                      (if (stage-csp-error? args-res)
+                          args-res
+                          (let ((evaled-args (car args-res))
+                                (curr-fuel (cdr args-res)))
+                            (if (stage-known-primitive? app-head)
+                                (eval-in-stage-apply-known-prim dict app-head evaled-args #f)
+                                (let ((callee-sv (eval-in-stage dict env app-head curr-fuel d1)))
+                                  (if (stage-csp-error? callee-sv)
+                                      callee-sv
+                                      (let ((callee (stage-val-payload callee-sv)))
+                                        (if (and (pair? callee)
+                                                 (or (eq? (car callee) '%ctfe-closure)
+                                                     (eq? (car callee) '%res-closure))
+                                                 (stage-arity-matches? (cadr callee) evaled-args))
+                                            (let* ((is-res? (eq? (car callee) '%res-closure))
+                                                   (params (cadr callee))
+                                                   (fbody (caddr callee)))
+                                              (if (and tail-target
+                                                       (eq? fbody (car tail-target))
+                                                       (eq? params (cadr tail-target)))
+                                                  (let ((frame-env (caddr tail-target)))
+                                                    (stage-update-frame! params evaled-args frame-env)
+                                                    (step frame-env fbody curr-fuel dtail tail-target))
+                                                  (let* ((cenv (cadddr callee))
+                                                         (tail (cddddr callee))
+                                                         (c-fname (if (and (not is-res?) (pair? tail))
+                                                                      (car tail)
+                                                                      (if (symbol? app-head) app-head #f)))
+                                                         (rec-specs (if is-res?
+                                                                        (if (pair? tail) (car tail) #f)
+                                                                        (if (and (pair? tail) (pair? (cdr tail)))
+                                                                            (cadr tail)
+                                                                            #f)))
+                                                         (rec-env (if rec-specs
+                                                                      (stage-bind-rec-specs cenv rec-specs)
+                                                                      (if c-fname (stage-env-extend cenv c-fname callee-sv) cenv)))
+                                                         (frame-env (stage-build-frame-cells params evaled-args rec-env))
+                                                         (next-tail (if (and dyn-m?
+                                                                             (pair? params)
+                                                                             (not (stage-expr-captures-closure? fbody)))
+                                                                        (list fbody params frame-env)
+                                                                        #f))
+                                                         (elide-this? (and (symbol? c-fname) (proof-fn-terminating-sealed? c-fname)))
+                                                         (prev-elide (car *ctfe-fuel-elided-active*)))
+                                                    (if elide-this?
+                                                        (proof-record-fuel-elided!))
+                                                    (if (eq? prev-elide elide-this?)
+                                                        (step frame-env fbody curr-fuel dtail next-tail)
+                                                        (begin
+                                                          (set-car! *ctfe-fuel-elided-active* elide-this?)
+                                                          (let ((res (eval-in-stage dict frame-env fbody curr-fuel dtail)))
+                                                            (set-car! *ctfe-fuel-elided-active* prev-elide)
+                                                            res))))))
+                                            (let* ((arg-vals (extract-payloads evaled-args))
+                                                   (res (stage-emit-call dict callee arg-vals)))
+                                              (if (ctfe-failure? res)
+                                                  (stage-signal-csp-error dict 'now-call-failed (cons app-head arg-vals))
+                                                  (make-static-val (stage-constant-type res) res #f #f)))))))))))))))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; 13. Relative Stage-Level Transition & High-Level Evaluator Interface
@@ -22943,7 +29419,7 @@
     ((expr env stage-dict fuel depth)
      (let ((dict (if (stage-dict? stage-dict) stage-dict (make-now-dict))))
        (cond
-         ((<= fuel 0)
+         ((ctfe-fuel-exhausted? fuel)
           (stage-signal-csp-error dict 'ctfe-fuel-exhausted expr))
          ((<= depth 0)
           (stage-signal-csp-error dict 'ctfe-depth-overflow expr))
@@ -23850,13 +30326,37 @@
 ;;; 10.5 Shared R7RS Eval Backend Factory (#1025 + #1026 SSOT Bridge for #1027)
 ;;; -----------------------------------------------------------------------
 
+(define (%case-a-expr-has-dynamic-macro? x)
+  (cond
+    ((not (pair? x)) #f)
+    ((eq? (car x) 'quote) #f)
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type
+                      delay delay-force with-exception-handler raise raise-continuable
+                      guard rationalize %%make-promise))
+     #t)
+    ((and (memq (car x) '(let let* letrec letrec*))
+          (pair? (cdr x))
+          (list? (cadr x))
+          (let loop ((bs (cadr x)))
+            (and (pair? bs)
+                 (or (and (pair? (car bs))
+                          (memq (caar bs) '(=> else)))
+                     (loop (cdr bs))))))
+     #t)
+    (else
+     (or (%case-a-expr-has-dynamic-macro? (car x))
+         (%case-a-expr-has-dynamic-macro? (cdr x))))))
+
 (define (make-r7rs-core-anf-eval-backend fallback-proc)
   (let ((fenvs-box (cons '() '())))
     (lambda (expr env)
-      (if (and (pair? expr)
-               (memq (car expr)
-                     '(define define-syntax define-values define-record-type
-                        set! import define-library include include-ci load)))
+      (if (or (not (%r7rs-env-mutable? env))
+              (and (pair? expr)
+                   (memq (car expr)
+                         '(define define-syntax define-values define-record-type
+                            set! import define-library include include-ci load
+                            lambda case-lambda)))
+              (%case-a-expr-has-dynamic-macro? expr))
           (fallback-proc expr env)
           (let ((ssot-res
                  (guard (ex (else (list '%core-anf-fallback)))
@@ -23874,6 +30374,22 @@
             (if (and (pair? ssot-res) (eq? (car ssot-res) '%core-anf-ok))
                 (cadr ssot-res)
                 (fallback-proc expr env)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 10.6 Futamura Mix Equation Property Harness (Issue #1049 / Phase T2)
+;;; -----------------------------------------------------------------------
+
+(define (mix-eval-direct prog static-env dyn-env)
+  (let* ((full-env (append static-env dyn-env))
+         (res (eval-in-stage (make-now-dict) full-env prog
+                             *ctfe-default-step-limit* *ctfe-default-depth-limit*)))
+    (stage-val-payload res)))
+
+(define (mix-specialize-and-eval prog static-env dyn-env)
+  (let* ((residual (stage-poly-lower prog static-env))
+         (conformed? (verify-residual-anf-conformance residual))
+         (val (eval-residual-anf-expr residual dyn-env)))
+    (list residual conformed? val)))
 ;;; =======================================================================
 ;;; ULisp Compiler: Pluggable Value Representation & Boxing Engine
 ;;; Conforms to DSN-33 §2.1, DSN-33-02 §5.1, DSN-38 §2 & Issue #836
@@ -41850,6 +48366,24 @@
         (list '%program opt-functions opt-main))
       (let ((esc (collect-escaped-vars program #t)))
         (sra-transform-expr program esc '() #f))))
+
+;;; -----------------------------------------------------------------------
+;;; Phase N1 Borrow Hint Export (Issue #1044)
+;;; -----------------------------------------------------------------------
+
+(define (alias-export-borrow-hints fn-def)
+  (if (not (and (pair? fn-def) (>= (length fn-def) 4) (eq? (car fn-def) '%function)))
+      '()
+      (let* ((params (caddr fn-def))
+             (body (cadddr fn-def))
+             (escaped (collect-escaped-vars-in body #t #t)))
+        (let loop ((ps (if (list? params) params '())) (acc '()))
+          (if (null? ps)
+              (reverse acc)
+              (let ((p (car ps)))
+                (if (and (symbol? p) (not (memq p escaped)))
+                    (loop (cdr ps) (cons (list p 'non-escaped-unique) acc))
+                    (loop (cdr ps) acc))))))))
 ;;; =======================================================================
 ;;; ULisp Compiler: Low-Level IR (LIR) Language Specifications
 ;;; Active Pipeline Dialects: L_lir_managed -> L_lir_core -> L_mir_ssa -> L_lir_mach (Issues #835, #966, #979, #1017, #1021)
@@ -44151,6 +50685,987 @@
                           (dup? (cdr ds)))))
                #f
                (chk-pairs (cdr ps) (cons nd seen-dsts)))))))))
+
+
+;;; -----------------------------------------------------------------------
+;;; Phase N1 Typed LIR Contract Verification Hook (Issue #1044)
+;;; -----------------------------------------------------------------------
+
+(define (lir-verify-function-contract fn-name body-insts)
+  (let ((c (axiom-lookup-lir-contract fn-name)))
+    (if (not c)
+        #t
+        (let ((res (axiom-check-lir-meets fn-name body-insts c '())))
+          (if (car res) #t #f)))))
+
+;;; =======================================================================
+;;; O(V+E) Post-Pass Result Checkers (Issue #1052 / DSN-33-42 §7)
+;;; Checkers:
+;;;   1. verify-ssa-dominance-and-phis (Cooper-Harvey-Kennedy dominators + SSA defs + block args)
+;;;   2. verify-regalloc-equivalence    (Rideau & Leroy symbolic location-map check)
+;;;   3. verify-safepoint-stackmaps     (Backward stack-slot liveness vs bitmap coverage)
+;;; All helpers maintain Zero Local `set!` and bounded O(V+E) complexity (CWE-400).
+;;; =======================================================================
+
+(define (ppc-function-list prog)
+  (cond
+    ((not (pair? prog)) '())
+    ((eq? (car prog) '%lir-program)
+     (let* ((fc (assq '%lir-functions (cdr prog)))
+            (fns (if fc (cdr fc) '()))
+            (mc (assq '%lir-main (cdr prog))))
+       (if mc (append fns (list mc)) fns)))
+    ((memq (car prog) '(%lir-function %lir-main %func))
+     (list prog))
+    (else '())))
+
+(define (ppc-fn-name fn)
+  (if (and (pair? fn) (eq? (car fn) '%lir-main))
+      '%lir-main
+      (if (and (pair? fn) (pair? (cdr fn))) (cadr fn) '%unnamed)))
+
+(define (ppc-fn-params fn)
+  (if (and (pair? fn) (eq? (car fn) '%lir-function))
+      (let ((pc (assq 'params (cddr fn))))
+        (if pc (cadr pc) '()))
+      '()))
+
+(define (ppc-fn-body fn)
+  (let ((bc (assq 'body (if (eq? (car fn) '%lir-main) (cdr fn) (cddr fn)))))
+    (if bc (cdr bc) '())))
+
+(define (ppc-normalize-phys-reg s)
+  (case s
+    ((rax eax ax al ah %ret %ret8) '%ret)
+    ((rbx ebx bx bl bh %tmp2) '%tmp2)
+    ((rcx ecx cx cl ch %arg3) '%arg3)
+    ((rdx edx dx dl dh %arg2) '%arg2)
+    ((rsi esi si sil %arg1) '%arg1)
+    ((rdi edi di dil %arg0) '%arg0)
+    ((rbp ebp bp bpl %fp) '%fp)
+    ((rsp esp sp spl %sp) '%sp)
+    ((r8 r8d r8w r8b %arg4) '%arg4)
+    ((r9 r9d r9w r9b %arg5) '%arg5)
+    ((r10 r10d r10w r10b %tmp0) '%tmp0)
+    ((r11 r11d r11w r11b %tmp1) '%tmp1)
+    ((r12 r12d r12w r12b %hp) '%hp)
+    ((r13 r13d r13w r13b %env) '%env)
+    ((r14 r14d r14w r14b %hlim) '%hlim)
+    ((r15 r15d r15w r15b %tmp3) '%tmp3)
+    ((xmm0 %f0) '%f0) ((xmm1 %f1) '%f1) ((xmm2 %f2) '%f2) ((xmm3 %f3) '%f3)
+    ((xmm4 %f4) '%f4) ((xmm5 %f5) '%f5) ((xmm6 %f6) '%f6) ((xmm7 %f7) '%f7)
+    ((xmm8 %f8) '%f8) ((xmm9 %f9) '%f9) ((xmm10 %f10) '%f10) ((xmm11 %f11) '%f11)
+    ((xmm12 %f12) '%f12) ((xmm13 %f13) '%f13) ((xmm14 %f14) '%f14) ((xmm15 %f15) '%f15)
+    (else #f)))
+
+(define (ppc-caller-saved-phys? reg)
+  (memq (ppc-normalize-phys-reg reg)
+        '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 %tmp0 %tmp1)))
+
+;;; --- Virtual Register Extraction (SSA Dominance & Phis) ---
+
+(define (ppc-operand-vreg opnd)
+  (cond
+    ((and (pair? opnd) (memq (car opnd) '(%reg %vreg %freg)) (pair? (cdr opnd)))
+     (let ((inner (if (pair? (cddr opnd)) (caddr opnd) (cadr opnd))))
+       (if (and (symbol? inner) (not (ppc-normalize-phys-reg inner)))
+           inner
+           #f)))
+    ((and (symbol? opnd)
+          (not (memq opnd '(%ret %ret8 %arg0 %arg1 %arg2 %arg3 %arg4 %arg5
+                            %tmp0 %tmp1 %tmp2 %tmp3 %hp %hlim %env %fp %sp %flags
+                            %f0 %f1 %f2 %f3 %f4 %f5 %f6 %f7
+                            %f8 %f9 %f10 %f11 %f12 %f13 %f14 %f15
+                            i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 ptr raw-bits scheme-val)))
+          (not (ppc-normalize-phys-reg opnd)))
+     ;; Symbols with %v* / v* / t* in %block params or (%reg sym) forms are handled explicitly;
+     ;; bare symbols inside (%reg v0) are extracted by the pair branch above.
+     #f)
+    (else #f)))
+
+(define (ppc-param-vreg p)
+  (let ((v (ppc-operand-vreg p)))
+    (if v v (if (and (symbol? p) (not (ppc-normalize-phys-reg p))) p #f))))
+
+(define (ppc-collect-vregs-in-expr x acc)
+  (cond
+    ((null? x) acc)
+    ((pair? x)
+     (let ((v (ppc-operand-vreg x)))
+       (if v
+           (if (memq v acc) acc (cons v acc))
+           (ppc-collect-vregs-in-expr (car x) (ppc-collect-vregs-in-expr (cdr x) acc)))))
+    (else acc)))
+
+(define (ppc-inst-ssa-def-vreg inst)
+  ;; Returns defined vreg symbol or #f (supporting both (op dst ...) and (op ty dst ...))
+  (if (not (and (pair? inst) (pair? (cdr inst))))
+      #f
+      (let ((op (car inst)))
+        (cond
+          ((memq op '(%mov %fmov %add %sub %imul %div %idiv %udiv %urem
+                      %bit-and %bit-or %bit-xor %shl %shr %sar
+                      %load %load-byte-zx %alloc %alloc-stack
+                      %managed-alloc %managed-alloc-stack
+                      %box-fixnum %unbox-fixnum %box-flonum %unbox-flonum
+                      %managed-box %managed-unbox %phi %copy
+                      %set-boolean %setb %setbe %seta %setae %code-ref %str-ref
+                      %global-ref %global-addr %sitofp %uitofp %fptosi %fptoui
+                      %bitcast-f64-to-i64 %bitcast-i64-to-f64))
+           (ppc-operand-vreg (cadr inst)))
+          ((memq op '(%sext %zext %trunc %load-typed %fadd %fsub %fmul %fdiv))
+           (if (and (>= (length inst) 4) (symbol? (cadr inst)) (not (ppc-operand-vreg (cadr inst))))
+               (ppc-operand-vreg (caddr inst))
+               (ppc-operand-vreg (cadr inst))))
+          (else #f)))))
+
+(define (ppc-inst-ssa-use-vregs inst)
+  (if (not (pair? inst))
+      '()
+      (let ((op (car inst))
+            (def (ppc-inst-ssa-def-vreg inst)))
+        (cond
+          ((memq op '(%block %label %loc %nop)) '())
+          ((memq op '(%jump %jmp))
+           (if (and (>= (length inst) 3) (list? (caddr inst)))
+               (ppc-collect-vregs-in-expr (caddr inst) '())
+               '()))
+          ((eq? op '%jump-if-false)
+           (ppc-collect-vregs-in-expr
+            (list (cadr inst) (if (and (>= (length inst) 4) (list? (cadddr inst))) (cadddr inst) '()))
+            '()))
+          ((eq? op '%jump-if)
+           (ppc-collect-vregs-in-expr
+            (list (cadr inst) (cadddr inst)
+                  (if (>= (length inst) 6) (cadr (cddddr inst)) '()))
+            '()))
+          ((eq? op '%switch)
+           (ppc-collect-vregs-in-expr (cdr inst) '()))
+          (else
+           (let* ((rest (if def
+                            (if (and (memq op '(%sext %zext %trunc %load-typed %fadd %fsub %fmul %fdiv))
+                                     (>= (length inst) 4)
+                                     (symbol? (cadr inst))
+                                     (not (ppc-operand-vreg (cadr inst))))
+                                (cdddr inst)
+                                (cddr inst))
+                            (cdr inst))))
+             (ppc-collect-vregs-in-expr rest '())))))))
+
+;;; Extract jump edges for a block: list of (target-lbl arg-count-or-#f raw-inst)
+(define (ppc-inst-jump-edges inst)
+  (if (not (pair? inst))
+      '()
+      (let ((op (car inst)))
+        (cond
+          ((or (eq? op '%jump) (eq? op '%jmp))
+           (list (list (cadr inst)
+                       (if (and (>= (length inst) 3) (list? (caddr inst))) (length (caddr inst)) 0)
+                       inst)))
+          ((eq? op '%direct-jump)
+           (list (list (cadr inst) #f inst)))
+          ((or (eq? op '%jump-cond) (eq? op '%jump-if-zero))
+           (list (list (if (eq? op '%jump-cond) (caddr inst) (cadr inst)) #f inst)))
+          ((eq? op '%jump-if-false)
+           (list (list (caddr inst)
+                       (if (and (>= (length inst) 4) (list? (cadddr inst))) (length (cadddr inst)) #f)
+                       inst)))
+          ((eq? op '%jump-if)
+           (list (list (caddr inst) (length (cadddr inst)) inst)
+                 (list (car (cddddr inst)) (length (cadr (cddddr inst))) inst)))
+          ((eq? op '%br)
+           (cond
+             ((>= (length inst) 6)
+              (list (list (caddr inst) (if (list? (cadddr inst)) (length (cadddr inst)) #f) inst)
+                    (list (car (cddddr inst))
+                          (if (list? (cadr (cddddr inst))) (length (cadr (cddddr inst))) #f)
+                          inst)))
+             ((>= (length inst) 4)
+              (list (list (caddr inst) #f inst)
+                    (list (cadddr inst) #f inst)))
+             (else '())))
+          ((eq? op '%switch)
+           (let* ((def-lbl (caddr inst))
+                  (def-args (if (and (= (length inst) 5) (list? (cadddr inst))) (cadddr inst) #f))
+                  (cases (if (= (length inst) 5) (car (cddddr inst)) (cadddr inst))))
+             (cons (list def-lbl (if def-args (length def-args) #f) inst)
+                   (map (lambda (c)
+                          (list (cadr c)
+                                (if (and (= (length c) 3) (list? (caddr c))) (length (caddr c)) #f)
+                                inst))
+                        cases))))
+          (else '())))))
+
+(define (ppc-inst-unconditional-term? inst)
+  (and (pair? inst)
+       (memq (car inst) '(%jump %jmp %direct-jump %jump-if %br %return %ret %raise %switch))))
+
+(define (ppc-chk-intersect idom-vec rpo-num-vec b1 b2)
+  (let loop ((f1 b1) (f2 b2))
+    (if (= f1 f2)
+        f1
+        (cond
+          ((> (vector-ref rpo-num-vec f1) (vector-ref rpo-num-vec f2))
+           (let ((nxt (vector-ref idom-vec f1)))
+             (if nxt (loop nxt f2) f2)))
+          ((> (vector-ref rpo-num-vec f2) (vector-ref rpo-num-vec f1))
+           (let ((nxt (vector-ref idom-vec f2)))
+             (if nxt (loop f1 nxt) f1)))
+          (else f1)))))
+
+(define (ppc-dominates? idom-vec d u max-steps)
+  (let loop ((cur u) (steps 0))
+    (cond
+      ((= cur d) #t)
+      ((or (= cur 0) (> steps max-steps)) #f)
+      (else
+       (let ((nxt (vector-ref idom-vec cur)))
+         (if (and nxt (not (= nxt cur)))
+             (loop nxt (+ steps 1))
+             #f))))))
+
+(define (ppc-verify-fn-ssa fn total-blocks-box total-defs-box)
+  (let* ((fname (ppc-fn-name fn))
+         (body (ppc-fn-body fn))
+         (blocks
+          (let collect ((xs body) (acc '()))
+            (if (null? xs)
+                (reverse acc)
+                (let ((inst (car xs)))
+                  (if (and (pair? inst) (eq? (car inst) '%block) (>= (length inst) 3))
+                      (collect (cdr xs) (cons (list (cadr inst) (caddr inst) (cdddr inst)) acc))
+                      (collect (cdr xs) acc)))))))
+    (if (null? blocks)
+        #t
+        (let* ((n (length blocks))
+               (blk-vec (list->vector blocks))
+               (lbl->idx (make-symbol-hash-table (lir-max2 16 (* 2 n))))
+               (arity-vec (make-vector n 0))
+               (preds-vec (make-vector n '()))
+               (succs-vec (make-vector n '()))
+               (err-box (cons #f '())))
+          (set-car! total-blocks-box (+ (car total-blocks-box) n))
+          ;; Step 1: O(V) index table
+          (let init-i ((i 0))
+            (if (< i n)
+                (let ((blk (vector-ref blk-vec i)))
+                  (symbol-hash-table-put! lbl->idx (car blk) i)
+                  (vector-set! arity-vec i (length (cadr blk)))
+                  (init-i (+ i 1)))))
+          ;; Step 2: O(V+E) CFG edges + block-arg arity parity
+          (let edge-loop ((i 0))
+            (if (and (< i n) (not (car err-box)))
+                (let* ((insts (caddr (vector-ref blk-vec i)))
+                       (has-term-box (cons #f '())))
+                  (let scan-insts ((is insts))
+                    (if (and (pair? is) (not (car err-box)))
+                        (let ((inst (car is)))
+                          (if (ppc-inst-unconditional-term? inst)
+                              (set-car! has-term-box #t))
+                          (for-each
+                           (lambda (edge)
+                             (if (not (car err-box))
+                                 (let* ((tlbl (car edge))
+                                        (argc (cadr edge))
+                                        (tidx (symbol-hash-table-ref lbl->idx tlbl #f)))
+                                   (if tidx
+                                       (begin
+                                         (if (and argc (not (= argc (vector-ref arity-vec tidx))))
+                                             (set-car! err-box
+                                                       (list 'ssa-phi-arity-mismatch
+                                                             (list fname (car (vector-ref blk-vec i)) tlbl
+                                                                   'expected (vector-ref arity-vec tidx) 'got argc))))
+                                         (if (not (memq tidx (vector-ref succs-vec i)))
+                                             (vector-set! succs-vec i (cons tidx (vector-ref succs-vec i))))
+                                         (if (not (memq i (vector-ref preds-vec tidx)))
+                                             (vector-set! preds-vec tidx (cons i (vector-ref preds-vec tidx)))))))))
+                           (ppc-inst-jump-edges inst))
+                          (scan-insts (cdr is)))))
+                  (if (and (not (car err-box))
+                           (not (car has-term-box))
+                           (< (+ i 1) n))
+                      (let ((nxt (+ i 1)))
+                        (if (not (memq nxt (vector-ref succs-vec i)))
+                            (vector-set! succs-vec i (cons nxt (vector-ref succs-vec i))))
+                        (if (not (memq i (vector-ref preds-vec nxt)))
+                            (vector-set! preds-vec nxt (cons i (vector-ref preds-vec nxt))))))
+                  (edge-loop (+ i 1)))))
+          (if (car err-box)
+              (car err-box)
+              ;; Step 3: DFS RPO + Cooper-Harvey-Kennedy immediate dominators in O(V+E)
+              (let* ((visited (make-vector n #f))
+                     (post-box (cons '() '()))
+                     (rpo-num-vec (make-vector n #f))
+                     (idom-vec (make-vector n #f)))
+                (define (dfs b)
+                  (vector-set! visited b #t)
+                  (for-each (lambda (s)
+                              (if (not (vector-ref visited s))
+                                  (dfs s)))
+                            (reverse (vector-ref succs-vec b)))
+                  (set-car! post-box (cons b (car post-box))))
+                (dfs 0)
+                (let* ((rpo-list (car post-box))
+                       (rpo-len (length rpo-list)))
+                  (let mark ((rs rpo-list) (k 0))
+                    (if (pair? rs)
+                        (begin
+                          (vector-set! rpo-num-vec (car rs) k)
+                          (mark (cdr rs) (+ k 1)))))
+                  (vector-set! idom-vec 0 0)
+                  (let ((max-iter (+ 16 (* 4 n))))
+                    (let fix ((iter 0))
+                      (if (< iter max-iter)
+                          (let ((chg-box (cons #f '())))
+                            (for-each
+                             (lambda (b)
+                               (if (not (= b 0))
+                                   (let ((new-idom-box (cons #f '())))
+                                     (for-each
+                                      (lambda (p)
+                                        (if (vector-ref idom-vec p)
+                                            (if (not (car new-idom-box))
+                                                (set-car! new-idom-box p)
+                                                (set-car! new-idom-box
+                                                          (ppc-chk-intersect idom-vec rpo-num-vec p (car new-idom-box))))))
+                                      (vector-ref preds-vec b))
+                                     (if (and (car new-idom-box)
+                                              (not (eqv? (car new-idom-box) (vector-ref idom-vec b))))
+                                         (begin
+                                           (vector-set! idom-vec b (car new-idom-box))
+                                           (set-car! chg-box #t))))))
+                             (cdr rpo-list))
+                            (if (car chg-box) (fix (+ iter 1)))))))
+                  ;; Step 4: Single-def & strict dominance over virtual registers in O(V + |insts|)
+                  (let ((def-tbl (make-symbol-hash-table (lir-max2 32 (* 4 n)))))
+                    (for-each
+                     (lambda (p)
+                       (let ((pv (ppc-param-vreg p)))
+                         (if pv
+                             (begin
+                               (set-car! total-defs-box (+ (car total-defs-box) 1))
+                               (symbol-hash-table-put! def-tbl pv (cons 0 -2))))))
+                     (ppc-fn-params fn))
+                    ;; Pass A: record definitions & reject duplicate defs
+                    (let def-blk ((i 0))
+                      (if (and (< i n) (not (car err-box)))
+                          (let* ((blk (vector-ref blk-vec i))
+                                 (params (cadr blk))
+                                 (insts (caddr blk)))
+                            (for-each
+                             (lambda (p)
+                               (let ((pv (ppc-param-vreg p)))
+                                 (if (and pv (not (car err-box)))
+                                     (if (symbol-hash-table-ref def-tbl pv #f)
+                                         (set-car! err-box (list 'ssa-duplicate-def (list fname (car blk) pv)))
+                                         (begin
+                                           (set-car! total-defs-box (+ (car total-defs-box) 1))
+                                           (symbol-hash-table-put! def-tbl pv (cons i -1)))))))
+                             params)
+                            (let def-inst ((is insts) (step 0))
+                              (if (and (pair? is) (not (car err-box)))
+                                  (let ((dv (ppc-inst-ssa-def-vreg (car is))))
+                                    (if dv
+                                        (if (symbol-hash-table-ref def-tbl dv #f)
+                                            (set-car! err-box (list 'ssa-duplicate-def (list fname (car blk) dv)))
+                                            (begin
+                                              (set-car! total-defs-box (+ (car total-defs-box) 1))
+                                              (symbol-hash-table-put! def-tbl dv (cons i step)))))
+                                    (def-inst (cdr is) (+ step 1)))))
+                            (def-blk (+ i 1)))))
+                    (if (car err-box)
+                        (car err-box)
+                        ;; Pass B: check strict dominance on every use in reachable blocks
+                        (begin
+                          (let use-blk ((i 0))
+                            (if (and (< i n) (not (car err-box)))
+                                (if (vector-ref rpo-num-vec i)
+                                    (let* ((blk (vector-ref blk-vec i))
+                                           (insts (caddr blk)))
+                                      (let use-inst ((is insts) (step 0))
+                                        (if (and (pair? is) (not (car err-box)))
+                                            (begin
+                                              (for-each
+                                               (lambda (uv)
+                                                 (if (not (car err-box))
+                                                     (let ((dinfo (symbol-hash-table-ref def-tbl uv #f)))
+                                                       (cond
+                                                         ((not dinfo)
+                                                          (set-car! err-box
+                                                                    (list 'ssa-dominance-violation
+                                                                          (list fname (car blk) uv 'undefined))))
+                                                         ((= (car dinfo) i)
+                                                          (if (>= (cdr dinfo) step)
+                                                              (set-car! err-box
+                                                                        (list 'ssa-dominance-violation
+                                                                              (list fname (car blk) uv 'use-before-def)))))
+                                                         ((not (ppc-dominates? idom-vec (car dinfo) i rpo-len))
+                                                          (set-car! err-box
+                                                                    (list 'ssa-dominance-violation
+                                                                          (list fname (car blk) uv 'def-block
+                                                                                (car (vector-ref blk-vec (car dinfo)))
+                                                                                'does-not-dominate (car blk)))))))))
+                                               (ppc-inst-ssa-use-vregs (car is)))
+                                              (use-inst (cdr is) (+ step 1)))))
+                                      (use-blk (+ i 1)))
+                                    (use-blk (+ i 1)))))
+                          (if (car err-box) (car err-box) #t)))))))))))
+
+(define (verify-ssa-dominance-and-phis prog)
+  (let* ((fns (ppc-function-list prog))
+         (total-blocks-box (cons 0 '()))
+         (total-defs-box (cons 0 '())))
+    (let loop ((fs fns))
+      (if (null? fs)
+          (list #t 'ok (list (cons 'blocks (car total-blocks-box))
+                             (cons 'defs (car total-defs-box))))
+          (let ((res (ppc-verify-fn-ssa (car fs) total-blocks-box total-defs-box)))
+            (if (eq? res #t)
+                (loop (cdr fs))
+                (list #f (car res) (cadr res))))))))
+
+;;; --- 2. Regalloc Post-Pass Equivalence Checker (Rideau & Leroy CC 2010) ---
+
+(define (ppc-sp-store-match inst)
+  ;; Matches (%store %sp off src) or (%store-typed ty %sp off src) -> (cons off src) or #f
+  (and (pair? inst)
+       (cond
+         ((and (eq? (car inst) '%store) (= (length inst) 4)
+               (eq? (cadr inst) '%sp) (integer? (caddr inst)))
+          (cons (caddr inst) (cadddr inst)))
+         ((and (eq? (car inst) '%store-typed) (= (length inst) 5)
+               (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
+          (cons (cadddr inst) (list-ref inst 4)))
+         (else #f))))
+
+(define (ppc-sp-load-match inst)
+  ;; Matches (%load dst %sp off) or (%load-typed ty dst %sp off) -> (cons off dst) or #f
+  (and (pair? inst)
+       (cond
+         ((and (eq? (car inst) '%load) (= (length inst) 4)
+               (eq? (caddr inst) '%sp) (integer? (cadddr inst)))
+          (cons (cadddr inst) (cadr inst)))
+         ((and (eq? (car inst) '%load-typed) (= (length inst) 5)
+               (eq? (cadddr inst) '%sp) (integer? (list-ref inst 4)))
+          (cons (list-ref inst 4) (cadr (cdr inst))))
+         (else #f))))
+
+(define (ppc-call-or-gc-inst? inst)
+  (and (pair? inst)
+       (memq (car inst) '(%direct-call %call-closure %c-call %syscall %alloc %managed-alloc))))
+
+(define (ppc-inst-write-regs inst)
+  (if (not (pair? inst))
+      '()
+      (let ((op (car inst)))
+        (cond
+          ((memq op '(%label %block %loc %nop %store %store-typed %store-byte
+                      %cmp %raw-cmp %test %jump %jmp %direct-jump %jump-cond
+                      %jump-if-zero %jump-if-false %jump-if %br %switch %return %ret %cqo))
+           '())
+          ((ppc-call-or-gc-inst? inst)
+           '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 %tmp0 %tmp1))
+          ((and (memq op '(%mov %fmov %add %sub %imul %bit-and %bit-or %bit-xor
+                          %shl %shr %sar %load %load-byte-zx %global-ref %global-addr))
+                (pair? (cdr inst)))
+           (let ((r (ppc-normalize-phys-reg (cadr inst))))
+             (if r (list r) '())))
+          ((and (memq op '(%sext %zext %trunc %load-typed)) (>= (length inst) 4))
+           (let ((r (ppc-normalize-phys-reg (caddr inst))))
+             (if r (list r) '())))
+          (else '())))))
+
+(define (ppc-inst-read-regs inst)
+  (if (not (pair? inst))
+      '()
+      (let* ((op (car inst))
+             (args (cond
+                     ((memq op '(%mov %fmov %load %load-byte-zx %global-ref %global-addr))
+                      (if (>= (length inst) 3) (cddr inst) '()))
+                     ((memq op '(%sext %zext %trunc %load-typed))
+                      (if (>= (length inst) 4) (cdddr inst) '()))
+                     ((memq op '(%add %sub %imul %bit-and %bit-or %bit-xor %shl %shr %sar))
+                      (cdr inst))
+                     ((memq op '(%store %store-typed %store-byte %cmp %raw-cmp %test))
+                      (cdr inst))
+                     (else (cdr inst)))))
+        (let walk ((x args) (acc '()))
+          (cond
+            ((symbol? x)
+             (let ((pr (ppc-normalize-phys-reg x)))
+               (if (and pr (not (memq pr acc))) (cons pr acc) acc)))
+            ((pair? x) (walk (car x) (walk (cdr x) acc)))
+            (else acc))))))
+
+(define (ppc-sp-corruption? inst)
+  (and (pair? inst)
+       (pair? (cdr inst))
+       (eq? (ppc-normalize-phys-reg (cadr inst)) '%sp)
+       (not (memq (car inst) '(%store %store-typed %store-byte)))
+       (cond
+         ((and (memq (car inst) '(%add %sub)) (= (length inst) 3) (integer? (caddr inst))) #f)
+         ((and (eq? (car inst) '%mov) (= (length inst) 3)
+               (memq (ppc-normalize-phys-reg (caddr inst)) '(%fp %sp)))
+          #f)
+         ((memq (car inst) '(%cmp %raw-cmp %test %jump %jmp %jump-if-zero %jump-if-false %label %block %loc)) #f)
+         (else #t))))
+
+(define (ppc-post-write-info inst)
+  ;; Checks if post inst is a rewritten promoted register def: (%mov preg val) or (%sext/%zext ty preg val)
+  (and (pair? inst)
+       (cond
+         ((and (eq? (car inst) '%mov) (= (length inst) 3))
+          (let ((pr (ppc-normalize-phys-reg (cadr inst))))
+            (if pr (cons pr (caddr inst)) #f)))
+         ((and (memq (car inst) '(%sext %zext %trunc)) (= (length inst) 4))
+          (let ((pr (ppc-normalize-phys-reg (caddr inst))))
+            (if pr (cons pr (cadddr inst)) #f)))
+         ((and (eq? (car inst) '%fmov) (= (length inst) 3))
+          (let ((pr (ppc-normalize-phys-reg (cadr inst))))
+            (if pr (cons pr (caddr inst)) #f)))
+         (else #f))))
+
+(define (ppc-verify-regalloc-insts pre-insts post-insts)
+  (let ((count-box (cons 0 '())))
+    (define (step-post post-env pin)
+      ;; Returns (list ok? new-env err-pair)
+      (set-car! count-box (+ (car count-box) 1))
+      (cond
+        ((ppc-sp-corruption? pin)
+         (list #f 'regalloc-sp-corrupted pin))
+        ((and (pair? pin) (memq (car pin) '(%label %block)))
+         ;; Reset intra-block symbolic location cache at block boundary
+         (list #t (list '() (list-ref post-env 1) '()) #f))
+        ((ppc-call-or-gc-inst? pin)
+         (let* ((slot-map (car post-env))
+                (reg-ver (cadr post-env))
+                (promoted (caddr post-env))
+                ;; Mark caller-saved slots as clobbered-across-call in slot-map
+                (new-sm
+                 (map (lambda (e)
+                        (let ((off (car e)) (preg (cadr e)))
+                          (if (ppc-caller-saved-phys? preg)
+                              (list off preg 'clobbered-across-call (list-ref e 3))
+                              e)))
+                      slot-map))
+                (new-rv
+                 (let bump ((rs '(%ret %arg0 %arg1 %arg2 %arg3 %arg4 %arg5 %tmp0 %tmp1)) (rv reg-ver))
+                   (if (null? rs) rv
+                       (let* ((r (car rs))
+                              (old (let ((a (assq r rv))) (if a (cdr a) 0))))
+                         (bump (cdr rs) (cons (cons r (+ old 1)) rv)))))))
+           (list #t (list new-sm new-rv promoted) #f)))
+        (else
+         (let* ((slot-map (car post-env))
+                (reg-ver (cadr post-env))
+                (promoted (caddr post-env))
+                (wregs (ppc-inst-write-regs pin))
+                (new-rv
+                 (let bump ((rs wregs) (rv reg-ver))
+                   (if (null? rs) rv
+                       (let* ((r (car rs))
+                              (old (let ((a (assq r rv))) (if a (cdr a) 0))))
+                         (bump (cdr rs) (cons (cons r (+ old 1)) rv))))))
+                (new-sm
+                 (map (lambda (e)
+                        (let ((off (car e)) (preg (cadr e)) (st (caddr e)) (sv (list-ref e 3)))
+                          (if (and (eq? st 'valid) (memq preg wregs))
+                              (list off preg 'clobbered sv)
+                              e)))
+                      slot-map)))
+           (list #t (list new-sm new-rv promoted) #f)))))
+    ;; Align pre/post sequences cleanly while handling eliminated stores/loads
+    (let loop ((pre pre-insts)
+               (post post-insts)
+               (env (list '() '() '())))
+      (cond
+        ((null? post)
+         (list #t 'ok (list (cons 'checked-insts (car count-box)))))
+        ((null? pre)
+         (let ((res (step-post env (car post))))
+           (if (car res)
+               (loop '() (cdr post) (cadr res))
+               (list #f (cadr res) (caddr res)))))
+        (else
+         (let* ((pre-inst (car pre))
+                (post-inst (car post))
+                (st-m (ppc-sp-store-match pre-inst))
+                (ld-m (ppc-sp-load-match pre-inst)))
+           (cond
+             ;; Skip meta/noop differences
+             ((and (pair? pre-inst) (eq? (car pre-inst) '%loc)
+                   (not (and (pair? post-inst) (eq? (car post-inst) '%loc))))
+              (loop (cdr pre) post env))
+             ;; Case A: pre has (%store %sp off src)
+             (st-m
+              (let* ((off (car st-m))
+                     (pw (ppc-post-write-info post-inst)))
+                (cond
+                  ;; Identical unpromoted store kept in post
+                  ((equal? pre-inst post-inst)
+                   (let ((res (step-post env post-inst)))
+                     (if (car res) (loop (cdr pre) (cdr post) (cadr res))
+                         (list #f (cadr res) (caddr res)))))
+                  ;; Promoted to (%mov preg src) / (%sext ty preg src)
+                  ((and pw (not (eq? (car pw) '%sp)))
+                   (let* ((preg (car pw))
+                          (res (step-post env post-inst)))
+                     (if (not (car res))
+                         (list #f (cadr res) (caddr res))
+                         (let* ((nenv (cadr res))
+                                (cur-v (let ((a (assq preg (cadr nenv)))) (if a (cdr a) 0)))
+                                (nsm (cons (list off preg 'valid cur-v)
+                                           (car nenv))))
+                           (loop (cdr pre) (cdr post) (list nsm (cadr nenv) (caddr nenv)))))))
+                  ;; Eliminated redundant self-store (%store %sp off cand) where post skipped store
+                  (else
+                   (let* ((src-pr (ppc-normalize-phys-reg (cdr st-m)))
+                          (sm (car env))
+                          (rv (cadr env))
+                          (cur-v (if src-pr (let ((a (assq src-pr rv))) (if a (cdr a) 0)) 0))
+                          (nsm (if src-pr (cons (list off src-pr 'valid cur-v) sm) sm)))
+                     (loop (cdr pre) post (list nsm rv (caddr env))))))))
+             ;; Case B: pre has (%load dst %sp off)
+             (ld-m
+              (let* ((off (car ld-m))
+                     (dst-pr (ppc-normalize-phys-reg (cdr ld-m)))
+                     (entry (assv off (car env))))
+                (cond
+                  ;; Unpromoted load still present
+                  ((equal? pre-inst post-inst)
+                   (let* ((nsm (if entry
+                                   ;; Reload from stack restores validity for preg if same reg
+                                   (map (lambda (e)
+                                          (if (eqv? (car e) off)
+                                              (list off (cadr e) 'restored (list-ref e 3))
+                                              e))
+                                        (car env))
+                                   (car env)))
+                          (res (step-post (list nsm (cadr env) (caddr env)) post-inst)))
+                     (if (car res) (loop (cdr pre) (cdr post) (cadr res))
+                         (list #f (cadr res) (caddr res)))))
+                  ;; Promoted read -> verify promoted register wasn't clobbered or invalidated across call!
+                  ((and entry (eq? (caddr entry) 'clobbered-across-call))
+                   (list #f 'regalloc-caller-saved-across-call
+                         (list 'slot off 'reg (cadr entry) 'at post-inst)))
+                  ((and entry (eq? (caddr entry) 'clobbered))
+                   (list #f 'regalloc-clobbered-value
+                         (list 'slot off 'reg (cadr entry) 'at post-inst)))
+                  ;; Rewritten to (%mov dst preg) or (%sext/%zext ty dst preg)
+                  (else
+                   (let ((pw (ppc-post-write-info post-inst)))
+                     (if (and pw dst-pr (eq? (car pw) dst-pr))
+                         (let* ((r-src (ppc-normalize-phys-reg (cdr pw)))
+                                (se (and r-src
+                                         (let find-r ((xs (car env)))
+                                           (and (pair? xs)
+                                                (if (eq? (cadar xs) r-src) (car xs) (find-r (cdr xs))))))))
+                           (cond
+                             ((and se (eq? (caddr se) 'clobbered-across-call))
+                              (list #f 'regalloc-caller-saved-across-call
+                                    (list 'slot off 'reg r-src 'at post-inst)))
+                             ((and se (eq? (caddr se) 'clobbered))
+                              (list #f 'regalloc-clobbered-value
+                                    (list 'slot off 'reg r-src 'at post-inst)))
+                             (else
+                              (let ((res (step-post env post-inst)))
+                                (if (car res) (loop (cdr pre) (cdr post) (cadr res))
+                                    (list #f (cadr res) (caddr res)))))))
+                         ;; Load elided because dst already held promoted value
+                         (loop (cdr pre) post env)))))))
+             ;; Case C: general instruction step in lockstep
+             (else
+              (let* ((pw (ppc-post-write-info post-inst))
+                     (pre-reads (ppc-inst-read-regs pre-inst))
+                     (post-reads (ppc-inst-read-regs post-inst))
+                     ;; Check if post reads any clobbered promoted register that wasn't read in pre
+                     (bad-read
+                      (let chk ((prs post-reads))
+                        (and (pair? prs)
+                             (let* ((r (car prs))
+                                    (se (let find-r ((xs (car env)))
+                                          (and (pair? xs)
+                                               (if (eq? (cadar xs) r) (car xs) (find-r (cdr xs)))))))
+                               (if (and se
+                                        (not (memq r pre-reads))
+                                        (memq (caddr se) '(clobbered clobbered-across-call)))
+                                   se
+                                   (chk (cdr prs))))))))
+                (if bad-read
+                    (list #f (if (eq? (caddr bad-read) 'clobbered-across-call)
+                                 'regalloc-caller-saved-across-call
+                                 'regalloc-clobbered-value)
+                          (list 'slot (car bad-read) 'reg (cadr bad-read) 'at post-inst))
+                    (let ((res (step-post env post-inst)))
+                      (if (car res)
+                          (if (equal? (car pre-inst) (car post-inst))
+                              (loop (cdr pre) (cdr post) (cadr res))
+                              (loop pre (cdr post) (cadr res)))
+                          (list #f (cadr res) (caddr res))))))))))))))
+
+(define (verify-regalloc-equivalence pre post)
+  (if (and (pair? pre) (eq? (car pre) '%lir-program)
+           (pair? post) (eq? (car post) '%lir-program))
+      (let* ((pre-fns (ppc-function-list pre))
+             (post-fns (ppc-function-list post))
+             (total-box (cons 0 '())))
+        (let loop ((pfs post-fns))
+          (if (null? pfs)
+              (list #t 'ok (list (cons 'checked-insts (car total-box))))
+              (let* ((pfn (car pfs))
+                     (pname (ppc-fn-name pfn))
+                     (mfn (let find-fn ((xs pre-fns))
+                            (and (pair? xs)
+                                 (if (eq? (ppc-fn-name (car xs)) pname)
+                                     (car xs)
+                                     (find-fn (cdr xs))))))
+                     (res (ppc-verify-regalloc-insts
+                           (if mfn (ppc-fn-body mfn) '())
+                           (ppc-fn-body pfn))))
+                (if (car res)
+                    (begin
+                      (set-car! total-box (+ (car total-box) (cdar (caddr res))))
+                      (loop (cdr pfs)))
+                    res)))))
+      (ppc-verify-regalloc-insts pre post)))
+
+;;; --- 3. Safepoint Stackmap Liveness Checker (O(V+E)) ---
+
+(define (ppc-pow2 k)
+  (let loop ((i 0) (acc 1))
+    (if (< i k) (loop (+ i 1) (* acc 2)) acc)))
+
+(define (ppc-bitmap-has-bit? bitmap k)
+  (and (>= k 0)
+       (= (modulo (quotient bitmap (ppc-pow2 k)) 2) 1)))
+
+(define (ppc-raw-slot-store? inst)
+  ;; Typed unboxed C99/raw stores (i8/i16/i32/u8/u16/u32/f32/f64/raw-bits) are not GC roots
+  (and (pair? inst)
+       (eq? (car inst) '%store-typed)
+       (= (length inst) 5)
+       (memq (cadr inst) '(i8 i16 i32 u8 u16 u32 f32 f64 raw-bits))))
+
+(define (ppc-inst-safepoint-label inst)
+  ;; Returns safepoint label symbol referenced by a call/alloc/safepoint inst, or #f
+  (if (not (pair? inst))
+      #f
+      (let ((op (car inst)))
+        (cond
+          ((and (memq op '(%safepoint %safepoint-poll %managed-safepoint-poll))
+                (pair? (cdr inst))
+                (symbol? (cadr inst)))
+           (cadr inst))
+          ((and (eq? op '%direct-call) (>= (length inst) 4) (symbol? (cadddr inst)))
+           (cadddr inst))
+          ((and (eq? op '%call-closure) (>= (length inst) 3) (symbol? (caddr inst)))
+           (caddr inst))
+          ((and (memq op '(%alloc %managed-alloc)) (>= (length inst) 4) (symbol? (list-ref inst 3)))
+           (list-ref inst 3))
+          (else #f)))))
+
+(define (ppc-slot-set-add off s)
+  (if (memv off s) s (cons off s)))
+
+(define (ppc-slot-set-remove off s)
+  (let loop ((xs s) (acc '()))
+    (if (null? xs) (reverse acc)
+        (loop (cdr xs) (if (= (car xs) off) acc (cons (car xs) acc))))))
+
+(define (ppc-slot-set-union a b)
+  (let loop ((xs a) (acc b))
+    (if (null? xs) acc
+        (loop (cdr xs) (ppc-slot-set-add (car xs) acc)))))
+
+(define (ppc-slot-set-equal? a b)
+  (and (= (length a) (length b))
+       (let loop ((xs a))
+         (or (null? xs)
+             (and (memv (car xs) b) (loop (cdr xs)))))))
+
+(define (ppc-split-flat-blocks body)
+  ;; Groups body into basic blocks ((lbl insts) ...) for backward liveness
+  (cond
+    ((null? body) '())
+    ((and (pair? (car body)) (eq? (caar body) '%block))
+     (map (lambda (b) (list (cadr b) (cdddr b))) body))
+    (else
+     (let loop ((xs body) (cur-lbl '%entry) (cur-insts '()) (acc '()))
+       (if (null? xs)
+           (reverse (if (or (pair? cur-insts) (null? acc))
+                        (cons (list cur-lbl (reverse cur-insts)) acc)
+                        acc))
+           (let ((inst (car xs)))
+             (if (and (pair? inst) (eq? (car inst) '%label) (pair? (cdr inst)))
+                 (let ((nacc (if (or (pair? cur-insts) (not (eq? cur-lbl '%entry)))
+                                 (cons (list cur-lbl (reverse cur-insts)) acc)
+                                 acc)))
+                   (loop (cdr xs) (cadr inst) '() nacc))
+                 (loop (cdr xs) cur-lbl (cons inst cur-insts) acc))))))))
+
+(define (ppc-verify-fn-stackmaps fn sm-tbl sp-count-box)
+  (let* ((fname (ppc-fn-name fn))
+         (body (ppc-fn-body fn))
+         (blks (ppc-split-flat-blocks body))
+         (n (length blks)))
+    (if (= n 0)
+        #t
+        (let* ((blk-vec (list->vector blks))
+               (lbl->idx (make-symbol-hash-table (lir-max2 16 (* 2 n))))
+               (succs-vec (make-vector n '()))
+               (live-in-vec (make-vector n '()))
+               (live-out-vec (make-vector n '()))
+               (raw-slots-box (cons '() '()))
+               (err-box (cons #f '())))
+          (let init ((i 0))
+            (if (< i n)
+                (begin
+                  (symbol-hash-table-put! lbl->idx (car (vector-ref blk-vec i)) i)
+                  (for-each
+                   (lambda (inst)
+                     (if (ppc-raw-slot-store? inst)
+                         (let ((sm (ppc-sp-store-match inst)))
+                           (if sm (set-car! raw-slots-box (ppc-slot-set-add (car sm) (car raw-slots-box)))))))
+                   (cadr (vector-ref blk-vec i)))
+                  (init (+ i 1)))))
+          ;; Build CFG succs in O(V+E)
+          (let e-loop ((i 0))
+            (if (< i n)
+                (let* ((insts (cadr (vector-ref blk-vec i)))
+                       (term-box (cons #f '())))
+                  (for-each
+                   (lambda (inst)
+                     (if (ppc-inst-unconditional-term? inst) (set-car! term-box #t))
+                     (for-each
+                      (lambda (edge)
+                        (let ((tidx (symbol-hash-table-ref lbl->idx (car edge) #f)))
+                          (if (and tidx (not (memq tidx (vector-ref succs-vec i))))
+                              (vector-set! succs-vec i (cons tidx (vector-ref succs-vec i))))))
+                      (ppc-inst-jump-edges inst)))
+                   insts)
+                  (if (and (not (car term-box)) (< (+ i 1) n))
+                      (let ((nxt (+ i 1)))
+                        (if (not (memq nxt (vector-ref succs-vec i)))
+                            (vector-set! succs-vec i (cons nxt (vector-ref succs-vec i))))))
+                  (e-loop (+ i 1)))))
+          ;; Backward liveness fixed point over managed stack slots
+          (let fix ((iter 0))
+            (if (< iter (+ 16 (* 2 n)))
+                (let ((chg-box (cons #f '())))
+                  (let b-loop ((b (- n 1)))
+                    (if (>= b 0)
+                        (let* ((lo (let uloop ((ss (vector-ref succs-vec b)) (acc '()))
+                                     (if (null? ss) acc
+                                         (uloop (cdr ss) (ppc-slot-set-union (vector-ref live-in-vec (car ss)) acc)))))
+                               (rinsts (reverse (cadr (vector-ref blk-vec b))))
+                               (li (let sloop ((is rinsts) (cur lo))
+                                     (if (null? is)
+                                         cur
+                                         (let* ((inst (car is))
+                                                (st-m (ppc-sp-store-match inst))
+                                                (ld-m (ppc-sp-load-match inst))
+                                                (cur1 (if st-m (ppc-slot-set-remove (car st-m) cur) cur))
+                                                (cur2 (if (and ld-m (not (memv (car ld-m) (car raw-slots-box))))
+                                                          (ppc-slot-set-add (car ld-m) cur1)
+                                                          cur1)))
+                                           (sloop (cdr is) cur2))))))
+                          (vector-set! live-out-vec b lo)
+                          (if (not (ppc-slot-set-equal? li (vector-ref live-in-vec b)))
+                              (begin
+                                (vector-set! live-in-vec b li)
+                                (set-car! chg-box #t)))
+                          (b-loop (- b 1)))))
+                  (if (car chg-box) (fix (+ iter 1))))))
+          ;; Validate every safepoint against live managed stack slots
+          (let chk-b ((b 0))
+            (if (and (< b n) (not (car err-box)))
+                (let* ((rinsts (reverse (cadr (vector-ref blk-vec b))))
+                       (init-lo (vector-ref live-out-vec b)))
+                  (let chk-is ((is rinsts) (live init-lo))
+                    (if (and (pair? is) (not (car err-box)))
+                        (let* ((inst (car is))
+                               (sp-lbl (ppc-inst-safepoint-label inst)))
+                          (if sp-lbl
+                              (let ((entry (symbol-hash-table-ref sm-tbl sp-lbl #f)))
+                                (if (not entry)
+                                    (set-car! err-box (list 'stackmap-label-missing (list fname sp-lbl)))
+                                    (let ((fsize (car entry))
+                                          (bitmap (cdr entry)))
+                                      (set-car! sp-count-box (+ (car sp-count-box) 1))
+                                      (for-each
+                                       (lambda (off)
+                                         (if (not (car err-box))
+                                             (let ((k (quotient (+ off fsize) 8))
+                                                   (slots (quotient fsize 8)))
+                                               (if (or (< k 0) (>= k slots)
+                                                       (not (ppc-bitmap-has-bit? bitmap k)))
+                                                   (set-car! err-box
+                                                             (list 'stackmap-missing-live-root
+                                                                   (list fname sp-lbl 'slot-offset off
+                                                                         'bit k 'frame-size fsize 'bitmap bitmap)))))))
+                                       live)))))
+                          (let* ((st-m (ppc-sp-store-match inst))
+                                 (ld-m (ppc-sp-load-match inst))
+                                 (l1 (if st-m (ppc-slot-set-remove (car st-m) live) live))
+                                 (l2 (if (and ld-m (not (memv (car ld-m) (car raw-slots-box))))
+                                         (ppc-slot-set-add (car ld-m) l1)
+                                         l1)))
+                            (chk-is (cdr is) l2)))))
+                  (chk-b (+ b 1)))))
+          (if (car err-box) (car err-box) #t)))))
+
+(define (verify-safepoint-stackmaps prog)
+  (if (not (and (pair? prog) (eq? (car prog) '%lir-program)))
+      (list #f 'stackmap-invalid-frame (list 'not-lir-program prog))
+      (let* ((sm-clause (assq 'stackmaps (cdr prog)))
+             (entries (if (and sm-clause (pair? (cdr sm-clause))) (cadr sm-clause) '()))
+             (sm-tbl (make-symbol-hash-table (lir-max2 16 (* 2 (length entries)))))
+             (err-box (cons #f '()))
+             (sp-count-box (cons 0 '())))
+        (for-each
+         (lambda (e)
+           (if (not (car err-box))
+               (if (and (list? e) (= (length e) 3)
+                        (symbol? (car e))
+                        (integer? (cadr e)) (>= (cadr e) 0) (= (modulo (cadr e) 8) 0)
+                        (integer? (caddr e)) (>= (caddr e) 0))
+                   (symbol-hash-table-put! sm-tbl (car e) (cons (cadr e) (caddr e)))
+                   (set-car! err-box (list 'stackmap-invalid-frame e)))))
+         entries)
+        (if (car err-box)
+            (list #f (caar err-box) (cadar err-box))
+            (let loop ((fns (ppc-function-list prog)))
+              (if (null? fns)
+                  (list #t 'ok (list (cons 'safepoints (car sp-count-box))))
+                  (let ((res (ppc-verify-fn-stackmaps (car fns) sm-tbl sp-count-box)))
+                    (if (eq? res #t)
+                        (loop (cdr fns))
+                        (list #f (car res) (cadr res))))))))))
+
+(define (verify-post-pass-invariants-impl pass-id prog pre-prog)
+  (let ((r-ssa (verify-ssa-dominance-and-phis prog)))
+    (if (not (car r-ssa))
+        r-ssa
+        (let ((r-sm (verify-safepoint-stackmaps prog)))
+          (if (not (car r-sm))
+              r-sm
+              (if (and pre-prog
+                       (or (not pass-id)
+                           (memq pass-id '(pass-133f-lir-linear-scan pass-133g-lir-reg-coalesce))))
+                  (verify-regalloc-equivalence pre-prog prog)
+                  (list #t 'ok (append (caddr r-ssa) (caddr r-sm)))))))))
+
+(define verify-post-pass-invariants
+  (case-lambda
+    ((prog) (verify-post-pass-invariants-impl #f prog #f))
+    ((a b)
+     (if (symbol? a)
+         (verify-post-pass-invariants-impl a b #f)
+         (verify-post-pass-invariants-impl #f a b)))
+    ((pass-id prog pre-prog)
+     (verify-post-pass-invariants-impl pass-id prog pre-prog))))
+
+(register-post-pass-checkers-hook! verify-post-pass-invariants)
 ;;; =======================================================================
 ;;; ULisp Compiler: General Parallel Move Resolver (Rideau-Serpette-Leroy 2008)
 ;;; Conforms to DSN-33 Architecture Specification & Issue #969
@@ -50578,7 +58093,10 @@
                  (not (integer? (caddr inst)))
                  (memq '%arg3 regs))
             (and (memq op '(%return))
-                 (memq '%ret regs))
+                 (or (memq '%ret regs)
+                     (memq '%arg2 regs)
+                     (memq '%f0 regs)
+                     (memq '%f1 regs)))
             (let loop ((rs regs))
               (if (null? rs)
                   #f
@@ -55606,7 +63124,10 @@
                      (cond
                        ;; End of function where reg is non-return caller-saved scratch
                        ((memq op '(%return %ret))
-                        (if (memq reg '(%arg3 %arg2 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1)) #t #f))
+                        (if (or (memq reg '(%arg3 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1))
+                                (and (eq? reg '%arg2) (lir-body-scheme-lir? '())))
+                            #t
+                            #f))
                        ((and (> depth 0) (eq? op '%label))
                         (loop (cdr xs)))
                        ;; Call instruction in C99 mode: clobbers caller-saved scratch GPRs not passed as arguments
@@ -57673,8 +65194,13 @@
                               (if (lir-regalloc-inst-clobbers-rcx? inst) 8 0))
                  1073725503))
           (else
-           (let ((tm (lir-regalloc-tree-reg-mask inst)))
-             (cons (bitwise-ior tm (if (lir-regalloc-inst-clobbers-rcx? inst) 8 0))
+           (let* ((tm (lir-regalloc-tree-reg-mask inst))
+                  (tm1 (if (and (eq? op '%return)
+                                (not (lir-body-scheme-lir? '()))
+                                (not aarch64?))
+                           (bitwise-ior tm 49168)
+                           tm)))
+             (cons (bitwise-ior tm1 (if (lir-regalloc-inst-clobbers-rcx? inst) 8 0))
                    (lir-regalloc-inst-reg-mask inst))))))))
 
 (define (lir-regalloc-compute-masks-pair ivec n lbl-idx)
@@ -59078,7 +66604,10 @@
                                  ((or (eq? op '%loc) (eq? op '%label))
                                   (scan (+ k 1) cur-work))
                                  ((or (eq? op '%return) (eq? op '%ret) (eq? op '%raise) (eq? op '%tail-call-closure))
-                                  (if (and (eq? reg '%ret) (memq op '(%return %ret)))
+                                  (if (and (memq op '(%return %ret))
+                                           (or (eq? reg '%ret)
+                                               (and (not (lir-body-scheme-lir? '()))
+                                                    (memq reg '(%arg2 %f0 %f1)))))
                                       (set-car! ok-box #f)
                                       (wloop cur-work)))
                                  ((memq op '(%jump %direct-jump))
@@ -61503,10 +69032,11 @@
           (lir-body-scheme-lir? body)
           (lir-has-nested-blocks? body))
       body
-      (let ((escaped-ivs (lir-collect-escaped-stack-ivs body)))
-        (if (eq? escaped-ivs 'all)
+      (let ((escaped-ivs (lir-collect-escaped-stack-ivs body))
+            (arg-ivs (lir-collect-call-arg-ivs body)))
+        (if (or (eq? escaped-ivs 'all) (eq? arg-ivs 'all))
             body
-            (let* ((unsafe-ivs (lir-iv-union escaped-ivs (lir-collect-prologue-cs-ivs body)))
+            (let* ((unsafe-ivs (lir-iv-union (lir-iv-union escaped-ivs (lir-collect-prologue-cs-ivs body)) arg-ivs))
                    (writes-box (cons '() '()))
                    (entry-writes-box (cons '() '()))
                    (plain-offs-box (cons '() '()))
@@ -62601,12 +70131,13 @@
                    (or (and (pair? inst)
                             (or (and (eq? (car inst) '%load)
                                      (>= (length inst) 4)
-                                     (eq? (cadr inst) '%arg2)
-                                     (eq? (caddr inst) '%sp))
-                                (and (eq? (car inst) '%load-typed)
-                                     (>= (length inst) 5)
-                                     (eq? (caddr inst) '%arg2)
-                                     (eq? (cadddr inst) '%sp))))
+                                     (eq? (cadr inst) '%arg2))
+                                (and (memq (car inst) '(%mov %add %sub %bit-and %bit-or %bit-xor %shl %shr %sar %imul %raw-mul %raw-add %raw-sub))
+                                     (>= (length inst) 3)
+                                     (eq? (cadr inst) '%arg2))
+                                (and (memq (car inst) '(%load-typed %zext %sext %trunc))
+                                     (>= (length inst) 4)
+                                     (eq? (caddr inst) '%arg2))))
                        (loop (cdr xs)))))))
          ;; Return-volatile non-result scratch GPRs: %rcx(2) %rdx(4) %rsi(32) %rdi(64) %r8(128) %r9(256) %r10(512) %r11(1024) = 2022
          (ret-dead-mask (if uses-ret-rdx? 2018 2022)))
@@ -62869,41 +70400,83 @@
             (lir-intra-block-dead-reg-dce-and-coalesce (lir-intra-block-copy-const-prop p2))))))
 
 (define (%lir-strip-unused-callee-saves insts)
-  (let ((dead-cs
-         (let loop ((rs '(%tmp2 %fp %hp %env %hlim %tmp3)) (acc '()))
-           (if (null? rs)
-               acc
-               (let* ((r (car rs))
-                      (seen-save-box (cons #f '()))
-                      (used-other?
-                       (let check ((xs insts))
-                         (and (pair? xs)
-                              (let ((inst (car xs)))
-                                (if (and (pair? inst) (lir-dse-tree-contains-sym? inst r))
-                                    (if (or (and (eq? (car inst) '%store) (= (length inst) 4)
-                                                 (eq? (cadr inst) '%sp) (eq? (cadddr inst) r))
-                                            (and (eq? (car inst) '%load) (= (length inst) 4)
-                                                 (eq? (cadr inst) r) (eq? (caddr inst) '%sp)))
-                                        (begin (set-car! seen-save-box #t) (check (cdr xs)))
-                                        #t)
-                                    (check (cdr xs))))))))
-                 (loop (cdr rs)
-                       (if (and (car seen-save-box) (not used-other?))
-                           (cons r acc)
-                           acc)))))))
-    (if (null? dead-cs)
+  (let ((escaped-ivs (lir-collect-escaped-stack-ivs insts))
+        (arg-ivs (lir-collect-call-arg-ivs insts)))
+    (if (or (eq? escaped-ivs 'all) (eq? arg-ivs 'all))
         insts
-        (let flt ((xs insts) (acc '()))
-          (if (null? xs)
-              (reverse acc)
-              (let ((inst (car xs)))
-                (if (and (pair? inst)
-                         (or (and (eq? (car inst) '%store) (= (length inst) 4)
-                                  (eq? (cadr inst) '%sp) (memq (cadddr inst) dead-cs))
-                             (and (eq? (car inst) '%load) (= (length inst) 4)
-                                  (eq? (caddr inst) '%sp) (memq (cadr inst) dead-cs))))
-                    (flt (cdr xs) acc)
-                    (flt (cdr xs) (cons inst acc)))))))))
+        (let ((dead-cs
+               (let loop ((rs '(%tmp2 %fp %hp %env %hlim %tmp3)) (acc '()))
+                 (if (null? rs)
+                     acc
+                     (let* ((r (car rs))
+                            (soff
+                             (let check ((xs insts) (cur-off #f))
+                               (if (null? xs)
+                                   cur-off
+                                   (let ((inst (car xs)))
+                                     (if (and (pair? inst) (lir-dse-tree-contains-sym? inst r))
+                                         (cond
+                                           ((and (eq? (car inst) '%store) (= (length inst) 4)
+                                                 (eq? (cadr inst) '%sp) (integer? (caddr inst))
+                                                 (< (caddr inst) 0) (eq? (cadddr inst) r))
+                                            (let ((off (caddr inst)))
+                                              (if (or (not cur-off) (= cur-off off))
+                                                  (check (cdr xs) off)
+                                                  #f)))
+                                           ((and (eq? (car inst) '%load) (= (length inst) 4)
+                                                 (eq? (cadr inst) r) (eq? (caddr inst) '%sp)
+                                                 (integer? (cadddr inst)) (< (cadddr inst) 0))
+                                            (let ((off (cadddr inst)))
+                                              (if (and cur-off (= cur-off off))
+                                                  (check (cdr xs) cur-off)
+                                                  #f)))
+                                           (else #f))
+                                         (check (cdr xs) cur-off))))))
+                            (slot-safe?
+                             (and soff
+                                  (not (lir-iv-overlaps? escaped-ivs soff (+ soff 8)))
+                                  (not (lir-iv-overlaps? arg-ivs soff (+ soff 8)))
+                                  (let chk-other ((ys insts))
+                                    (if (null? ys)
+                                        #t
+                                        (let ((inst (car ys)))
+                                          (if (or (not (pair? inst))
+                                                  (and (eq? (car inst) '%store) (= (length inst) 4)
+                                                       (eq? (cadr inst) '%sp) (equal? (caddr inst) soff)
+                                                       (eq? (cadddr inst) r))
+                                                  (and (eq? (car inst) '%load) (= (length inst) 4)
+                                                       (eq? (cadr inst) r) (eq? (caddr inst) '%sp)
+                                                       (equal? (cadddr inst) soff)))
+                                              (chk-other (cdr ys))
+                                              (let ((ld (lir-dse-rsp-load-range inst))
+                                                    (st (lir-dse-neg-store-range inst)))
+                                                (and (not (eq? ld 'unknown))
+                                                     (not (and (pair? ld) (< (car ld) (+ soff 8)) (> (cdr ld) soff)))
+                                                     (not (and st (< (car st) (+ soff 8)) (> (cdr st) soff)))
+                                                     (chk-other (cdr ys)))))))))))
+                       (loop (cdr rs)
+                             (if slot-safe?
+                                 (cons (cons r soff) acc)
+                                 acc)))))))
+          (if (null? dead-cs)
+              insts
+              (let flt ((xs insts) (acc '()))
+                (if (null? xs)
+                    (reverse acc)
+                    (let* ((inst (car xs))
+                           (strip?
+                            (and (pair? inst)
+                                 (or (and (eq? (car inst) '%store) (= (length inst) 4)
+                                          (eq? (cadr inst) '%sp) (integer? (caddr inst))
+                                          (let ((hit (assq (cadddr inst) dead-cs)))
+                                            (and hit (= (caddr inst) (cdr hit)))))
+                                     (and (eq? (car inst) '%load) (= (length inst) 4)
+                                          (eq? (caddr inst) '%sp) (integer? (cadddr inst))
+                                          (let ((hit (assq (cadr inst) dead-cs)))
+                                            (and hit (= (cadddr inst) (cdr hit)))))))))
+                      (if strip?
+                          (flt (cdr xs) acc)
+                          (flt (cdr xs) (cons inst acc)))))))))))
 
 (define (lir-floor8 n)
   (- n (modulo n 8)))
@@ -63026,8 +70599,9 @@
           (lir-body-scheme-lir? insts)
           (lir-has-nested-blocks? insts))
       insts
-      (let ((escaped-ivs (lir-collect-escaped-stack-ivs insts)))
-        (if (eq? escaped-ivs 'all)
+      (let ((escaped-ivs (lir-collect-escaped-stack-ivs insts))
+            (arg-ivs (lir-collect-call-arg-ivs insts)))
+        (if (or (eq? escaped-ivs 'all) (eq? arg-ivs 'all))
             insts
             (let* ((esc-floor (if (null? escaped-ivs)
                                   0
@@ -63036,7 +70610,6 @@
                                         m
                                         (floop (cdr ivs) (min m (caar ivs)))))))
                    (esc-top (lir-floor8 esc-floor))
-                   (arg-ivs (let ((raw (lir-collect-call-arg-ivs insts))) (if (eq? raw 'all) '() raw)))
                    (slot-counts-box (cons '() '()))
                    (ok-box (cons #t '())))
               (for-each
@@ -63136,8 +70709,9 @@
                  (or (lir-dse-inst-modifies-rsp? (car xs))
                      (has-mod? (cdr xs))))))
       insts
-      (let ((escaped-ivs (lir-collect-escaped-stack-ivs insts)))
-        (if (eq? escaped-ivs 'all)
+      (let ((escaped-ivs (lir-collect-escaped-stack-ivs insts))
+            (arg-ivs (lir-collect-call-arg-ivs insts)))
+        (if (or (eq? escaped-ivs 'all) (eq? arg-ivs 'all))
             insts
             (let* ((esc-floor (if (null? escaped-ivs)
                                   0
@@ -63147,7 +70721,6 @@
                                         (floop (cdr ivs) (min m (caar ivs)))))))
                    (esc-top (lir-floor8 esc-floor))
                    (safe-typed-slots (lir-c99-safe-typed-int-slots insts escaped-ivs))
-                   (arg-ivs (let ((raw (lir-collect-call-arg-ivs insts))) (if (eq? raw 'all) '() raw)))
                    (n (length insts))
                    (ivec (%lir-make-filled-vector n '()))
                    (lbl-idx-box (cons '() '()))
@@ -63423,37 +70996,85 @@
          (tv1 (if tv? (pass-vm-tv-verify-step! 'pass-133a-lir-const-fold ir c1) #t))
          (w1 (if (memq 'pass-133b-lir-window-peephole disabled) c1 (lir-peephole-window-pass c1)))
          (tv2 (if tv? (pass-vm-tv-verify-step! 'pass-133b-lir-window-peephole c1 w1) #t)))
-    (if (and (pair? w1) (eq? (car w1) '%lir-program))
-        (if tv?
-            (let* ((p1 (if (memq 'pass-133c-lir-ext-fold disabled) w1 (lir-pass-133c-ext-fold w1)))
-                   (tv3 (pass-vm-tv-verify-step! 'pass-133c-lir-ext-fold w1 p1))
-                   (p2 (if (memq 'pass-133d-lir-stack-forward disabled) p1 (lir-pass-133d-stack-forward p1)))
-                   (tv4 (pass-vm-tv-verify-step! 'pass-133d-lir-stack-forward p1 p2))
-                   (p3 (if (memq 'pass-133e-lir-dse disabled) p2 (lir-pass-133e-dse p2)))
-                   (tv5 (pass-vm-tv-verify-step! 'pass-133e-lir-dse p2 p3))
-                   (p4 (if (memq 'pass-133f-lir-linear-scan disabled) p3 (lir-pass-133f-linear-scan p3)))
-                   (tv6 (pass-vm-tv-verify-step! 'pass-133f-lir-linear-scan p3 p4))
-                   (p5 (if (memq 'pass-133g-lir-reg-coalesce disabled) p4 (lir-pass-133g-reg-coalesce p4)))
-                   (tv7 (pass-vm-tv-verify-step! 'pass-133g-lir-reg-coalesce p4 p5)))
-              p5)
-            (lir-post-window-optimize-program w1 disabled))
-        (let* ((e1 (if (memq 'pass-133c-lir-ext-fold disabled) w1 (lir-fold-redundant-extensions-in-ir w1)))
-               (f1 (if (memq 'pass-133d-lir-stack-forward disabled) e1 (lir-forward-stack-slots-in-ir e1)))
-               (d1 (if (memq 'pass-133e-lir-dse disabled) f1 (lir-eliminate-dead-stack-stores-in-ir f1)))
-               (r1 (if (memq 'pass-133f-lir-linear-scan disabled) d1 (lir-linear-scan-allocate-ir d1))))
-          (if (or (eq? r1 ir) (%lir-program-bodies-unchanged? ir r1))
-              ir
-              (let* ((c2 (if (memq 'pass-133a-lir-const-fold disabled) r1 (lir-peephole-fold-consts-in-ir r1)))
-                     (w2 (if (memq 'pass-133b-lir-window-peephole disabled) c2 (lir-peephole-window-pass c2)))
-                     (e2 (if (memq 'pass-133c-lir-ext-fold disabled) w2 (lir-fold-redundant-extensions-in-ir w2)))
-                     (f2 (if (memq 'pass-133d-lir-stack-forward disabled) e2 (lir-forward-stack-slots-in-ir e2)))
-                     (d2 (if (memq 'pass-133e-lir-dse disabled) f2 (lir-eliminate-dead-stack-stores-in-ir f2))))
-                (if (memq 'pass-133b-lir-window-peephole disabled)
-                    d2
-                    (lir-peephole-window-pass d2))))))))
+    (let ((final-ir
+           (if (and (pair? w1) (eq? (car w1) '%lir-program))
+               (if tv?
+                   (let* ((p1 (if (memq 'pass-133c-lir-ext-fold disabled) w1 (lir-pass-133c-ext-fold w1)))
+                          (tv3 (pass-vm-tv-verify-step! 'pass-133c-lir-ext-fold w1 p1))
+                          (p2 (if (memq 'pass-133d-lir-stack-forward disabled) p1 (lir-pass-133d-stack-forward p1)))
+                          (tv4 (pass-vm-tv-verify-step! 'pass-133d-lir-stack-forward p1 p2))
+                          (p3 (if (memq 'pass-133e-lir-dse disabled) p2 (lir-pass-133e-dse p2)))
+                          (tv5 (pass-vm-tv-verify-step! 'pass-133e-lir-dse p2 p3))
+                          (p4 (if (memq 'pass-133f-lir-linear-scan disabled) p3 (lir-pass-133f-linear-scan p3)))
+                          (tv6 (pass-vm-tv-verify-step! 'pass-133f-lir-linear-scan p3 p4))
+                          (p5 (if (memq 'pass-133g-lir-reg-coalesce disabled) p4 (lir-pass-133g-reg-coalesce p4)))
+                          (tv7 (pass-vm-tv-verify-step! 'pass-133g-lir-reg-coalesce p4 p5)))
+                     p5)
+                   (lir-post-window-optimize-program w1 disabled))
+               (let* ((e1 (if (memq 'pass-133c-lir-ext-fold disabled) w1 (lir-fold-redundant-extensions-in-ir w1)))
+                      (f1 (if (memq 'pass-133d-lir-stack-forward disabled) e1 (lir-forward-stack-slots-in-ir e1)))
+                      (d1 (if (memq 'pass-133e-lir-dse disabled) f1 (lir-eliminate-dead-stack-stores-in-ir f1)))
+                      (r1 (if (memq 'pass-133f-lir-linear-scan disabled) d1 (lir-linear-scan-allocate-ir d1))))
+                 (if (or (eq? r1 ir) (%lir-program-bodies-unchanged? ir r1))
+                     ir
+                     (let* ((c2 (if (memq 'pass-133a-lir-const-fold disabled) r1 (lir-peephole-fold-consts-in-ir r1)))
+                            (w2 (if (memq 'pass-133b-lir-window-peephole disabled) c2 (lir-peephole-window-pass c2)))
+                            (e2 (if (memq 'pass-133c-lir-ext-fold disabled) w2 (lir-fold-redundant-extensions-in-ir w2)))
+                            (f2 (if (memq 'pass-133d-lir-stack-forward disabled) e2 (lir-forward-stack-slots-in-ir e2)))
+                            (d2 (if (memq 'pass-133e-lir-dse disabled) f2 (lir-eliminate-dead-stack-stores-in-ir f2))))
+                       (if (memq 'pass-133b-lir-window-peephole disabled)
+                           d2
+                           (lir-peephole-window-pass d2))))))))
+      (if (pair? (car *axiom-verified-patches*))
+          (axiom-apply-verified-patches final-ir)
+          final-ir))))
 
 (define (optimize-peephole-fixpoint insts)
   (lir-peephole-optimize insts))
+
+;;; -----------------------------------------------------------------------
+;;; Declarative Peephole Equivalence Verification Specs (Issue #1048 / Phase T1)
+;;; -----------------------------------------------------------------------
+
+(register-peephole-verif-rule!
+  'rule-lir-self-mov-elim 'lir 1 '()
+  '((mov r0 r0))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-roundtrip-mov-elim 'lir 2 '()
+  '((mov r0 r1) (mov r1 r0))
+  '((mov r0 r1)))
+
+(register-peephole-verif-rule!
+  'rule-lir-identity-add-zero 'lir 1 '()
+  '((add r0 r0 0))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-identity-sub-zero 'lir 1 '()
+  '((sub r0 r0 0))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-identity-mul-one 'lir 1 '()
+  '((mul r0 r0 1))
+  '((nop)))
+
+(register-peephole-verif-rule!
+  'rule-lir-mul-two-to-add 'lir 1 '()
+  '((mul r0 r0 2))
+  '((add r0 r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-lir-xor-self-to-zero 'lir 1 '()
+  '((xor r0 r0 r0))
+  '((mov r0 0)))
+
+(register-peephole-verif-rule!
+  'rule-lir-and-self-elim 'lir 1 '()
+  '((and r0 r0 r0))
+  '((nop)))
 
 ;;; =======================================================================
 ;;; ULisp Compiler: Backend Architecture Intermediate Languages
@@ -71296,14 +78917,14 @@
 (define (x86-asm-reg-canon64 opnd)
   (let ((s (x86-asm-reg->sym opnd)))
     (case s
-      ((rax eax al) 'rax) ((rbx ebx bl) 'rbx)
-      ((rcx ecx cl) 'rcx) ((rdx edx dl) 'rdx)
-      ((rsi esi sil) 'rsi) ((rdi edi dil) 'rdi)
-      ((rbp ebp bpl) 'rbp) ((rsp esp spl) 'rsp)
-      ((r8 r8d r8b) 'r8) ((r9 r9d r9b) 'r9)
-      ((r10 r10d r10b) 'r10) ((r11 r11d r11b) 'r11)
-      ((r12 r12d r12b) 'r12) ((r13 r13d r13b) 'r13)
-      ((r14 r14d r14b) 'r14) ((r15 r15d r15b) 'r15)
+      ((rax eax ax al ah) 'rax) ((rbx ebx bx bl bh) 'rbx)
+      ((rcx ecx cx cl ch) 'rcx) ((rdx edx dx dl dh) 'rdx)
+      ((rsi esi si sil) 'rsi) ((rdi edi di dil) 'rdi)
+      ((rbp ebp bp bpl) 'rbp) ((rsp esp sp spl) 'rsp)
+      ((r8 r8d r8w r8b) 'r8) ((r9 r9d r9w r9b) 'r9)
+      ((r10 r10d r10w r10b) 'r10) ((r11 r11d r11w r11b) 'r11)
+      ((r12 r12d r12w r12b) 'r12) ((r13 r13d r13w r13b) 'r13)
+      ((r14 r14d r14w r14b) 'r14) ((r15 r15d r15w r15b) 'r15)
       (else #f))))
 
 (define (x86-asm-opnd-uses-reg? opnd r64)
@@ -71410,7 +79031,7 @@
       (else #f))))
 
 (define (x86-asm-word-char? ch)
-  (or (char-alphabetic? ch) (char-numeric? ch) (char=? ch #\_)))
+  (or (char-alphabetic? ch) (%compiler-char-numeric? ch) (char=? ch #\_)))
 
 (define (x86-raw-asm-mentions-reg? s r64)
   (let ((n (string-length s)))
@@ -74759,7 +82380,7 @@
                                                  ((= num 0) 0)
                                                  (else 'unsafe))
                                                'unsafe)))
-                                        ((char-numeric? (string-ref s q))
+                                        ((%compiler-char-numeric? (string-ref s q))
                                          (close (+ q 1)))
                                         (else 'unsafe))))))
                             'unsafe)))))))
@@ -77666,6 +85287,45 @@
                  p1
                  (x86-transform-inst-lists p1 x86-post-peephole-insts))))
     (if (or (eq? p1 p2) (equal? p1 p2)) p1 (x86-peephole-compact-pass (x86-peephole-pass p2)))))
+
+;;; -----------------------------------------------------------------------
+;;; Declarative x86-64 Peephole Equivalence Verification Specs (Issue #1048)
+;;; -----------------------------------------------------------------------
+
+(register-peephole-verif-rule!
+  'rule-x86-zero-xor 'x86 1 '()
+  '((mov r0 0))
+  '((xor r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-cmp-zero-to-test 'x86 1 '(zf sf of cf)
+  '((cmp r0 0))
+  '((test r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-add-one-to-inc-no-cf 'x86 1 '(zf sf of)
+  '((add r0 1))
+  '((inc r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-sub-one-to-dec-no-cf 'x86 1 '(zf sf of)
+  '((sub r0 1))
+  '((dec r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-redundant-movsxd-elim 'x86 1 '(zf sf of cf)
+  '((movsxd-half r0 r0) (movsxd-half r0 r0))
+  '((movsxd-half r0 r0)))
+
+(register-peephole-verif-rule!
+  'rule-x86-mov-neg1-to-or 'x86 1 '()
+  '((mov r0 -1))
+  '((or r0 -1)))
+
+(register-peephole-verif-rule!
+  'rule-x86-lea-add-preserve-flags 'x86 2 '(zf sf of cf)
+  '((lea r0 r0 r1))
+  '((lea r0 r1 r0)))
 ;;; =======================================================================
 ;;; ULisp Compiler Backend: Common Static ELF64 Executable Builder
 ;;; Conforms to DSN-33 Architecture Specification & Issues #616, #619
@@ -88788,6 +96448,1441 @@
           (emit "}")))
     (emit "")))))
 ;;; =======================================================================
+;;; ULisp Phase N3: Safe-Skeleton Extractor & Binary .text Matcher Tool
+;;; Conforms to DSN-33-46 §4.1, §5.1, §6 & Issue #1046
+;;; =======================================================================
+;;; Provides:
+;;;   - Pure-Scheme bounds-checked ELF64 parser (elf64-parse-object)
+;;;     with zero external objdump/readelf dependencies (CWE-125/CWE-20)
+;;;   - safe-skeleton function slice extractor (elf-extract-safe-skeleton)
+;;;   - 1:1 .text machine-code byte matcher (elf-verify-text-bytes &
+;;;     elf-verify-lir-against-object, emitting AXIOM-VERIFY-TEXT-FAIL CWE-345)
+;;;   - CWE-22 path-safe CLI helpers (verify-text-extract-skeleton-file &
+;;;     verify-text-compare-files)
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics, no Gauche
+;;; =======================================================================
+
+(define (%vt-sym-name-str x)
+  (if (symbol? x) (symbol->string x) (if (string? x) x "")))
+
+(define (%vt-dot-prefixed? s)
+  (and (string? s) (> (string-length s) 0) (char=? (string-ref s 0) #\.)))
+
+;;; -----------------------------------------------------------------------
+;;; 1. Pure-Scheme Bounds-Checked ELF64 Parser (CWE-125 / CWE-20)
+;;; -----------------------------------------------------------------------
+
+(define (elf64-parse-object bv)
+  (if (not (bytevector? bv))
+      (list 'error 'malformed-elf 'not-bytevector)
+      (let ((blen (bytevector-length bv)))
+        (if (< blen 64)
+            (list 'error 'malformed-elf 'truncated-ehdr)
+            (let ((m0 (elf64-get-u8 bv 0))
+                  (m1 (elf64-get-u8 bv 1))
+                  (m2 (elf64-get-u8 bv 2))
+                  (m3 (elf64-get-u8 bv 3))
+                  (e-class (elf64-get-u8 bv 4))
+                  (e-data (elf64-get-u8 bv 5))
+                  (e-type (elf64-get-u16-le bv 16))
+                  (e-mach (elf64-get-u16-le bv 18)))
+              (cond
+                ((not (and (= m0 127) (= m1 69) (= m2 76) (= m3 70)))
+                 (list 'error 'malformed-elf 'invalid-magic))
+                ((not (and (= e-class 2) (= e-data 1)))
+                 (list 'error 'malformed-elf 'unsupported-elf-class))
+                ((not (or (= e-type 1) (= e-type 2) (= e-type 3)))
+                 (list 'error 'malformed-elf 'unsupported-e-type))
+                ((not (= e-mach 62))
+                 (list 'error 'malformed-elf 'unsupported-machine))
+                (else
+                 (let ((e-shoff (elf64-get-u64-le bv 40))
+                       (e-shentsize (elf64-get-u16-le bv 58))
+                       (e-shnum (elf64-get-u16-le bv 60))
+                       (e-shstrndx (elf64-get-u16-le bv 62)))
+                   (if (or (< e-shentsize 64)
+                           (= e-shnum 0)
+                           (< e-shoff 64)
+                           (> (+ e-shoff (* e-shnum e-shentsize)) blen)
+                           (>= e-shstrndx e-shnum))
+                       (list 'error 'malformed-elf 'invalid-shdr-table)
+                       (let* ((shstr-off (+ e-shoff (* e-shstrndx e-shentsize)))
+                              (shstr-foff (elf64-get-u64-le bv (+ shstr-off 24)))
+                              (shstr-sz (elf64-get-u64-le bv (+ shstr-off 32))))
+                         (if (or (< shstr-foff 0) (> (+ shstr-foff shstr-sz) blen))
+                             (list 'error 'malformed-elf 'oob-shstrtab)
+                             (let ((shstr-bv (elf64-sub-bytevector bv shstr-foff shstr-sz)))
+                               (%vt-parse-sections bv blen e-type e-shoff e-shentsize e-shnum shstr-bv)))))))))))))
+
+(define (%vt-parse-sections bv blen e-type e-shoff e-shentsize e-shnum shstr-bv)
+  (let loop ((idx 0) (secs '()))
+    (if (< idx e-shnum)
+        (let* ((off (+ e-shoff (* idx e-shentsize)))
+               (sh-name (elf64-get-u32-le bv off))
+               (sec-name (elf64-read-string-from-strtab shstr-bv sh-name))
+               (sh-type (elf64-get-u32-le bv (+ off 4)))
+               (sh-flags (elf64-get-u64-le bv (+ off 8)))
+               (sh-addr (elf64-get-u64-le bv (+ off 16)))
+               (sh-foff (elf64-get-u64-le bv (+ off 24)))
+               (sh-size (elf64-get-u64-le bv (+ off 32)))
+               (sh-link (elf64-get-u32-le bv (+ off 40))))
+          (if (and (> sh-size 0) (not (= sh-type 8))
+                   (or (< sh-foff 0) (> (+ sh-foff sh-size) blen)))
+              (list 'error 'malformed-elf (list 'oob-section sec-name))
+              (let ((data-bv (if (and (> sh-size 0) (not (= sh-type 8)))
+                                 (elf64-sub-bytevector bv sh-foff sh-size)
+                                 (make-bytevector 0 0))))
+                (loop (+ idx 1)
+                      (cons (vector idx sec-name sh-type sh-flags sh-addr sh-foff sh-size sh-link data-bv)
+                            secs)))))
+        (let* ((sec-vec (list->vector (reverse secs)))
+               (syms (%vt-parse-symtab sec-vec e-type)))
+          (if (and (pair? syms) (eq? (car syms) 'error))
+              syms
+              (list 'ok (vector e-type sec-vec syms)))))))
+
+(define (%vt-find-symtab-sec sec-vec)
+  (let ((n (vector-length sec-vec)))
+    (let loop ((i 0))
+      (if (>= i n)
+          #f
+          (let ((s (vector-ref sec-vec i)))
+            (if (= (vector-ref s 2) 2) s (loop (+ i 1))))))))
+
+(define (%vt-parse-symtab sec-vec e-type)
+  (let ((symtab-sec (%vt-find-symtab-sec sec-vec)))
+    (if (not symtab-sec)
+        '()
+        (let* ((symtab-bv (vector-ref symtab-sec 8))
+               (str-idx (vector-ref symtab-sec 7))
+               (nsecs (vector-length sec-vec)))
+          (if (or (< str-idx 0) (>= str-idx nsecs))
+              (list 'error 'malformed-elf 'invalid-strtab-link)
+              (let* ((strtab-bv (vector-ref (vector-ref sec-vec str-idx) 8))
+                     (cnt (quotient (bytevector-length symtab-bv) 24)))
+                (let loop ((k 0) (acc '()))
+                  (if (>= k cnt)
+                      (reverse acc)
+                      (let* ((off (* k 24))
+                             (st-name (elf64-get-u32-le symtab-bv off))
+                             (nm (elf64-read-string-from-strtab strtab-bv st-name))
+                             (st-info (elf64-get-u8 symtab-bv (+ off 4)))
+                             (st-shndx (elf64-get-u16-le symtab-bv (+ off 6)))
+                             (st-value (elf64-get-u64-le symtab-bv (+ off 8)))
+                             (st-size (elf64-get-u64-le symtab-bv (+ off 16)))
+                             (rel-off (if (and (not (= e-type 1)) (< st-shndx nsecs))
+                                          (- st-value (vector-ref (vector-ref sec-vec st-shndx) 4))
+                                          st-value)))
+                        (loop (+ k 1)
+                              (cons (list nm st-shndx rel-off st-size st-info) acc)))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 2. Safe Skeleton Function Slice Extractor (safe skeleton)
+;;; -----------------------------------------------------------------------
+
+(define (%vt-find-symbol syms target-str)
+  (let ((prefixed (string-append "ulisp_fn_" target-str)))
+    (or (let loop ((xs syms))
+          (cond
+            ((null? xs) #f)
+            ((string=? (car (car xs)) target-str) (car xs))
+            (else (loop (cdr xs)))))
+        (let loop2 ((xs syms))
+          (cond
+            ((null? xs) #f)
+            ((string=? (car (car xs)) prefixed) (car xs))
+            (else (loop2 (cdr xs))))))))
+
+(define (%vt-next-sym-offset syms shndx cur-off sec-size)
+  (let loop ((xs syms) (best sec-size))
+    (if (null? xs)
+        best
+        (let* ((s (car xs))
+               (sn (list-ref s 0))
+               (si (list-ref s 1))
+               (so (list-ref s 2)))
+          (if (and (= si shndx)
+                   (> so cur-off)
+                   (< so best)
+                   (not (%vt-dot-prefixed? sn)))
+              (loop (cdr xs) so)
+              (loop (cdr xs) best))))))
+
+(define (%vt-bytevector->u8-list bv start len)
+  (let loop ((i 0) (acc '()))
+    (if (>= i len)
+        (reverse acc)
+        (loop (+ i 1) (cons (bytevector-u8-ref bv (+ start i)) acc)))))
+
+(define (elf-extract-safe-skeleton elf-bv target-fn contract-or-false)
+  (let ((parsed (elf64-parse-object elf-bv)))
+    (if (not (and (pair? parsed) (eq? (car parsed) 'ok)))
+        parsed
+        (let* ((obj (cadr parsed))
+               (sec-vec (vector-ref obj 1))
+               (syms (vector-ref obj 2))
+               (fn-str (%vt-sym-name-str target-fn))
+               (fn-sym (if (symbol? target-fn) target-fn (string->symbol fn-str)))
+               (sym-hit (%vt-find-symbol syms fn-str)))
+          (if (not sym-hit)
+              (list 'error 'missing-symbol fn-str)
+              (let ((shndx (list-ref sym-hit 1))
+                    (rel-off (list-ref sym-hit 2))
+                    (st-size (list-ref sym-hit 3)))
+                (if (or (< shndx 1) (>= shndx (vector-length sec-vec)))
+                    (list 'error 'malformed-elf (list 'invalid-sym-shndx shndx))
+                    (let* ((sec (vector-ref sec-vec shndx))
+                           (sec-name (vector-ref sec 1))
+                           (sec-bv (vector-ref sec 8))
+                           (sec-len (bytevector-length sec-bv))
+                           (eff-size (if (> st-size 0)
+                                         st-size
+                                         (- (%vt-next-sym-offset syms shndx rel-off sec-len) rel-off))))
+                      (if (or (< rel-off 0)
+                              (<= eff-size 0)
+                              (> (+ rel-off eff-size) sec-len))
+                          (list 'error 'malformed-elf (list 'oob-fn-slice fn-str rel-off eff-size sec-len))
+                          (let ((bytes (%vt-bytevector->u8-list sec-bv rel-off eff-size)))
+                            (list 'ok
+                                  (list 'safe-text-skeleton
+                                        (list 'fn fn-sym)
+                                        (list 'section sec-name)
+                                        (list 'offset rel-off)
+                                        (list 'size eff-size)
+                                        (list 'text-bytes bytes)
+                                        (list 'contract contract-or-false)))))))))))))
+
+(define (%vt-insert-fn-sorted entry lst)
+  (cond
+    ((null? lst) (list entry))
+    ((and (string=? (car entry) (car (car lst)))
+          (= (cadr entry) (cadr (car lst))))
+     lst)
+    ((< (cadr entry) (cadr (car lst)))
+     (cons entry lst))
+    (else
+     (cons (car lst) (%vt-insert-fn-sorted entry (cdr lst))))))
+
+(define (elf64-list-text-functions elf-bv)
+  (let ((parsed (elf64-parse-object elf-bv)))
+    (if (not (and (pair? parsed) (eq? (car parsed) 'ok)))
+        parsed
+        (let* ((obj (cadr parsed))
+               (sec-vec (vector-ref obj 1))
+               (syms (vector-ref obj 2))
+               (nsecs (vector-length sec-vec)))
+          (let loop ((xs syms) (acc '()))
+            (if (null? xs)
+                (list 'ok acc)
+                (let* ((s (car xs))
+                       (nm (list-ref s 0))
+                       (shndx (list-ref s 1))
+                       (rel-off (list-ref s 2))
+                       (st-size (list-ref s 3)))
+                  (if (or (string=? nm "")
+                          (%vt-dot-prefixed? nm)
+                          (< shndx 1)
+                          (>= shndx nsecs))
+                      (loop (cdr xs) acc)
+                      (let* ((sec (vector-ref sec-vec shndx))
+                             (sec-name (vector-ref sec 1))
+                             (sh-flags (vector-ref sec 3))
+                             (sec-bv (vector-ref sec 8))
+                             (sec-len (bytevector-length sec-bv))
+                             (is-text? (or (string=? sec-name ".text")
+                                           (not (= (modulo (quotient sh-flags 4) 2) 0)))))
+                        (if (not is-text?)
+                            (loop (cdr xs) acc)
+                            (let ((eff-size (if (> st-size 0)
+                                                st-size
+                                                (- (%vt-next-sym-offset syms shndx rel-off sec-len)
+                                                   rel-off))))
+                              (if (and (>= rel-off 0)
+                                       (> eff-size 0)
+                                       (<= (+ rel-off eff-size) sec-len))
+                                  (let ((slice (elf64-sub-bytevector sec-bv rel-off eff-size)))
+                                    (loop (cdr xs)
+                                          (%vt-insert-fn-sorted (list nm rel-off eff-size slice) acc)))
+                                  (loop (cdr xs) acc)))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 3. 1:1 .text Machine-Code Matcher (verify-text)
+;;; -----------------------------------------------------------------------
+
+(define (%vt-skeleton-bytes skel)
+  (let ((hit (assq 'text-bytes (cdr skel))))
+    (if hit (elf64-list->bytevector (cadr hit)) #f)))
+
+(define (%vt-resolve-expected-bv expected target-fn)
+  (cond
+    ((and (pair? expected) (eq? (car expected) 'safe-text-skeleton))
+     (let ((bv (%vt-skeleton-bytes expected)))
+       (if bv (list 'ok bv) (list 'error 'invalid-skeleton expected))))
+    ((bytevector? expected)
+     (if (and (>= (bytevector-length expected) 4)
+              (= (elf64-get-u8 expected 0) 127)
+              (= (elf64-get-u8 expected 1) 69)
+              (= (elf64-get-u8 expected 2) 76)
+              (= (elf64-get-u8 expected 3) 70))
+         (let ((sk (elf-extract-safe-skeleton expected target-fn #f)))
+           (if (and (pair? sk) (eq? (car sk) 'ok))
+               (list 'ok (%vt-skeleton-bytes (cadr sk)))
+               sk))
+         (list 'ok expected)))
+    (else (list 'error 'invalid-expected expected))))
+
+(define (elf-verify-text-bytes expected actual-elf-bv target-fn)
+  (let ((exp-res (%vt-resolve-expected-bv expected target-fn))
+        (act-res (elf-extract-safe-skeleton actual-elf-bv target-fn #f)))
+    (cond
+      ((not (and (pair? exp-res) (eq? (car exp-res) 'ok)))
+       (list 'mismatch 'AXIOM-VERIFY-TEXT-FAIL exp-res))
+      ((not (and (pair? act-res) (eq? (car act-res) 'ok)))
+       (list 'mismatch 'AXIOM-VERIFY-TEXT-FAIL act-res))
+      (else
+       (let* ((exp-bv (cadr exp-res))
+              (act-bv (%vt-skeleton-bytes (cadr act-res)))
+              (len-e (bytevector-length exp-bv))
+              (len-a (bytevector-length act-bv))
+              (nmin (if (< len-e len-a) len-e len-a)))
+         (let loop ((i 0))
+           (if (< i nmin)
+               (let ((b1 (bytevector-u8-ref exp-bv i))
+                     (b2 (bytevector-u8-ref act-bv i)))
+                 (if (= b1 b2)
+                     (loop (+ i 1))
+                     (list 'mismatch 'AXIOM-VERIFY-TEXT-FAIL
+                           (list 'fn target-fn 'offset i 'expected b1 'actual b2))))
+               (if (not (= len-e len-a))
+                   (list 'mismatch 'AXIOM-VERIFY-TEXT-FAIL
+                         (list 'fn target-fn 'size-mismatch len-e len-a))
+                   (list 'verified target-fn len-e)))))))))
+
+(define (elf-verify-lir-against-object lir-prog gc-mode actual-elf-bv target-fn)
+  (let ((exp-elf-bv (build-x86-64-elf-obj lir-prog gc-mode)))
+    (elf-verify-text-bytes exp-elf-bv actual-elf-bv target-fn)))
+
+;;; -----------------------------------------------------------------------
+;;; 4. CWE-22 Hardened File CLI Helpers
+;;; -----------------------------------------------------------------------
+
+(define (verify-text-extract-skeleton-file elf-path fn-sym out-path)
+  (if (or (not (%proof-safe-io-path? elf-path))
+          (and out-path (not (%proof-safe-io-path? out-path))))
+      (begin
+        (proof-report-error!
+         'AXIOM-VERIFY-TEXT-FAIL elf-path
+         "Unsafe path rejected in --safe-skeleton (CWE-22)"
+         "Use clean relative or workspace paths without '..' or shell metacharacters.")
+        #f)
+      (if (not (file-exists? elf-path))
+          (begin
+            (proof-report-error!
+             'AXIOM-VERIFY-TEXT-FAIL elf-path
+             (string-append "Input ELF file does not exist: " elf-path)
+             "Verify the object or ELF file path.")
+            #f)
+          (let* ((bv (read-binary-file-to-bytevector elf-path))
+                 (res (elf-extract-safe-skeleton bv fn-sym #f)))
+            (if (not (and (pair? res) (eq? (car res) 'ok)))
+                (begin
+                  (proof-report-error!
+                   'AXIOM-VERIFY-TEXT-FAIL res
+                   "Failed to extract safe text skeleton from ELF binary"
+                   "Ensure input is a valid ELF64 object containing the target symbol.")
+                  #f)
+                (let ((skel (cadr res)))
+                  (if out-path
+                      (let ((p (open-output-file out-path)))
+                        (write skel p)
+                        (newline p)
+                        (close-output-port p)))
+                  #t))))))
+
+(define (verify-text-compare-files expected-path actual-elf-path fn-sym)
+  (if (or (not (%proof-safe-io-path? expected-path))
+          (not (%proof-safe-io-path? actual-elf-path)))
+      (begin
+        (proof-report-error!
+         'AXIOM-VERIFY-TEXT-FAIL actual-elf-path
+         "Unsafe path rejected in --verify-text (CWE-22)"
+         "Use clean paths without '..' or shell metacharacters.")
+        #f)
+      (if (or (not (file-exists? expected-path))
+              (not (file-exists? actual-elf-path)))
+          (begin
+            (proof-report-error!
+             'AXIOM-VERIFY-TEXT-FAIL actual-elf-path
+             "Expected skeleton/object or actual ELF file does not exist"
+             "Check --verify-text input file paths.")
+            #f)
+          (let* ((actual-bv (read-binary-file-to-bytevector actual-elf-path))
+                 (exp-raw-bv (read-binary-file-to-bytevector expected-path))
+                 (exp-obj
+                  (if (and (>= (bytevector-length exp-raw-bv) 4)
+                           (= (elf64-get-u8 exp-raw-bv 0) 127)
+                           (= (elf64-get-u8 exp-raw-bv 1) 69)
+                           (= (elf64-get-u8 exp-raw-bv 2) 76)
+                           (= (elf64-get-u8 exp-raw-bv 3) 70))
+                      exp-raw-bv
+                      (let ((p (open-input-file expected-path)))
+                        (let ((form (read p)))
+                          (close-input-port p)
+                          form))))
+                 (cmp (elf-verify-text-bytes exp-obj actual-bv fn-sym)))
+            (if (and (pair? cmp) (eq? (car cmp) 'verified))
+                #t
+                (begin
+                  (proof-report-error!
+                   'AXIOM-VERIFY-TEXT-FAIL cmp
+                   "Binary .text machine-code verification failed (1:1 mismatch or malformed ELF)"
+                   "Rebuild from verified LIR or inspect tampering offset.")
+                  #f))))))
+;;; =======================================================================
+;;; ULisp Phase N4: Pure-Scheme ELF64 Disassembler, CFG & `analyze diff`
+;;; Conforms to DSN-33-46 §4.1, §5.1, §6 & Issue #1047
+;;; =======================================================================
+;;; Provides:
+;;;   - Bounds-checked pure-Scheme x86-64 instruction decoder
+;;;     (x86-decode-inst, x86-disasm-slice) with zero objdump/readelf deps
+;;;   - Basic-block CFG recovery (cfg-build-from-disasm)
+;;;   - Function & block-level structural/semantic ELF diff reporter
+;;;     (elf-analyze-diff, analyze-diff-files) with CWE-125/20/22/835 guards
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics
+;;; =======================================================================
+
+;;; -----------------------------------------------------------------------
+;;; 1. Register Names, Signed Extensions & Bounds-Checked Reads (CWE-125)
+;;; -----------------------------------------------------------------------
+
+(define *ad-gpr64-names*
+  '#(rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15))
+
+(define *ad-gpr32-names*
+  '#(eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d))
+
+(define *ad-jcc-names*
+  '#(jo jno jb jae je jne jbe ja js jns jp jnp jl jge jle jg))
+
+(define (%ad-gpr-name id is64)
+  (let ((idx (modulo id 16)))
+    (if is64
+        (vector-ref *ad-gpr64-names* idx)
+        (vector-ref *ad-gpr32-names* idx))))
+
+(define (%ad-jcc-mnemonic cc)
+  (vector-ref *ad-jcc-names* (modulo cc 16)))
+
+(define (%ad-s8 u)
+  (if (>= u 128) (- u 256) u))
+
+(define (%ad-s32 u)
+  (if (>= u 2147483648) (- u 4294967296) u))
+
+(define (%ad-u8 bv pos limit)
+  (if (and (>= pos 0) (< pos limit))
+      (bytevector-u8-ref bv pos)
+      #f))
+
+(define (%ad-u32-le bv pos limit)
+  (if (and (>= pos 0) (<= (+ pos 4) limit))
+      (elf64-get-u32-le bv pos)
+      #f))
+
+(define (%ad-u64-le bv pos limit)
+  (if (and (>= pos 0) (<= (+ pos 8) limit))
+      (elf64-get-u64-le bv pos)
+      #f))
+
+;;; -----------------------------------------------------------------------
+;;; 2. Bounded x86-64 ModRM/SIB & Instruction Decoder (15-byte SDM cap)
+;;; -----------------------------------------------------------------------
+
+(define (%ad-decode-disp bv pos limit disp-kind)
+  (cond
+    ((= disp-kind 0) (list pos 0))
+    ((= disp-kind 1)
+     (let ((b (%ad-u8 bv pos limit)))
+       (if b (list (+ pos 1) (%ad-s8 b)) #f)))
+    (else
+     (let ((d (%ad-u32-le bv pos limit)))
+       (if d (list (+ pos 4) (%ad-s32 d)) #f)))))
+
+(define (%ad-decode-rm-mem bv pos limit mod rm-low rex-x rex-b)
+  (if (= rm-low 4)
+      ;; SIB addressing
+      (let ((sib (%ad-u8 bv pos limit)))
+        (if (not sib)
+            #f
+            (let* ((scale-bits (quotient sib 64))
+                   (idx-low (modulo (quotient sib 8) 8))
+                   (base-low (modulo sib 8))
+                   (idx-id (+ idx-low (if rex-x 8 0)))
+                   (base-id (+ base-low (if rex-b 8 0)))
+                   (has-index? (not (and (= idx-low 4) (not rex-x))))
+                   (scale (cond ((= scale-bits 0) 1) ((= scale-bits 1) 2) ((= scale-bits 2) 4) (else 8)))
+                   (base-disp32? (and (= mod 0) (= base-low 5)))
+                   (dk (cond (base-disp32? 4) ((= mod 1) 1) ((= mod 2) 4) (else 0)))
+                   (dres (%ad-decode-disp bv (+ pos 1) limit dk)))
+              (if (not dres)
+                  #f
+                  (let* ((npos (car dres))
+                         (disp (cadr dres))
+                         (base-op (if base-disp32? 'disp-only (%ad-gpr-name base-id #t)))
+                         (idx-part (if has-index?
+                                       (list '+ (%ad-gpr-name idx-id #t) scale)
+                                       #f)))
+                    (list npos
+                          (if idx-part
+                              (list 'mem base-op idx-part disp)
+                              (list 'mem base-op disp))))))))
+      (if (and (= mod 0) (= rm-low 5))
+          ;; RIP-relative [rip + disp32]
+          (let ((d (%ad-u32-le bv pos limit)))
+            (if d
+                (list (+ pos 4) (list 'mem 'rip (%ad-s32 d)))
+                #f))
+          (let* ((dk (cond ((= mod 1) 1) ((= mod 2) 4) (else 0)))
+                 (dres (%ad-decode-disp bv pos limit dk))
+                 (rm-id (+ rm-low (if rex-b 8 0))))
+            (if (not dres)
+                #f
+                (list (car dres) (list 'mem (%ad-gpr-name rm-id #t) (cadr dres))))))))
+
+(define (%ad-decode-modrm bv pos limit rex-r rex-x rex-b is64)
+  (let ((m (%ad-u8 bv pos limit)))
+    (if (not m)
+        #f
+        (let* ((mod (quotient m 64))
+               (reg-low (modulo (quotient m 8) 8))
+               (rm-low (modulo m 8))
+               (reg-id (+ reg-low (if rex-r 8 0)))
+               (rm-id (+ rm-low (if rex-b 8 0))))
+          (if (= mod 3)
+              (list (+ pos 1) reg-low (%ad-gpr-name reg-id is64) (%ad-gpr-name rm-id is64))
+              (let ((mem-res (%ad-decode-rm-mem bv (+ pos 1) limit mod rm-low rex-x rex-b)))
+                (if mem-res
+                    (list (car mem-res) reg-low (%ad-gpr-name reg-id is64) (cadr mem-res))
+                    #f)))))))
+
+(define (%ad-alu-op-from-reg reg-low)
+  (cond
+    ((= reg-low 0) 'add)
+    ((= reg-low 1) 'or)
+    ((= reg-low 2) 'adc)
+    ((= reg-low 3) 'sbb)
+    ((= reg-low 4) 'and)
+    ((= reg-low 5) 'sub)
+    ((= reg-low 6) 'xor)
+    ((= reg-low 7) 'cmp)
+    (else 'alu)))
+
+(define (%ad-finish-inst start-pos end-pos mnem opnds target-off)
+  (if (> (- end-pos start-pos) 15)
+      #f
+      (list start-pos (- end-pos start-pos) mnem opnds target-off)))
+
+(define (%ad-decode-0f bv start-pos pos limit rex-w rex-r rex-x rex-b is64)
+  (let ((op2 (%ad-u8 bv pos limit)))
+    (if (not op2)
+        #f
+        (let ((p (+ pos 1)))
+          (cond
+            ((and (>= op2 128) (<= op2 143))
+             (let ((d (%ad-u32-le bv p limit)))
+               (if d
+                   (let ((npos (+ p 4)))
+                     (%ad-finish-inst start-pos npos (%ad-jcc-mnemonic (- op2 128))
+                                      (list (+ npos (%ad-s32 d))) (+ npos (%ad-s32 d))))
+                   #f)))
+            ((or (= op2 175) (= op2 182) (= op2 183) (= op2 190) (= op2 191))
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b is64))
+                   (mnem (cond ((= op2 175) 'imul)
+                               ((or (= op2 182) (= op2 183)) 'movzx)
+                               (else 'movsx))))
+               (if mr
+                   (%ad-finish-inst start-pos (car mr) mnem (list (caddr mr) (cadddr mr)) #f)
+                   #f)))
+            ((= op2 31)
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b is64)))
+               (if mr (%ad-finish-inst start-pos (car mr) 'nop '() #f) #f)))
+            (else #f))))))
+
+(define (%ad-decode-main bv start-pos pos limit rex-w rex-r rex-x rex-b has-66?)
+  (let ((op (%ad-u8 bv pos limit))
+        (is64 (or rex-w (not has-66?))))
+    (if (not op)
+        #f
+        (let ((p (+ pos 1)))
+          (cond
+            ((= op 15)
+             (%ad-decode-0f bv start-pos p limit rex-w rex-r rex-x rex-b (or rex-w #t)))
+            ((= op 144) (%ad-finish-inst start-pos p 'nop '() #f))
+            ((= op 195) (%ad-finish-inst start-pos p 'ret '() #f))
+            ((= op 201) (%ad-finish-inst start-pos p 'leave '() #f))
+            ((= op 153) (%ad-finish-inst start-pos p (if rex-w 'cqo 'cdq) '() #f))
+            ((and (>= op 80) (<= op 87))
+             (%ad-finish-inst start-pos p 'push
+                              (list (%ad-gpr-name (+ (- op 80) (if rex-b 8 0)) #t)) #f))
+            ((and (>= op 88) (<= op 95))
+             (%ad-finish-inst start-pos p 'pop
+                              (list (%ad-gpr-name (+ (- op 88) (if rex-b 8 0)) #t)) #f))
+            ((and (>= op 184) (<= op 191))
+             (let ((reg (%ad-gpr-name (+ (- op 184) (if rex-b 8 0)) rex-w)))
+               (if rex-w
+                   (let ((imm (%ad-u64-le bv p limit)))
+                     (if imm (%ad-finish-inst start-pos (+ p 8) 'mov (list reg imm) #f) #f))
+                   (let ((imm (%ad-u32-le bv p limit)))
+                     (if imm (%ad-finish-inst start-pos (+ p 4) 'mov (list reg (%ad-s32 imm)) #f) #f)))))
+            ((= op 232)
+             (let ((d (%ad-u32-le bv p limit)))
+               (if d
+                   (let* ((npos (+ p 4)) (tgt (+ npos (%ad-s32 d))))
+                     (%ad-finish-inst start-pos npos 'call (list tgt) tgt))
+                   #f)))
+            ((= op 233)
+             (let ((d (%ad-u32-le bv p limit)))
+               (if d
+                   (let* ((npos (+ p 4)) (tgt (+ npos (%ad-s32 d))))
+                     (%ad-finish-inst start-pos npos 'jmp (list tgt) tgt))
+                   #f)))
+            ((= op 235)
+             (let ((b (%ad-u8 bv p limit)))
+               (if b
+                   (let* ((npos (+ p 1)) (tgt (+ npos (%ad-s8 b))))
+                     (%ad-finish-inst start-pos npos 'jmp (list tgt) tgt))
+                   #f)))
+            ((and (>= op 112) (<= op 127))
+             (let ((b (%ad-u8 bv p limit)))
+               (if b
+                   (let* ((npos (+ p 1)) (tgt (+ npos (%ad-s8 b))))
+                     (%ad-finish-inst start-pos npos (%ad-jcc-mnemonic (- op 112)) (list tgt) tgt))
+                   #f)))
+            ((= op 199)
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b is64)))
+               (if (and mr (= (cadr mr) 0))
+                   (let ((imm (%ad-u32-le bv (car mr) limit)))
+                     (if imm
+                         (%ad-finish-inst start-pos (+ (car mr) 4) 'mov
+                                          (list (cadddr mr) (%ad-s32 imm)) #f)
+                         #f))
+                   #f)))
+            ((= op 131)
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b is64)))
+               (if mr
+                   (let ((imm (%ad-u8 bv (car mr) limit)))
+                     (if imm
+                         (%ad-finish-inst start-pos (+ (car mr) 1)
+                                          (%ad-alu-op-from-reg (cadr mr))
+                                          (list (cadddr mr) (%ad-s8 imm)) #f)
+                         #f))
+                   #f)))
+            ((= op 129)
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b is64)))
+               (if mr
+                   (let ((imm (%ad-u32-le bv (car mr) limit)))
+                     (if imm
+                         (%ad-finish-inst start-pos (+ (car mr) 4)
+                                          (%ad-alu-op-from-reg (cadr mr))
+                                          (list (cadddr mr) (%ad-s32 imm)) #f)
+                         #f))
+                   #f)))
+            ((= op 255)
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b #t)))
+               (if mr
+                   (let* ((subop (cadr mr))
+                          (mnem (cond ((= subop 0) 'inc) ((= subop 1) 'dec)
+                                      ((= subop 2) 'call) ((= subop 4) 'jmp)
+                                      ((= subop 6) 'push) (else #f))))
+                     (if mnem
+                         (%ad-finish-inst start-pos (car mr) mnem (list (cadddr mr)) #f)
+                         #f))
+                   #f)))
+            ((or (= op 137) (= op 139) (= op 141) (= op 99) (= op 133)
+                 (= op 1) (= op 3) (= op 41) (= op 43) (= op 49) (= op 51)
+                 (= op 33) (= op 35) (= op 9) (= op 11) (= op 57) (= op 59))
+             (let ((mr (%ad-decode-modrm bv p limit rex-r rex-x rex-b rex-w)))
+               (if (not mr)
+                   #f
+                   (let* ((npos (car mr))
+                          (regop (caddr mr))
+                          (rmop (cadddr mr))
+                          (reg-dst? (or (= op 139) (= op 141) (= op 99)
+                                        (= op 3) (= op 43) (= op 51)
+                                        (= op 35) (= op 11) (= op 59)))
+                          (mnem (cond ((or (= op 137) (= op 139)) 'mov)
+                                      ((= op 141) 'lea)
+                                      ((= op 99) 'movsxd)
+                                      ((= op 133) 'test)
+                                      ((or (= op 1) (= op 3)) 'add)
+                                      ((or (= op 41) (= op 43)) 'sub)
+                                      ((or (= op 49) (= op 51)) 'xor)
+                                      ((or (= op 33) (= op 35)) 'and)
+                                      ((or (= op 9) (= op 11)) 'or)
+                                      (else 'cmp)))
+                          (opnds (if reg-dst? (list regop rmop) (list rmop regop))))
+                     (%ad-finish-inst start-pos npos mnem opnds #f)))))
+            (else #f))))))
+
+(define (x86-decode-inst bv pos)
+  (let ((blen (bytevector-length bv)))
+    (if (or (< pos 0) (>= pos blen))
+        #f
+        (let ((limit (let ((cap (+ pos 15))) (if (< cap blen) cap blen))))
+          (or (let loop ((p pos) (rex-w #f) (rex-r #f) (rex-x #f) (rex-b #f) (has-66? #f))
+                (let ((b (%ad-u8 bv p limit)))
+                  (if (not b)
+                      #f
+                      (cond
+                        ((= b 102) (loop (+ p 1) rex-w rex-r rex-x rex-b #t))
+                        ((and (>= b 64) (<= b 79))
+                         (let ((low (modulo b 16)))
+                           (loop (+ p 1)
+                                 (>= low 8)
+                                 (= (modulo (quotient low 4) 2) 1)
+                                 (= (modulo (quotient low 2) 2) 1)
+                                 (= (modulo low 2) 1)
+                                 has-66?)))
+                        (else (%ad-decode-main bv pos p limit rex-w rex-r rex-x rex-b has-66?))))))
+              (list pos 1 'db (list (bytevector-u8-ref bv pos)) #f))))))
+
+(define (x86-disasm-slice bv max-insts)
+  (if (not (bytevector? bv))
+      '()
+      (let ((blen (bytevector-length bv))
+            (cap (if (and max-insts (> max-insts 0)) max-insts 65536)))
+        (let loop ((pos 0) (cnt 0) (acc '()))
+          (if (or (>= pos blen) (>= cnt cap))
+              (reverse acc)
+              (let ((inst (x86-decode-inst bv pos)))
+                (if (not inst)
+                    (reverse acc)
+                    (let ((step (cadr inst)))
+                      (loop (+ pos (if (> step 0) step 1))
+                            (+ cnt 1)
+                            (cons inst acc))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 3. Basic-Block CFG Recovery (`cfg-build-from-disasm`)
+;;; -----------------------------------------------------------------------
+
+(define (%ad-jcc-mnemonic? mnem)
+  (memq mnem '(jo jno jb jae je jne jbe ja js jns jp jnp jl jge jle jg)))
+
+(define (%ad-insert-sorted-uniq-int x lst)
+  (cond
+    ((null? lst) (list x))
+    ((= x (car lst)) lst)
+    ((< x (car lst)) (cons x lst))
+    (else (cons (car lst) (%ad-insert-sorted-uniq-int x (cdr lst))))))
+
+(define (%ad-inst-offsets insts)
+  (map (lambda (x) (car x)) insts))
+
+(define (%ad-collect-leaders insts)
+  (if (null? insts)
+      '()
+      (let* ((valid-offs (%ad-inst-offsets insts))
+             (first-off (car (car insts))))
+        (let loop ((xs insts) (leaders (list first-off)))
+          (if (null? xs)
+              leaders
+              (let* ((inst (car xs))
+                     (off (list-ref inst 0))
+                     (len (list-ref inst 1))
+                     (mnem (list-ref inst 2))
+                     (tgt (list-ref inst 4))
+                     (fall (+ off len))
+                     (is-term? (or (eq? mnem 'jmp) (eq? mnem 'ret) (%ad-jcc-mnemonic? mnem)))
+                     (l1 (if (and is-term? (memv fall valid-offs))
+                             (%ad-insert-sorted-uniq-int fall leaders)
+                             leaders))
+                     (l2 (if (and tgt (memv tgt valid-offs) (not (eq? mnem 'call)))
+                             (%ad-insert-sorted-uniq-int tgt l1)
+                             l1)))
+                (loop (cdr xs) l2)))))))
+
+(define (%ad-bb-id idx)
+  (string->symbol (string-append "bb" (number->string idx))))
+
+(define (%ad-make-off-bb-map leaders)
+  (let loop ((ls leaders) (idx 0) (acc '()))
+    (if (null? ls)
+        (reverse acc)
+        (loop (cdr ls) (+ idx 1) (cons (cons (car ls) (%ad-bb-id idx)) acc)))))
+
+(define (%ad-lookup-bb off off->bb)
+  (let ((hit (assv off off->bb)))
+    (if hit (cdr hit) #f)))
+
+(define (%ad-partition-blocks insts leaders off->bb)
+  (let loop ((ls leaders) (rem insts) (acc '()))
+    (if (null? ls)
+        (reverse acc)
+        (let* ((s-off (car ls))
+               (next-leader (if (pair? (cdr ls)) (cadr ls) #f))
+               (bb-id (%ad-lookup-bb s-off off->bb)))
+          (let take ((xs rem) (binsts '()))
+            (if (or (null? xs)
+                    (and next-leader (>= (car (car xs)) next-leader)))
+                (let* ((ordered (reverse binsts))
+                       (last-inst (if (pair? binsts) (car binsts) #f))
+                       (e-off (if last-inst (+ (car last-inst) (cadr last-inst)) s-off))
+                       (succs
+                        (if (not last-inst)
+                            '()
+                            (let ((mnem (list-ref last-inst 2))
+                                  (tgt (list-ref last-inst 4))
+                                  (fall (+ (car last-inst) (cadr last-inst))))
+                              (cond
+                                ((eq? mnem 'ret) '())
+                                ((eq? mnem 'jmp)
+                                 (let ((tb (if tgt (%ad-lookup-bb tgt off->bb) #f)))
+                                   (if tb (list tb) '())))
+                                ((%ad-jcc-mnemonic? mnem)
+                                 (let* ((tb (if tgt (%ad-lookup-bb tgt off->bb) #f))
+                                        (fb (%ad-lookup-bb fall off->bb))
+                                        (s1 (if fb (list fb) '())))
+                                   (if tb (cons tb s1) s1)))
+                                (else
+                                 (let ((fb (%ad-lookup-bb fall off->bb)))
+                                   (if fb (list fb) '()))))))))
+                  (loop (cdr ls)
+                        xs
+                        (cons (list 'bb
+                                    (list 'id bb-id)
+                                    (list 'start-off s-off)
+                                    (list 'end-off e-off)
+                                    (list 'insts ordered)
+                                    (list 'succs succs))
+                              acc)))
+                (take (cdr xs) (cons (car xs) binsts))))))))
+
+(define (cfg-build-from-disasm insts)
+  (if (null? insts)
+      (list 'cfg '())
+      (let* ((leaders (%ad-collect-leaders insts))
+             (off->bb (%ad-make-off-bb-map leaders))
+             (blocks (%ad-partition-blocks insts leaders off->bb)))
+        (list 'cfg blocks))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Structural & Semantic ELF Diff Engine (`elf-analyze-diff`)
+;;; -----------------------------------------------------------------------
+
+(define (%ad-normalize-inst inst off->bb)
+  (let ((mnem (list-ref inst 2))
+        (opnds (list-ref inst 3))
+        (tgt (list-ref inst 4)))
+    (if (and tgt (not (eq? mnem 'call)))
+        (let ((tb (%ad-lookup-bb tgt off->bb)))
+          (list mnem (list (or tb (list 'ext-off tgt)))))
+        (list mnem opnds))))
+
+(define (%ad-inst->str inst)
+  (let ((mnem (symbol->string (list-ref inst 2)))
+        (opnds (list-ref inst 3)))
+    (if (null? opnds)
+        mnem
+        (string-append mnem " "
+                       (let loop ((xs opnds) (first? #t) (acc ""))
+                         (if (null? xs)
+                             acc
+                             (let ((s (let ((p (open-output-string)))
+                                        (write (car xs) p)
+                                        (get-output-string p))))
+                               (loop (cdr xs) #f
+                                     (if first? s (string-append acc ", " s))))))))))
+
+(define (%ad-diff-block-insts bb-id i1s i2s o2b1 o2b2)
+  (let loop ((a i1s) (b i2s) (diffs '()))
+    (cond
+      ((and (null? a) (null? b)) (reverse diffs))
+      ((null? a)
+       (let ((ib (car b)))
+         (loop a (cdr b)
+               (cons (list bb-id 'inserted #f #f (car ib) (%ad-inst->str ib)) diffs))))
+      ((null? b)
+       (let ((ia (car a)))
+         (loop (cdr a) b
+               (cons (list bb-id 'deleted (car ia) (%ad-inst->str ia) #f #f) diffs))))
+      (else
+       (let* ((ia (car a))
+              (ib (car b))
+              (na (%ad-normalize-inst ia o2b1))
+              (nb (%ad-normalize-inst ib o2b2)))
+         (if (equal? na nb)
+             (loop (cdr a) (cdr b) diffs)
+             (loop (cdr a) (cdr b)
+                   (cons (list bb-id 'changed (car ia) (%ad-inst->str ia) (car ib) (%ad-inst->str ib))
+                         diffs))))))))
+
+(define (%ad-diff-cfg cfg1 cfg2)
+  (let* ((bs1 (cadr cfg1))
+         (bs2 (cadr cfg2))
+         (o2b1 (map (lambda (b) (cons (cadr (assq 'start-off (cdr b))) (cadr (assq 'id (cdr b))))) bs1))
+         (o2b2 (map (lambda (b) (cons (cadr (assq 'start-off (cdr b))) (cadr (assq 'id (cdr b))))) bs2)))
+    (let loop ((a bs1) (b bs2) (acc '()))
+      (cond
+        ((and (null? a) (null? b)) acc)
+        ((null? a)
+         (let ((bid (cadr (assq 'id (cdr (car b))))))
+           (loop a (cdr b) (append acc (list (list bid 'extra-block #f #f #f #f))))))
+        ((null? b)
+         (let ((bid (cadr (assq 'id (cdr (car a))))))
+           (loop (cdr a) b (append acc (list (list bid 'missing-block #f #f #f #f))))))
+        (else
+         (let* ((ba (car a))
+                (bb (car b))
+                (bid (cadr (assq 'id (cdr ba))))
+                (i1 (cadr (assq 'insts (cdr ba))))
+                (i2 (cadr (assq 'insts (cdr bb))))
+                (bdiffs (%ad-diff-block-insts bid i1 i2 o2b1 o2b2)))
+           (loop (cdr a) (cdr b) (append acc bdiffs))))))))
+
+(define (%ad-bv-equal? b1 b2)
+  (let ((n1 (bytevector-length b1))
+        (n2 (bytevector-length b2)))
+    (if (not (= n1 n2))
+        #f
+        (let loop ((i 0))
+          (cond
+            ((>= i n1) #t)
+            ((= (bytevector-u8-ref b1 i) (bytevector-u8-ref b2 i)) (loop (+ i 1)))
+            (else #f))))))
+
+(define (%ad-fn-match-name? entry target-str)
+  (let ((nm (car entry))
+        (pref (string-append "ulisp_fn_" target-str)))
+    (or (string=? nm target-str) (string=? nm pref))))
+
+(define (%ad-find-fn-entry fns nm)
+  (let loop ((xs fns))
+    (cond
+      ((null? xs) #f)
+      ((string=? (car (car xs)) nm) (car xs))
+      (else (loop (cdr xs))))))
+
+(define (%ad-filter-fns fns target-fn-or-false)
+  (if (not target-fn-or-false)
+      fns
+      (let ((tstr (%vt-sym-name-str target-fn-or-false)))
+        (let loop ((xs fns) (acc '()))
+          (if (null? xs)
+              (reverse acc)
+              (if (%ad-fn-match-name? (car xs) tstr)
+                  (loop (cdr xs) (cons (car xs) acc))
+                  (loop (cdr xs) acc)))))))
+
+(define (elf-analyze-diff elf1-bv elf2-bv target-fn-or-false)
+  (let ((r1 (elf64-list-text-functions elf1-bv))
+        (r2 (elf64-list-text-functions elf2-bv)))
+    (cond
+      ((not (and (pair? r1) (eq? (car r1) 'ok))) r1)
+      ((not (and (pair? r2) (eq? (car r2) 'ok))) r2)
+      (else
+       (let* ((fns1 (%ad-filter-fns (cadr r1) target-fn-or-false))
+              (fns2 (%ad-filter-fns (cadr r2) target-fn-or-false)))
+         (if (and target-fn-or-false (null? fns1) (null? fns2))
+             (list 'error 'missing-symbol (%vt-sym-name-str target-fn-or-false))
+             (let* ((removed
+                     (let loop ((xs fns1) (acc '()))
+                       (if (null? xs)
+                           (reverse acc)
+                           (let ((nm (car (car xs))))
+                             (if (%ad-find-fn-entry fns2 nm)
+                                 (loop (cdr xs) acc)
+                                 (loop (cdr xs) (cons nm acc)))))))
+                    (added
+                     (let loop ((xs fns2) (acc '()))
+                       (if (null? xs)
+                           (reverse acc)
+                           (let ((nm (car (car xs))))
+                             (if (%ad-find-fn-entry fns1 nm)
+                                 (loop (cdr xs) acc)
+                                 (loop (cdr xs) (cons nm acc)))))))
+                    (mod-diffs
+                     (let loop ((xs fns1) (checked 0) (acc '()))
+                       (if (null? xs)
+                           (cons checked (reverse acc))
+                           (let* ((e1 (car xs))
+                                  (nm (car e1))
+                                  (e2 (%ad-find-fn-entry fns2 nm)))
+                             (if (not e2)
+                                 (loop (cdr xs) checked acc)
+                                 (let ((bv1 (list-ref e1 3))
+                                       (bv2 (list-ref e2 3)))
+                                   (if (%ad-bv-equal? bv1 bv2)
+                                       (loop (cdr xs) (+ checked 1) acc)
+                                       (let* ((ins1 (x86-disasm-slice bv1 65536))
+                                              (ins2 (x86-disasm-slice bv2 65536))
+                                              (cfg1 (cfg-build-from-disasm ins1))
+                                              (cfg2 (cfg-build-from-disasm ins2))
+                                              (cdiffs (%ad-diff-cfg cfg1 cfg2)))
+                                         (loop (cdr xs)
+                                               (+ checked 1)
+                                               (cons (list 'fn-diff
+                                                           (list 'fn nm)
+                                                           (list 'bb-count-1 (length (cadr cfg1)))
+                                                           (list 'bb-count-2 (length (cadr cfg2)))
+                                                           (list 'diffs cdiffs))
+                                                     acc))))))))))
+                    (checked (car mod-diffs))
+                    (mods (cdr mod-diffs)))
+               (if (and (null? removed) (null? added) (null? mods))
+                   (list 'identical checked)
+                   (list 'diff
+                         (list 'added added)
+                         (list 'removed removed)
+                         (list 'modified mods))))))))))
+
+(define (%ad-print-report res)
+  (cond
+    ((and (pair? res) (eq? (car res) 'identical))
+     (display "[analyze-diff] IDENTICAL across ")
+     (display (cadr res))
+     (display " function(s).\n"))
+    ((and (pair? res) (eq? (car res) 'diff))
+     (let ((added (cadr (assq 'added (cdr res))))
+           (removed (cadr (assq 'removed (cdr res))))
+           (mods (cadr (assq 'modified (cdr res)))))
+       (display "[analyze-diff] DIFF DETECTED:\n")
+       (if (pair? added)
+           (begin (display "  Added functions: ") (write added) (newline)))
+       (if (pair? removed)
+           (begin (display "  Removed functions: ") (write removed) (newline)))
+       (for-each
+        (lambda (fd)
+          (let ((nm (cadr (assq 'fn (cdr fd))))
+                (n1 (cadr (assq 'bb-count-1 (cdr fd))))
+                (n2 (cadr (assq 'bb-count-2 (cdr fd))))
+                (ds (cadr (assq 'diffs (cdr fd)))))
+            (display "  Function ") (display nm)
+            (display " (CFG blocks: ") (display n1)
+            (display " vs ") (display n2) (display "):\n")
+            (for-each
+             (lambda (d)
+               (display "    [") (display (list-ref d 0)) (display "] ")
+               (display (list-ref d 1)) (display " @")
+               (display (list-ref d 2)) (display " \"") (display (list-ref d 3))
+               (display "\" vs @") (display (list-ref d 4))
+               (display " \"") (display (list-ref d 5)) (display "\"\n"))
+             ds)))
+        mods)))
+    (else
+     (display "[analyze-diff] ERROR: ")
+     (write res)
+     (newline))))
+
+(define (analyze-diff-files path1 path2 target-fn-or-false)
+  (if (or (not (%proof-safe-io-path? path1))
+          (not (%proof-safe-io-path? path2)))
+      (begin
+        (proof-report-error!
+         'AXIOM-VERIFY-TEXT-FAIL (list path1 path2)
+         "Unsafe path rejected in --analyze-diff (CWE-22)"
+         "Use clean relative or workspace paths without '..' or shell metacharacters.")
+        #f)
+      (if (or (not (file-exists? path1))
+              (not (file-exists? path2)))
+          (begin
+            (proof-report-error!
+             'AXIOM-VERIFY-TEXT-FAIL (list path1 path2)
+             "Input ELF file does not exist in --analyze-diff"
+             "Check both ELF/object file paths.")
+            #f)
+          (let* ((bv1 (read-binary-file-to-bytevector path1))
+                 (bv2 (read-binary-file-to-bytevector path2))
+                 (res (elf-analyze-diff bv1 bv2 target-fn-or-false)))
+            (%ad-print-report res)
+            (and (pair? res) (eq? (car res) 'identical))))))
+;;; =======================================================================
+;;; ULisp Phase T1: Small-Bitwidth Exhaustive Peephole Rule Verifier
+;;; Conforms to DSN-33-42 §5, §8 & Issue #1048
+;;; =======================================================================
+;;; Provides:
+;;;   - W-bit (W in {4, 8}) LIR & x86-64 ALU+Flags micro-evaluators
+;;;   - Exhaustive input-space equivalence & %poison/%ub refinement checker
+;;;     (verify-peephole-rule-w, verify-all-registered-peephole-rules)
+;;;   - CWE-400 combinatorial budget guard & QF_BV 64-bit SMT-LIB2 exporter
+;;;     (rewrite-rule->smt2)
+;;;
+;;; Self-hosting constraints:
+;;;   - Zero local set!, 2-arg arithmetic only, no dotted variadics
+;;; =======================================================================
+
+;;; -----------------------------------------------------------------------
+;;; 1. Register State Helpers
+;;; -----------------------------------------------------------------------
+
+(define (%pev-reg-names arity)
+  (let ((pool '(r0 r1 r2 r3)))
+    (let loop ((xs pool) (i 0) (acc '()))
+      (if (or (null? xs) (>= i arity))
+          (reverse acc)
+          (loop (cdr xs) (+ i 1) (cons (car xs) acc))))))
+
+(define (%pev-make-init-regs arity vals)
+  (let loop ((ns (%pev-reg-names arity)) (vs vals) (acc '()))
+    (if (or (null? ns) (null? vs))
+        (reverse acc)
+        (loop (cdr ns) (cdr vs) (cons (cons (car ns) (car vs)) acc)))))
+
+(define (%pev-get-opnd w regs opnd)
+  (cond
+    ((symbol? opnd)
+     (let ((hit (assq opnd regs)))
+       (if hit (cdr hit) (lir-ub-val 'unbound-reg opnd))))
+    ((integer? opnd) (lir-sem-sW w opnd))
+    (else opnd)))
+
+(define (%pev-set-reg regs dst val)
+  (let loop ((xs regs) (found? #f) (acc '()))
+    (if (null? xs)
+        (if found? (reverse acc) (reverse (cons (cons dst val) acc)))
+        (let ((p (car xs)))
+          (if (eq? (car p) dst)
+              (loop (cdr xs) #t (cons (cons dst val) acc))
+              (loop (cdr xs) found? (cons p acc)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 2. LIR W-Bit Program Evaluator
+;;; -----------------------------------------------------------------------
+
+(define (%pev-eval-lir-prog w prog init-regs strict-ub?)
+  (let loop ((xs prog) (regs init-regs))
+    (if (null? xs)
+        regs
+        (let* ((inst (car xs))
+               (op (car inst)))
+          (cond
+            ((eq? op 'nop)
+             (loop (cdr xs) regs))
+            ((eq? op 'mov)
+             (let ((dst (cadr inst))
+                   (val (%pev-get-opnd w regs (caddr inst))))
+               (loop (cdr xs) (%pev-set-reg regs dst val))))
+            ((memq op '(neg not zext-half sext-half))
+             (let* ((dst (cadr inst))
+                    (a (%pev-get-opnd w regs (caddr inst)))
+                    (res (lir-sem-eval-op-w w op (list a) strict-ub?)))
+               (loop (cdr xs) (%pev-set-reg regs dst res))))
+            (else
+             (let* ((dst (cadr inst))
+                    (a (%pev-get-opnd w regs (caddr inst)))
+                    (b (%pev-get-opnd w regs (cadddr inst)))
+                    (res (lir-sem-eval-op-w w op (list a b) strict-ub?)))
+               (loop (cdr xs) (%pev-set-reg regs dst res)))))))))
+
+;;; -----------------------------------------------------------------------
+;;; 3. x86-64 W-Bit ALU + Flags (ZF, SF, OF, CF) Micro-Semantics
+;;; -----------------------------------------------------------------------
+
+(define (%pev-x86-logic-flags w s)
+  (let ((zf (if (= (lir-sem-uW w s) 0) 1 0))
+        (sf (if (< s 0) 1 0)))
+    (list zf sf 0 0)))
+
+(define (%pev-x86-add-flags w ua ub sum-u)
+  (let* ((twoW (lir-sem-pow2 w))
+         (sa (lir-sem-sW w ua))
+         (sb (lir-sem-sW w ub))
+         (ss (lir-sem-sW w sum-u))
+         (zf (if (= (lir-sem-uW w sum-u) 0) 1 0))
+         (sf (if (< ss 0) 1 0))
+         (cf (if (>= sum-u twoW) 1 0))
+         (of (if (and (equal? (>= sa 0) (>= sb 0))
+                      (not (equal? (>= sa 0) (>= ss 0))))
+                 1 0)))
+    (list zf sf of cf)))
+
+(define (%pev-x86-sub-flags w ua ub diff-u)
+  (let* ((sa (lir-sem-sW w ua))
+         (sb (lir-sem-sW w ub))
+         (sd (lir-sem-sW w diff-u))
+         (zf (if (= (lir-sem-uW w diff-u) 0) 1 0))
+         (sf (if (< sd 0) 1 0))
+         (cf (if (< ua ub) 1 0))
+         (of (if (and (not (equal? (>= sa 0) (>= sb 0)))
+                      (not (equal? (>= sa 0) (>= sd 0))))
+                 1 0)))
+    (list zf sf of cf)))
+
+(define (%pev-eval-x86-inst w inst regs flags)
+  (let ((op (car inst))
+        (old-cf (list-ref flags 3)))
+    (cond
+      ((eq? op 'nop)
+       (cons regs flags))
+      ((eq? op 'mov)
+       (let ((dst (cadr inst))
+             (val (%pev-get-opnd w regs (caddr inst))))
+         (cons (%pev-set-reg regs dst val) flags)))
+      ((eq? op 'lea)
+       (let* ((dst (cadr inst))
+              (a (%pev-get-opnd w regs (caddr inst)))
+              (b (%pev-get-opnd w regs (cadddr inst)))
+              (s (lir-sem-sW w (+ a b))))
+         (cons (%pev-set-reg regs dst s) flags)))
+      ((eq? op 'add)
+       (let* ((dst (cadr inst))
+              (ua (lir-sem-uW w (%pev-get-opnd w regs dst)))
+              (ub (lir-sem-uW w (%pev-get-opnd w regs (caddr inst))))
+              (raw (+ ua ub))
+              (res (lir-sem-sW w raw)))
+         (cons (%pev-set-reg regs dst res) (%pev-x86-add-flags w ua ub raw))))
+      ((eq? op 'sub)
+       (let* ((dst (cadr inst))
+              (ua (lir-sem-uW w (%pev-get-opnd w regs dst)))
+              (ub (lir-sem-uW w (%pev-get-opnd w regs (caddr inst))))
+              (raw (- ua ub))
+              (res (lir-sem-sW w raw)))
+         (cons (%pev-set-reg regs dst res) (%pev-x86-sub-flags w ua ub raw))))
+      ((eq? op 'cmp)
+       (let* ((ua (lir-sem-uW w (%pev-get-opnd w regs (cadr inst))))
+              (ub (lir-sem-uW w (%pev-get-opnd w regs (caddr inst))))
+              (raw (- ua ub)))
+         (cons regs (%pev-x86-sub-flags w ua ub raw))))
+      ((eq? op 'inc)
+       (let* ((dst (cadr inst))
+              (ua (lir-sem-uW w (%pev-get-opnd w regs dst)))
+              (raw (+ ua 1))
+              (res (lir-sem-sW w raw))
+              (nf (%pev-x86-add-flags w ua 1 raw)))
+         (cons (%pev-set-reg regs dst res)
+               (list (list-ref nf 0) (list-ref nf 1) (list-ref nf 2) old-cf))))
+      ((eq? op 'dec)
+       (let* ((dst (cadr inst))
+              (ua (lir-sem-uW w (%pev-get-opnd w regs dst)))
+              (raw (- ua 1))
+              (res (lir-sem-sW w raw))
+              (nf (%pev-x86-sub-flags w ua 1 raw)))
+         (cons (%pev-set-reg regs dst res)
+               (list (list-ref nf 0) (list-ref nf 1) (list-ref nf 2) old-cf))))
+      ((memq op '(xor and or))
+       (let* ((dst (cadr inst))
+              (a (%pev-get-opnd w regs dst))
+              (b (%pev-get-opnd w regs (caddr inst)))
+              (res (lir-sem-eval-op-w w op (list a b) #f)))
+         (cons (%pev-set-reg regs dst res) (%pev-x86-logic-flags w res))))
+      ((eq? op 'test)
+       (let* ((a (%pev-get-opnd w regs (cadr inst)))
+              (b (%pev-get-opnd w regs (caddr inst)))
+              (res (lir-sem-eval-op-w w 'and (list a b) #f)))
+         (cons regs (%pev-x86-logic-flags w res))))
+      ((eq? op 'movzx-half)
+       (let* ((dst (cadr inst))
+              (a (%pev-get-opnd w regs (caddr inst)))
+              (res (lir-sem-eval-op-w w 'zext-half (list a) #f)))
+         (cons (%pev-set-reg regs dst res) flags)))
+      ((eq? op 'movsxd-half)
+       (let* ((dst (cadr inst))
+              (a (%pev-get-opnd w regs (caddr inst)))
+              (res (lir-sem-eval-op-w w 'sext-half (list a) #f)))
+         (cons (%pev-set-reg regs dst res) flags)))
+      (else
+       (cons (list (cons 'error (list 'unknown-x86-op op))) flags)))))
+
+(define (%pev-eval-x86-prog w prog init-regs init-flags)
+  (let loop ((xs prog) (regs init-regs) (flags init-flags))
+    (if (null? xs)
+        (cons regs flags)
+        (let ((st (%pev-eval-x86-inst w (car xs) regs flags)))
+          (loop (cdr xs) (car st) (cdr st))))))
+
+;;; -----------------------------------------------------------------------
+;;; 4. Exhaustive Verification Engine (W in {4, 8})
+;;; -----------------------------------------------------------------------
+
+(define (%pev-pow base exp)
+  (let loop ((k exp) (acc 1))
+    (if (<= k 0) acc (loop (- k 1) (* acc base)))))
+
+(define (%pev-domain-values w)
+  (let ((n (lir-sem-pow2 w)))
+    (let loop ((i 0) (acc '()))
+      (if (>= i n)
+          (reverse acc)
+          (loop (+ i 1) (cons (lir-sem-sW w i) acc))))))
+
+(define (%pev-flag-states-for-live live-flags)
+  (if (null? live-flags)
+      '((0 0 0 0))
+      (list '(0 0 0 0) '(1 1 1 1) '(0 0 0 1) '(1 0 1 0))))
+
+(define (%pev-regs-refine? w r1 r2)
+  (let loop ((xs r1) (ys r2))
+    (cond
+      ((and (null? xs) (null? ys)) #t)
+      ((or (null? xs) (null? ys)) #f)
+      ((and (eq? (car (car xs)) (car (car ys)))
+            (lir-sem-refines-w? w (cdr (car xs)) (cdr (car ys))))
+       (loop (cdr xs) (cdr ys)))
+      (else #f))))
+
+(define (%pev-live-flags-equal? live-flags f1 f2)
+  (let loop ((ls live-flags))
+    (if (null? ls)
+        #t
+        (let* ((f (car ls))
+               (idx (cond ((eq? f 'zf) 0) ((eq? f 'sf) 1) ((eq? f 'of) 2) (else 3))))
+          (if (= (list-ref f1 idx) (list-ref f2 idx))
+              (loop (cdr ls))
+              #f)))))
+
+(define (%pev-verify-one-case w kind arity live-flags lhs-prog rhs-prog vals strict-ub?)
+  (let ((regs (%pev-make-init-regs arity vals)))
+    (if (eq? kind 'lir)
+        (let ((r1 (%pev-eval-lir-prog w lhs-prog regs strict-ub?))
+              (r2 (%pev-eval-lir-prog w rhs-prog regs strict-ub?)))
+          (if (%pev-regs-refine? w r1 r2)
+              #t
+              (list 'counterexample vals r1 r2)))
+        (let loop ((fstates (%pev-flag-states-for-live live-flags)))
+          (if (null? fstates)
+              #t
+              (let* ((f0 (car fstates))
+                     (s1 (%pev-eval-x86-prog w lhs-prog regs f0))
+                     (s2 (%pev-eval-x86-prog w rhs-prog regs f0)))
+                (if (and (%pev-regs-refine? w (car s1) (car s2))
+                         (%pev-live-flags-equal? live-flags (cdr s1) (cdr s2)))
+                    (loop (cdr fstates))
+                    (list 'counterexample (list 'vals vals 'init-flags f0) s1 s2))))))))
+
+(define (%pev-enumerate-tuples dom arity fn)
+  (let loop-depth ((k arity) (acc '()))
+    (if (= k 0)
+        (fn (reverse acc))
+        (let loop-vals ((vs dom))
+          (if (null? vs)
+              #t
+              (let ((res (loop-depth (- k 1) (cons (car vs) acc))))
+                (if (eq? res #t)
+                    (loop-vals (cdr vs))
+                    res)))))))
+
+(define (verify-peephole-rule-w rule-spec w strict-ub?)
+  (let* ((name (list-ref rule-spec 0))
+         (kind (list-ref rule-spec 1))
+         (arity (list-ref rule-spec 2))
+         (live-flags (list-ref rule-spec 3))
+         (lhs-prog (list-ref rule-spec 4))
+         (rhs-prog (list-ref rule-spec 5))
+         (dom-sz (lir-sem-pow2 w))
+         (total (%pev-pow dom-sz arity)))
+    (if (> total 65536)
+        (list 'error 'budget-exceeded name w arity total)
+        (let* ((dom (%pev-domain-values w))
+               (res (%pev-enumerate-tuples
+                     dom arity
+                     (lambda (vals)
+                       (%pev-verify-one-case w kind arity live-flags
+                                             lhs-prog rhs-prog vals strict-ub?)))))
+          (if (eq? res #t)
+              (list 'verified name w total)
+              (list 'counterexample name w (cadr res) (caddr res) (cadddr res)))))))
+
+(define (verify-all-registered-peephole-rules w)
+  (let loop ((rs (get-registered-peephole-verif-rules)) (ok-acc '()) (fail-acc '()))
+    (if (null? rs)
+        (if (null? fail-acc)
+            (list 'ok (reverse ok-acc))
+            (list 'fail (reverse fail-acc)))
+        (let* ((spec (car rs))
+               (arity (list-ref spec 2))
+               (eff-w (if (and (> arity 2) (> w 4)) 4 w))
+               (res (verify-peephole-rule-w spec eff-w #t)))
+          (if (and (pair? res) (eq? (car res) 'verified))
+              (loop (cdr rs) (cons res ok-acc) fail-acc)
+              (loop (cdr rs) ok-acc (cons res fail-acc)))))))
+
+;;; -----------------------------------------------------------------------
+;;; 5. Optional 64-Bit SMT-LIB2 (QF_BV) Exporter for CI Cross-Check
+;;; -----------------------------------------------------------------------
+
+(define (%pev-smt2-op op)
+  (cond
+    ((memq op '(add lea)) "bvadd")
+    ((eq? op 'sub) "bvsub")
+    ((eq? op 'mul) "bvmul")
+    ((eq? op 'and) "bvand")
+    ((eq? op 'or) "bvor")
+    ((eq? op 'xor) "bvxor")
+    ((eq? op 'shl) "bvshl")
+    ((eq? op 'shr) "bvlshr")
+    ((eq? op 'sar) "bvashr")
+    ((eq? op 'neg) "bvneg")
+    ((eq? op 'not) "bvnot")
+    (else #f)))
+
+(define (%pev-smt2-term regs opnd)
+  (cond
+    ((symbol? opnd)
+     (let ((hit (assq opnd regs)))
+       (if hit (cdr hit) (symbol->string opnd))))
+    ((integer? opnd)
+     (if (< opnd 0)
+         (string-append "(bvneg (_ bv" (number->string (- 0 opnd)) " 64))")
+         (string-append "(_ bv" (number->string opnd) " 64)")))
+    (else "(_ bv0 64)")))
+
+(define (%pev-prog->smt2-r0 prog arity)
+  (let ((init-regs (map (lambda (r) (cons r (symbol->string r))) (%pev-reg-names arity))))
+    (let loop ((xs prog) (regs init-regs))
+      (if (null? xs)
+          (%pev-smt2-term regs 'r0)
+          (let* ((inst (car xs))
+                 (op (car inst)))
+            (cond
+              ((eq? op 'nop) (loop (cdr xs) regs))
+              ((eq? op 'mov)
+               (let ((t (%pev-smt2-term regs (caddr inst))))
+                 (loop (cdr xs) (%pev-set-reg regs (cadr inst) t))))
+              ((memq op '(neg not))
+               (let ((t (string-append "(" (%pev-smt2-op op) " "
+                                       (%pev-smt2-term regs (caddr inst)) ")")))
+                 (loop (cdr xs) (%pev-set-reg regs (cadr inst) t))))
+              ((memq op '(inc dec))
+               (let* ((bop (if (eq? op 'inc) "bvadd" "bvsub"))
+                      (t (string-append "(" bop " " (%pev-smt2-term regs (cadr inst)) " (_ bv1 64))")))
+                 (loop (cdr xs) (%pev-set-reg regs (cadr inst) t))))
+              (else
+               (let* ((sop (%pev-smt2-op op))
+                      (t1 (%pev-smt2-term regs (caddr inst)))
+                      (t2 (if (pair? (cdddr inst))
+                              (%pev-smt2-term regs (cadddr inst))
+                              (%pev-smt2-term regs (cadr inst))))
+                      (expr (if sop
+                                (if (pair? (cdddr inst))
+                                    (string-append "(" sop " " t1 " " t2 ")")
+                                    (string-append "(" sop " " (%pev-smt2-term regs (cadr inst)) " " t1 ")"))
+                                (%pev-smt2-term regs 'r0))))
+                 (loop (cdr xs) (%pev-set-reg regs (cadr inst) expr))))))))))
+
+(define (rewrite-rule->smt2 rule-spec)
+  (let* ((name (list-ref rule-spec 0))
+         (arity (list-ref rule-spec 2))
+         (lhs-prog (list-ref rule-spec 4))
+         (rhs-prog (list-ref rule-spec 5))
+         (decls (let loop ((rs (%pev-reg-names arity)) (acc ""))
+                  (if (null? rs)
+                      acc
+                      (loop (cdr rs)
+                            (string-append acc "(declare-const "
+                                           (symbol->string (car rs))
+                                           " (_ BitVec 64))\n")))))
+         (lhs-t (%pev-prog->smt2-r0 lhs-prog arity))
+         (rhs-t (%pev-prog->smt2-r0 rhs-prog arity)))
+    (string-append "; Peephole Equivalence Query: " (symbol->string name) "\n"
+                   "(set-logic QF_BV)\n"
+                   decls
+                   "(assert (not (= " lhs-t " " rhs-t ")))\n"
+                   "(check-sat)\n")))
+;;; =======================================================================
 ;;; ULisp Compiler Pass 8: Compilation Driver & CLI Entrypoint
 ;;; Conforms to DSN-33 Architecture Specification & Issue #504
 ;;; =======================================================================
@@ -89304,8 +98399,16 @@
   (display "  --self-sast           Enable fused single-walk Self-SAST CWE & self-host gate\n")
   (display "  --audit-only          Audit input files via Self-SAST without codegen\n")
   (display "  --verify-proofs       Enable Lean-style proof contract verification gate\n")
+  (display "  --audit-axioms        Audit transitive lemmas & external assumptions in proof bundles\n")
+  (display "  --fresh               Re-verify proof bundles from a clean isolated verifier state\n")
+  (display "  --dump-theorem        Dump fully expanded canonical theorem S-expression (pp.all)\n")
+  (display "  --model-boundary      Print verified scope & trusted external model boundary\n")
+  (display "  --apply-verified-patch <bundle> Verify & apply sealed L_lir_core patch (fail-closed)\n")
+  (display "  --safe-skeleton <elf> <fn> <out> Extract ELF .text safe skeleton for fn\n")
+  (display "  --verify-text <exp> <act> <fn> Verify 1:1 ELF .text bytes match expected skeleton/object\n")
+  (display "  --analyze-diff <e1> <e2> [fn] Structural disasm/CFG diff of two ELF64 files\n")
   (display "  --proof-stats         Print proof totality/erasure/BCE/fuel statistics to stderr\n")
-  (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sarif)\n")
+  (display "  --diag-format=FMT     Select diagnostic format (human, sexpr, sexpr-pretty, sarif)\n")
   (display "  --sarif-out <file>    Write OASIS SARIF 2.1.0 diagnostic report to file\n")
   (display "  --verify-each-pass-vm[=N] Verify per-pass LIR semantics preservation via VM (default N=8)\n")
   (display "  --dump-ir[=<pass>]    Dump intermediate representations to stderr\n")
@@ -89334,7 +98437,16 @@
 (define *cli-audit-only* (cons #f '()))
 (define *cli-batch-file* (cons #f '()))
 (define *cli-verify-equiv-file* (cons #f '()))
+(define *cli-apply-verified-patch-file* (cons #f '()))
+(define *cli-benchmark-gate-file* (cons #f '()))
+(define *cli-safe-skeleton-args* (cons #f '()))
+(define *cli-verify-text-args* (cons #f '()))
+(define *cli-analyze-diff-args* (cons #f '()))
 (define *cli-export-lean4-file* (cons #f '()))
+(define *cli-audit-axioms* (cons #f '()))
+(define *cli-proof-fresh* (cons #f '()))
+(define *cli-dump-theorem* (cons #f '()))
+(define *cli-model-boundary* (cons #f '()))
 (define *cli-cogen-mode* (cons #f '()))
 (define *cli-cogen-interpreter* (cons #f '()))
 (define *cli-cogen-grammar* (cons #f '()))
@@ -89604,6 +98716,61 @@
                  (begin
                    (display-stderr "ulisp: error: --verify-equiv requires a bundle file argument\n")
                    (exit 1))))
+            ((string=? arg "--apply-verified-patch")
+             (if (pair? (cdr rest))
+                 (begin
+                   (set-car! *cli-apply-verified-patch-file* (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --apply-verified-patch requires a bundle file argument\n")
+                   (exit 1))))
+            ((string-starts-with? arg "--apply-verified-patch=")
+             (set-car! *cli-apply-verified-patch-file* (substring arg 23 (string-length arg)))
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--benchmark-gate")
+             (if (pair? (cdr rest))
+                 (begin
+                   (set-car! *cli-benchmark-gate-file* (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --benchmark-gate requires a file argument\n")
+                   (exit 1))))
+            ((string-starts-with? arg "--benchmark-gate=")
+             (set-car! *cli-benchmark-gate-file* (substring arg 17 (string-length arg)))
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--safe-skeleton")
+             (if (and (pair? (cdr rest)) (pair? (cddr rest)) (pair? (cdddr rest)))
+                 (begin
+                   (set-car! *cli-safe-skeleton-args*
+                             (list (cadr rest) (string->symbol (caddr rest)) (cadddr rest)))
+                   (loop (cddddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --safe-skeleton requires <elf> <fn> <out>\n")
+                   (exit 1))))
+            ((string=? arg "--verify-text")
+             (if (and (pair? (cdr rest)) (pair? (cddr rest)) (pair? (cdddr rest)))
+                 (begin
+                   (set-car! *cli-verify-text-args*
+                             (list (cadr rest) (caddr rest) (string->symbol (cadddr rest))))
+                   (loop (cddddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --verify-text requires <expected> <actual> <fn>\n")
+                   (exit 1))))
+            ((string=? arg "--analyze-diff")
+             (if (and (pair? (cdr rest)) (pair? (cddr rest)))
+                 (let* ((e1 (cadr rest))
+                        (e2 (caddr rest))
+                        (after2 (cdddr rest))
+                        (has-fn? (and (pair? after2)
+                                      (not (and (> (string-length (car after2)) 0)
+                                                (char=? (string-ref (car after2) 0) #\-)))))
+                        (fn-arg (if has-fn? (string->symbol (car after2)) #f))
+                        (next-rest (if has-fn? (cdr after2) after2)))
+                   (set-car! *cli-analyze-diff-args* (list e1 e2 fn-arg))
+                   (loop next-rest in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (begin
+                   (display-stderr "ulisp: error: --analyze-diff requires <elf1> <elf2> [fn]\n")
+                   (exit 1))))
             ((string=? arg "--export-lean4")
              (if (pair? (cdr rest))
                  (begin
@@ -89612,6 +98779,25 @@
                  (begin
                    (display-stderr "ulisp: error: --export-lean4 requires a bundle file argument\n")
                    (exit 1))))
+            ((string=? arg "--audit-axioms")
+             (set-car! *cli-audit-axioms* #t)
+             (if (and (pair? (cdr rest))
+                      (not (car *cli-verify-equiv-file*))
+                      (not (and (> (string-length (cadr rest)) 0)
+                                (char=? (string-ref (cadr rest) 0) #\-))))
+                 (begin
+                   (set-car! *cli-verify-equiv-file* (cadr rest))
+                   (loop (cddr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+                 (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib)))
+            ((string=? arg "--fresh")
+             (set-car! *cli-proof-fresh* #t)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--dump-theorem")
+             (set-car! *cli-dump-theorem* #t)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
+            ((string=? arg "--model-boundary")
+             (set-car! *cli-model-boundary* #t)
+             (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
             ((string=? arg "--proof-stats")
              (enable-proof-stats!)
              (loop (cdr rest) in-file in-files out-file inline-expr target entry-sym opt-level verbose quiet time-passes dump-ir allow-extern module-name nostdlib))
@@ -90026,12 +99212,52 @@
         (run-batch-manifest! (car *cli-batch-file*) cli-nostdlib)
         (exit (if (car *compiler-in-error*) 1 0))))
 
-  ;; 1c. Relational Equivalence Verification / Lean 4 Export Mode (Issue #1016)
+  ;; 1c. Relational Equivalence Verification / Lean 4 Export Mode (Issue #1016 / #1059)
   (if (car *cli-verify-equiv-file*)
-      (let ((ok? (proof-verify-equiv-file (car *cli-verify-equiv-file*) #f)))
+      (let ((ok? (proof-verify-equiv-file-audited
+                  (car *cli-verify-equiv-file*)
+                  #f
+                  (car *cli-audit-axioms*)
+                  (car *cli-proof-fresh*)
+                  (car *cli-dump-theorem*)
+                  (car *cli-model-boundary*))))
         (exit (if ok? 0 1))))
   (if (car *cli-export-lean4-file*)
-      (let ((ok? (proof-verify-equiv-file (car *cli-export-lean4-file*) #t)))
+      (let ((ok? (proof-verify-equiv-file-audited
+                  (car *cli-export-lean4-file*)
+                  #t
+                  (car *cli-audit-axioms*)
+                  (car *cli-proof-fresh*)
+                  (car *cli-dump-theorem*)
+                  (car *cli-model-boundary*))))
+        (exit (if ok? 0 1))))
+  (if (car *cli-model-boundary*)
+      (begin
+        (write (axiom-model-boundary-report))
+        (newline)
+        (exit 0)))
+  (if (car *cli-benchmark-gate-file*)
+      (let ((bres (axiom-load-benchmark-gate-file! (car *cli-benchmark-gate-file*))))
+        (if (not (and (pair? bres) (eq? (car bres) 'loaded)))
+            (begin
+              (display-stderr "ulisp: error: --benchmark-gate failed: ")
+              (write bres (current-error-port))
+              (newline (current-error-port))
+              (exit 1)))))
+  (if (car *cli-apply-verified-patch-file*)
+      (let ((ok? (proof-apply-verified-patch-file (car *cli-apply-verified-patch-file*))))
+        (if (not ok?) (exit 1))))
+  (if (car *cli-safe-skeleton-args*)
+      (let* ((sa (car *cli-safe-skeleton-args*))
+             (ok? (verify-text-extract-skeleton-file (car sa) (cadr sa) (caddr sa))))
+        (exit (if ok? 0 1))))
+  (if (car *cli-verify-text-args*)
+      (let* ((va (car *cli-verify-text-args*))
+             (ok? (verify-text-compare-files (car va) (cadr va) (caddr va))))
+        (exit (if ok? 0 1))))
+  (if (car *cli-analyze-diff-args*)
+      (let* ((aa (car *cli-analyze-diff-args*))
+             (ok? (analyze-diff-files (car aa) (cadr aa) (caddr aa))))
         (exit (if ok? 0 1))))
 
   ;; 2. Lazy Output Redirection & Precompiled SBI Input Check

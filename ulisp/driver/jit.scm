@@ -15,6 +15,7 @@
 
 (define (display-string s) (display s))
 ;; NOTE: Standard equal?, list?, list-ref, cddddr, caadr, cdadr are provided by lib/*.scm.
+(define (equal? a b) (%eval-equal? a b))
 
 ;;; -----------------------------------------------------------------------
 ;;; 2. MLisp Meta-Tracer (Boxed Mutable Cells for AOT)

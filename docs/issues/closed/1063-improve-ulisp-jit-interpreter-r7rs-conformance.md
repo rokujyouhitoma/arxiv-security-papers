@@ -100,3 +100,4 @@ Target Branch: `feat/1063-improve-ulisp-jit-interpreter-r7rs-conformance`
 - [x] [test_r7rs_conformance_regressions.scm](../../../ulisp/tests/test_r7rs_conformance_regressions.scm) に `#67`, `#495`, `#716`, `#840`, `#298`〜`#344`, `#911`, `#732`, `#59`, `#751`, `#759` の恒久回帰テストを追加し全 4 モード PASS すること
 - [x] `make -C ulisp verify_zero_gauche lint_sexpr test_r7rs_jit_cng test_compile_and_go_interp test_unified_jit_toggle test_ieee754 test_char test_printer test_base_procedures test_stdlib check_scheme_no_diff` がエラー 0 件で PASS すること
 - [x] `docs/` および `ulisp/` 内の修正ドキュメントにおいて絶対パスリンクが 0 件、相対リンク切れが 0 件であること
+

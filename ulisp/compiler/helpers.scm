@@ -168,16 +168,6 @@
                ((>= i la) #t)
                ((equal? (vector-ref a i) (vector-ref b i)) (loop (+ i 1)))
                (else #f))))))
-    ((and (bytevector? a) (bytevector? b))
-     (let ((la (bytevector-length a))
-           (lb (bytevector-length b)))
-       (if (not (= la lb))
-           #f
-           (let loop ((i 0))
-             (cond
-               ((>= i la) #t)
-               ((= (bytevector-u8-ref a i) (bytevector-u8-ref b i)) (loop (+ i 1)))
-               (else #f))))))
     (else #f)))
 
 (define (assoc item ls)
