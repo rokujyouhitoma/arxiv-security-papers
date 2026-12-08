@@ -1988,3 +1988,54 @@
 
 (define (get-registered-peephole-verif-rules)
   (car *peephole-verif-rules*))
+
+;;; -----------------------------------------------------------------------
+;;; 7. Interpreter <-> LIR/ELF Trace Refinement Verifier (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define (%ref-field trace-rec key default)
+  (if (and (pair? trace-rec) (list? (cdr trace-rec)))
+      (let ((hit (assq key (cdr trace-rec))))
+        (if hit (cdr hit) default))
+      default))
+
+(define (axiom-verify-interpreter-refinement ref-trace impl-trace-or-val bitwidth)
+  ;; Compares high-level reference interpreter trace ('interp-trace ...)
+  ;; against low-level LIR VM / native ELF execution trace or result:
+  ;;   - impl-trace-or-val may be ('impl-trace (status . ok/error) (value . v) (events . es))
+  ;;     or a raw scalar value.
+  ;; Detects silent integer wraparound/truncation, error propagation divergence,
+  ;; and observable event sequence mismatch (AXIOM-REFINE-001).
+  (if (not (and (pair? ref-trace) (eq? (car ref-trace) 'interp-trace)))
+      (list 'rejected 'AXIOM-REFINE-001 (list 'malformed-ref-trace ref-trace))
+      (let* ((ref-status (%ref-field ref-trace 'status 'error))
+             (ref-val    (%ref-field ref-trace 'value #f))
+             (ref-evs    (%ref-field ref-trace 'events '()))
+             (is-impl-rec? (and (pair? impl-trace-or-val) (eq? (car impl-trace-or-val) 'impl-trace)))
+             (impl-status (if is-impl-rec? (%ref-field impl-trace-or-val 'status 'ok) 'ok))
+             (impl-val    (if is-impl-rec? (%ref-field impl-trace-or-val 'value #f) impl-trace-or-val))
+             (impl-evs    (if is-impl-rec? (%ref-field impl-trace-or-val 'events #f) #f))
+             (w (if (and (integer? bitwidth) (> bitwidth 0)) bitwidth 64))
+             (min-s (- 0 (lir-sem-pow2 (- w 1))))
+             (max-s (- (lir-sem-pow2 (- w 1)) 1)))
+        (cond
+          ((not (eq? ref-status impl-status))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'status-divergence ref-status impl-status ref-val impl-val)))
+          ((and (eq? ref-status 'ok)
+                (integer? ref-val)
+                (or (< ref-val min-s) (> ref-val max-s))
+                (integer? impl-val)
+                (= impl-val (lir-sem-sW w ref-val))
+                (not (= impl-val ref-val)))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'integer-wrap-truncation w ref-val impl-val)))
+          ((and (eq? ref-status 'ok) (not (equal? ref-val impl-val)))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'value-mismatch ref-val impl-val)))
+          ((and (list? impl-evs) (not (equal? ref-evs impl-evs)))
+           (list 'rejected 'AXIOM-REFINE-001
+                 (list 'trace-event-divergence ref-evs impl-evs)))
+          (else
+           (list 'refined 'RefinementOk
+                 (list 'bitwidth w 'value impl-val 'event-count (length ref-evs))))))))

@@ -196,3 +196,69 @@
               (cons 'fail-lbl fail-lbl)
               (cons 'frame recovered-frame)
               (cons 'blacklisted blacklisted?)))))
+
+;;; -----------------------------------------------------------------------
+;;; Snapshot -> Relational Equivalence Predicate Projection (Issue #1061)
+;;; -----------------------------------------------------------------------
+
+(define (%deopt-side-sym prefix sym)
+  (string->symbol (string-append prefix (symbol->string sym))))
+
+(define (%deopt-virtual-conjuncts v-name fields v-defs loc-sym acc depth)
+  (if (> depth *max-rematerialize-depth*)
+      #f
+      (let loop ((fs fields) (idx 0) (cur acc))
+        (if (null? fs)
+            cur
+            (let* ((f-expr (car fs))
+                   (sub-v (if (symbol? f-expr) (assq f-expr v-defs) #f)))
+              (if sub-v
+                  (let ((sub-res (%deopt-virtual-conjuncts f-expr (cddr sub-v) v-defs loc-sym cur (+ depth 1))))
+                    (if (not sub-res)
+                        #f
+                        (loop (cdr fs) (+ idx 1) sub-res)))
+                  (let* ((l-sym (string->symbol
+                                 (string-append "L."
+                                                (symbol->string v-name)
+                                                "."
+                                                (number->string idx))))
+                         (r-term (if (integer? f-expr)
+                                     f-expr
+                                     (if (symbol? f-expr)
+                                         (%deopt-side-sym "R." f-expr)
+                                         f-expr))))
+                    (loop (cdr fs)
+                          (+ idx 1)
+                          (cons (list '= l-sym r-term) cur)))))))))
+
+(define (deopt-snapshot->equiv-relation snapshot)
+  (if (not (and (pair? snapshot) (eq? (car snapshot) '%deopt-snapshot)))
+      #f
+      (let* ((frame-vars (snapshot-field snapshot '%frame-vars))
+             (v-defs (snapshot-field snapshot '%virtual-objects)))
+        (if (or (not (list? frame-vars)) (not (list? v-defs)))
+            #f
+            (let loop ((xs frame-vars) (acc '()))
+              (if (null? xs)
+                  (let ((ordered (reverse (cons '(mem-eq-outside-scratch? L.mem R.mem) acc))))
+                    (if (null? (cdr ordered))
+                        (car ordered)
+                        (cons 'and ordered)))
+                  (let ((b (car xs)))
+                    (if (not (and (pair? b) (symbol? (car b))))
+                        #f
+                        (let* ((var-sym (car b))
+                               (loc (cdr b))
+                               (vhit (if (symbol? loc) (assq loc v-defs) #f)))
+                          (if vhit
+                              (let ((vconjs (%deopt-virtual-conjuncts loc (cddr vhit) v-defs loc acc 0)))
+                                (if (not vconjs)
+                                    #f
+                                    (loop (cdr xs) vconjs)))
+                              (let ((r-term (cond
+                                              ((integer? loc) loc)
+                                              ((symbol? loc) (%deopt-side-sym "R." loc))
+                                              (else loc))))
+                                (loop (cdr xs)
+                                      (cons (list '= (%deopt-side-sym "L." var-sym) r-term)
+                                            acc)))))))))))))

@@ -131,6 +131,15 @@
   64
   '(%c-call %syscall)))
 
+(axiom-register-obs-spec!
+ (axiom-make-obs-spec
+  'reactive-actor-obs
+  '(%rax %rdx %xmm0 %ret x0)
+  '(%rbx %rbp %r12 %r13 %r14 %r15 %tmp2 %tmp3 %hp %hlim %env %fp)
+  '%rsp
+  256
+  '(%syscall %c-call %channel-send %channel-recv %yield)))
+
 ;;; -----------------------------------------------------------------------
 ;;; Scratch-Frame Memory Filtering (mem-eq-outside-scratch?)
 ;;; -----------------------------------------------------------------------
@@ -292,3 +301,33 @@
    spec-or-name st1 st2 frame-bytes norm-fn
    (lambda (a b) (equal? a b))
    reg-ref-fn mem-fn trace-fn))
+
+;;; -----------------------------------------------------------------------
+;;; Reactive / Non-Terminating Event Trace Prefix Verification (Issue #1061)
+;;; -----------------------------------------------------------------------
+
+(define (obs-spec-check-trace-prefix spec-or-name trace1 trace2 norm-fn)
+  (let ((spec (if (symbol? spec-or-name)
+                  (lookup-obs-spec spec-or-name)
+                  spec-or-name)))
+    (cond
+      ((and (symbol? spec-or-name) (not spec))
+       (list #f (list 'unknown-obs-spec spec-or-name)))
+      ((not (axiom-valid-obs-spec? spec))
+       (list #f (list 'invalid-obs-spec spec)))
+      ((or (not (list? trace1)) (not (list? trace2)))
+       (list #f (list 'invalid-trace-sequence trace1 trace2)))
+      (else
+       (let* ((ops (obs-spec-trace-ops spec))
+              (t1 (%obs-norm-trace-events trace1 ops norm-fn))
+              (t2 (%obs-norm-trace-events trace2 ops norm-fn)))
+         (let loop ((xs1 t1) (xs2 t2) (idx 0))
+           (cond
+             ((and (null? xs1) (null? xs2))
+              (list #t (list 'trace-prefix-ok idx)))
+             ((or (null? xs1) (null? xs2))
+              (list #f (list 'trace-length-mismatch (length t1) (length t2) t1 t2)))
+             ((not (equal? (car xs1) (car xs2)))
+              (list #f (list 'trace-prefix-mismatch idx (car xs1) (car xs2))))
+             (else
+              (loop (cdr xs1) (cdr xs2) (+ idx 1))))))))))

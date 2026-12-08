@@ -225,7 +225,9 @@
              (mp-c (%sim-clause fields 'matching-points))
              (lem-c (%sim-clause fields 'lemmas))
              (obs-c (%sim-clause fields 'obs-spec))
-             (reg-c (%sim-clause fields 'regions)))
+             (reg-c (%sim-clause fields 'regions))
+             (mode-c (%sim-clause fields 'mode))
+             (silent-c (%sim-clause fields 'max-silent-steps)))
         (if (or (not mp-c) (not obs-c) (not (pair? obs-c)) (not (null? (cdr obs-c))))
             #f
             (let* ((obs-name (car obs-c))
@@ -237,15 +239,27 @@
                                                       lem-c))
                                '()))
                    (regions (if reg-c (%sim-parse-regions reg-c) '()))
+                   (mode (if mode-c
+                             (if (and (= (length mode-c) 1) (memq (car mode-c) '(default trace-prefix)))
+                                 (car mode-c)
+                                 #f)
+                             'default))
+                   (max-silent (if silent-c
+                                   (if (and (= (length silent-c) 1) (integer? (car silent-c)) (> (car silent-c) 0))
+                                       (car silent-c)
+                                       #f)
+                                   64))
                    (pre-form (if (and pre-c (pair? pre-c)) (car pre-c) #t))
                    (pre-facts (%sim-extract-non-overlapping pre-form))
                    (target-fn (if (and fn-c (pair? fn-c)) (car fn-c) "anon")))
               (if (or (not (axiom-valid-obs-spec? spec))
                       (not mps)
                       (not lemmas)
-                      (not regions))
+                      (not regions)
+                      (not mode)
+                      (not max-silent))
                   #f
-                  (list '%equiv-proof-v2 target-fn pre-form mps lemmas spec pre-facts regions)))))))
+                  (list '%equiv-proof-v2 target-fn pre-form mps lemmas spec pre-facts regions mode max-silent)))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Relational State Initialization & Predicate Checking Between MPs
@@ -971,3 +985,233 @@
                              (if uncovered
                                  (list 'rejected 'uncovered-left-path (list (list lbl-L lbl-R) (list-ref uncovered 1)))
                                  (loop-mps (cdr cur-mps) (+ idx 1))))))))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; Non-Terminating TracePrefixSimulation Verifier (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define (axiom-verify-trace-prefix-simulation proof-form orig-insts opt-insts extra-unary-facts)
+  (let ((parsed (parse-equiv-proof-v2 proof-form)))
+    (cond
+      ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+       (list 'rejected 'forged-seal 'PROOF-CWE-807))
+      ((not parsed)
+       (list 'rejected 'malformed-equiv-proof proof-form))
+      ((not (car (axiom-check-precondition-sat (list-ref parsed 2))))
+       (list 'rejected 'vacuous-precondition (list-ref parsed 2)))
+      (else
+       (let* ((mps (list-ref parsed 3))
+              (lemmas (list-ref parsed 4))
+              (spec (list-ref parsed 5))
+              (pre-facts (list-ref parsed 6))
+              (max-silent (list-ref parsed 9))
+              (all-facts (append extra-unary-facts pre-facts))
+              (frame-bytes (obs-spec-scratch-frame-bytes spec))
+              (fuel-box (cons *proof-equiv-max-steps* '()))
+              (norm-fn (lambda (e) (equiv-norm-expr e lemmas all-facts fuel-box)))
+              (L-stops (map (lambda (x) (car x)) mps))
+              (R-stops (map (lambda (x) (cadr x)) mps)))
+         (let loop-mps ((cur-mps mps) (idx 0))
+           (if (null? cur-mps)
+               (let ((sealed (axiom-equiv-seal! *proof-seal-cap*
+                                                '(:trace-sim-verified :simulation-equiv :equiv-verified)
+                                                opt-insts)))
+                 (list 'proved *proof-seal-cap* 'TracePrefixSimulation sealed))
+               (let* ((mp (car cur-mps))
+                      (lbl-L (list-ref mp 0))
+                      (lbl-R (list-ref mp 1))
+                      (rel (list-ref mp 2))
+                      (states-pair (%sim-make-mp-states idx rel orig-insts opt-insts))
+                      (st0-L (car states-pair))
+                      (st0-R (cdr states-pair))
+                      (leaves-L (axiom-sym-exec-trace-bounded orig-insts lbl-L L-stops st0-L lemmas all-facts fuel-box max-silent))
+                      (leaves-R (axiom-sym-exec-trace-bounded opt-insts lbl-R R-stops st0-R lemmas all-facts fuel-box max-silent))
+                      (bad-L (let f ((xs leaves-L))
+                               (if (null? xs) #f
+                                   (if (not (eq? (caar xs) 'reached)) (car xs) (f (cdr xs))))))
+                      (bad-R (let f ((xs leaves-R))
+                               (if (null? xs) #f
+                                   (if (not (eq? (caar xs) 'reached)) (car xs) (f (cdr xs)))))))
+                 (cond
+                   ((and bad-L (memq (car bad-L) '(silent-spin-exceeded uncut-cycle)))
+                    (list 'rejected 'AXIOM-TRACE-001 (list 'silent-infinite-loop 'left (list lbl-L lbl-R) bad-L)))
+                   ((and bad-R (memq (car bad-R) '(silent-spin-exceeded uncut-cycle)))
+                    (list 'rejected 'AXIOM-TRACE-001 (list 'silent-infinite-loop 'right (list lbl-L lbl-R) bad-R)))
+                   (bad-L
+                    (list 'rejected (car bad-L) (list 'from-mp (list lbl-L lbl-R) 'left bad-L)))
+                   (bad-R
+                    (list 'rejected (car bad-R) (list 'from-mp (list lbl-L lbl-R) 'right bad-R)))
+                   (else
+                    (let* ((tagged-L (%sim-tag-origins leaves-L))
+                           (used-origins-box (cons '() '()))
+                           (r-res
+                            (let rloop ((rs leaves-R))
+                              (if (null? rs)
+                                  (list #t 'ok)
+                                  (let* ((rf (car rs))
+                                         (end-R (list-ref rf 1))
+                                         (pc-R (list-ref rf 2))
+                                         (st-R (list-ref rf 3))
+                                         (expected-end-L
+                                          (if (eq? end-R '%return)
+                                              '%return
+                                              (let ((target-mp (%sim-find-mp-by-right mps end-R)))
+                                                (if target-mp (car target-mp) #f)))))
+                                    (if (not expected-end-L)
+                                        (list #f (list 'unmatched-path (list lbl-L lbl-R) end-R))
+                                        (let ((match-entry
+                                               (let mloop ((ls tagged-L) (best #f))
+                                                 (if (null? ls)
+                                                     best
+                                                     (let* ((entry (car ls))
+                                                            (lf (cadr entry))
+                                                            (end-L (list-ref lf 1))
+                                                            (pc-L (list-ref lf 2)))
+                                                       (cond
+                                                         ((not (eq? end-L expected-end-L))
+                                                          (mloop (cdr ls) best))
+                                                         ((equal? pc-L pc-R) entry)
+                                                         ((or (%sim-pc-prefix? pc-L pc-R) (%sim-pc-prefix? pc-R pc-L))
+                                                          (mloop (cdr ls) (or best entry)))
+                                                         (else (mloop (cdr ls) best))))))))
+                                          (if (not match-entry)
+                                              (list #f (list 'unmatched-path (list lbl-L lbl-R) (list expected-end-L end-R)))
+                                              (let* ((orig-i (car match-entry))
+                                                     (match-L (cadr match-entry))
+                                                     (pc-L (list-ref match-L 2))
+                                                     (st-L (list-ref match-L 3))
+                                                     (assumps (append pc-L pc-R))
+                                                     (tp-chk (obs-spec-check-trace-prefix
+                                                              spec
+                                                              (%sym-state-trace st-L)
+                                                              (%sym-state-trace st-R)
+                                                              norm-fn)))
+                                                (set-car! used-origins-box (cons orig-i (car used-origins-box)))
+                                                (if (not (car tp-chk))
+                                                    (list #f (list 'trace-prefix-mismatch (list lbl-L lbl-R) (cadr tp-chk)))
+                                                    (if (eq? end-R '%return)
+                                                        (let* ((imp-fn (lambda (a b)
+                                                                         (axiom-check-implication assumps a b lemmas all-facts fuel-box)))
+                                                               (obs-r (obs-spec-check-states-with-eq
+                                                                       spec st-L st-R frame-bytes norm-fn imp-fn
+                                                                       %sym-reg-ref %sym-state-mem %sym-state-trace)))
+                                                          (if (car obs-r)
+                                                              (rloop (cdr rs))
+                                                              (list #f (list 'obs-mismatch (list lbl-L lbl-R) (cadr obs-r)))))
+                                                        (let* ((target-mp (%sim-find-mp mps expected-end-L end-R))
+                                                               (target-rel (list-ref target-mp 2))
+                                                               (rel-r (%sim-check-relation target-rel st-L st-R spec frame-bytes assumps lemmas all-facts fuel-box)))
+                                                          (if (car rel-r)
+                                                              (rloop (cdr rs))
+                                                              (list #f (list 'relation-failed
+                                                                             (list lbl-L lbl-R)
+                                                                             (list expected-end-L end-R)
+                                                                             (cadr rel-r))))))))))))))))
+                      (if (not (car r-res))
+                          (let ((tag (car (cadr r-res))))
+                            (if (memq tag '(trace-prefix-mismatch unmatched-path))
+                                (list 'rejected 'AXIOM-TRACE-001 (cadr r-res))
+                                (list 'rejected tag (cadr r-res))))
+                          (let ((uncovered (let uloop ((i 0))
+                                             (if (>= i (length leaves-L))
+                                                 #f
+                                                 (if (member i (car used-origins-box))
+                                                     (uloop (+ i 1))
+                                                     (list-ref leaves-L i))))))
+                            (if uncovered
+                                (list 'rejected 'AXIOM-TRACE-001 (list 'uncovered-left-trace (list lbl-L lbl-R) (list-ref uncovered 1)))
+                                (loop-mps (cdr cur-mps) (+ idx 1))))))))))))))))
+
+;;; -----------------------------------------------------------------------
+;;; JIT Speculative Guard Deopt Equivalence Verifier (Phase V4-4 / #1061)
+;;; -----------------------------------------------------------------------
+
+(define *jit-deopt-max-virtual-depth* 32)
+
+(define (%sim-snapshot-field snap tag)
+  (let ((hit (assq tag (cdr snap))))
+    (if hit (cadr hit) #f)))
+
+(define (%sim-snapshot-vobj-conjs v-name fields v-defs acc depth)
+  (if (> depth *jit-deopt-max-virtual-depth*)
+      #f
+      (let loop ((fs fields) (idx 0) (cur acc))
+        (if (null? fs)
+            cur
+            (let* ((f-expr (car fs))
+                   (sub (if (symbol? f-expr) (assq f-expr v-defs) #f)))
+              (if sub
+                  (let ((sr (%sim-snapshot-vobj-conjs f-expr (cddr sub) v-defs cur (+ depth 1))))
+                    (if (not sr) #f (loop (cdr fs) (+ idx 1) sr)))
+                  (let ((l-sym (string->symbol
+                                (string-append "L." (symbol->string v-name) "." (number->string idx))))
+                        (r-term (if (integer? f-expr)
+                                    f-expr
+                                    (if (symbol? f-expr)
+                                        (string->symbol (string-append "R." (symbol->string f-expr)))
+                                        #f))))
+                    (if (not r-term)
+                        #f
+                        (loop (cdr fs) (+ idx 1) (cons (list '= l-sym r-term) cur))))))))))
+
+(define (%sim-project-snapshot-rel snap)
+  (if (not (and (list? snap) (pair? snap) (eq? (car snap) '%deopt-snapshot)))
+      #f
+      (let ((fvars (%sim-snapshot-field snap '%frame-vars))
+            (vobjs (%sim-snapshot-field snap '%virtual-objects)))
+        (if (or (not (list? fvars)) (not (list? vobjs)))
+            #f
+            (let loop ((xs fvars) (acc '()))
+              (if (null? xs)
+                  (let ((ordered (reverse (cons '(mem-eq-outside-scratch? L.mem R.mem) acc))))
+                    (if (null? (cdr ordered))
+                        (car ordered)
+                        (cons 'and ordered)))
+                  (let ((b (car xs)))
+                    (if (not (and (pair? b) (symbol? (car b))))
+                        #f
+                        (let* ((vsym (car b))
+                               (loc (cdr b))
+                               (vhit (if (symbol? loc) (assq loc vobjs) #f)))
+                          (if vhit
+                              (let ((vc (%sim-snapshot-vobj-conjs loc (cddr vhit) vobjs acc 0)))
+                                (if (not vc) #f (loop (cdr xs) vc)))
+                              (let ((r-term (if (integer? loc)
+                                                loc
+                                                (if (symbol? loc)
+                                                    (string->symbol (string-append "R." (symbol->string loc)))
+                                                    #f))))
+                                (if (not r-term)
+                                    #f
+                                    (loop (cdr xs)
+                                          (cons (list '= (string->symbol (string-append "L." (symbol->string vsym))) r-term)
+                                                acc))))))))))))))
+
+(define (axiom-verify-jit-deopt-equivalence fn-name orig-insts opt-insts bailout-L bailout-R snap-or-rel obs-spec)
+  (cond
+    ((or (axiom-forged-ast? opt-insts) (not (proof-scan-for-forged-seal! opt-insts)))
+     (list 'rejected 'forged-seal 'PROOF-CWE-807))
+    ((not (and (axiom-cfg-has-label? orig-insts bailout-L)
+               (axiom-cfg-has-label? opt-insts bailout-R)))
+     (list 'rejected 'AXIOM-DEOPT-001 (list 'missing-bailout-label bailout-L bailout-R)))
+    (else
+     (let ((rel (if (and (pair? snap-or-rel) (eq? (car snap-or-rel) '%deopt-snapshot))
+                    (%sim-project-snapshot-rel snap-or-rel)
+                    (if (pair? snap-or-rel) snap-or-rel #f))))
+       (if (not rel)
+           (list 'rejected 'AXIOM-DEOPT-001 (list 'invalid-deopt-snapshot snap-or-rel))
+           (let* ((proof-form
+                   (list 'equiv-proof
+                         (list 'target-fn (if (symbol? fn-name) (symbol->string fn-name) fn-name))
+                         (list 'matching-points
+                               (list (list bailout-L bailout-R) (list 'relation rel)))
+                         (list 'obs-spec obs-spec)))
+                  (sim-res (axiom-verify-simulation proof-form orig-insts opt-insts '())))
+             (if (and (pair? sim-res) (eq? (car sim-res) 'proved) (axiom-seal-cap-valid? (cadr sim-res)))
+                 (list 'proved
+                       *proof-seal-cap*
+                       'DeoptEquiv
+                       (axiom-equiv-seal! *proof-seal-cap*
+                                          '(:deopt-verified :simulation-equiv :equiv-verified)
+                                          opt-insts))
+                 (list 'rejected 'AXIOM-DEOPT-001 sim-res))))))))

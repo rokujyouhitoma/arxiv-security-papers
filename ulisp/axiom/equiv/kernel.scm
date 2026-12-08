@@ -207,7 +207,13 @@
            (list 'rejected 'security-violation (cadr sec-res))
            (let* ((has-loop? (or (%equiv-has-backedge? orig-insts)
                                  (%equiv-has-backedge? opt-insts)))
+                  (trace-prefix-mode?
+                   (and (pair? cert)
+                        (eq? (car cert) 'equiv-proof)
+                        (let ((p (parse-equiv-proof-v2 cert)))
+                          (and p (eq? (list-ref p 8) 'trace-prefix)))))
                   (term-ok? (or (not has-loop?)
+                                trace-prefix-mode?
                                 (proof-fn-terminating-sealed? fn-name)
                                 (and (pair? cert) (memq (car cert) '(define-equiv-certificate equiv-proof))))))
              (if (not term-ok?)
@@ -216,6 +222,8 @@
                    (if (not (car meets-res))
                        (list 'rejected 'meets-failed (cadr meets-res))
                        (let ((eq-res (cond
+                                       (trace-prefix-mode?
+                                        (axiom-verify-trace-prefix-simulation cert orig-insts opt-insts unary-facts))
                                        ((and (pair? cert) (eq? (car cert) 'equiv-proof))
                                         (axiom-verify-simulation cert orig-insts opt-insts unary-facts))
                                        ((and (pair? cert) (eq? (car cert) 'define-equiv-certificate))
@@ -223,10 +231,13 @@
                                        (else
                                         (axiom-equiv-verify orig-insts opt-insts obs-spec-or-regs frame-bytes unary-facts)))))
                          (if (and (pair? eq-res) (eq? (car eq-res) 'proved) (eq? (cadr eq-res) *proof-seal-cap*))
-                             (let ((seal-attrs (if (eq? (caddr eq-res) 'CompositionalRegionEquiv)
-                                                   '(:total-equiv :compositional-regions :equiv-verified)
-                                                   '(:total-equiv :equiv-verified))))
-                               (list 'proved *proof-seal-cap* 'TotalEquiv
+                             (let ((seal-attrs (cond
+                                                 ((eq? (caddr eq-res) 'CompositionalRegionEquiv)
+                                                  '(:total-equiv :compositional-regions :equiv-verified))
+                                                 ((eq? (caddr eq-res) 'TracePrefixSimulation)
+                                                  '(:trace-sim-verified :simulation-equiv :equiv-verified))
+                                                 (else '(:total-equiv :equiv-verified)))))
+                               (list 'proved *proof-seal-cap* (if trace-prefix-mode? 'TracePrefixSimulation 'TotalEquiv)
                                      (axiom-equiv-seal! *proof-seal-cap* seal-attrs opt-insts)))
                              eq-res)))))))))))
 

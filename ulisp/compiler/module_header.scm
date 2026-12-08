@@ -1045,6 +1045,11 @@
   axiom-verify-region-coverage
   axiom-verify-region-frame
   axiom-verify-compositional-regions
+  obs-spec-check-trace-prefix
+  axiom-sym-exec-trace-bounded
+  axiom-verify-trace-prefix-simulation
+  axiom-verify-jit-deopt-equivalence
+  axiom-verify-interpreter-refinement
   proof-lean4-contains-sorry?
   proof-verify-equiv-file-audited)
 
