@@ -187,6 +187,23 @@
 (aot-check "jabberwocky macro-generated define + define-syntax"
            (= 42 (aot-mad-hatter)))
 
+;; 10. #1065: R7RS cond-expand pure-AOT parity checks
+(aot-check "#1065 cond-expand basic & boolean reqs"
+           (eq? 'ok
+                (cond-expand
+                  ((and r7rs ulisp exact-closed (not nonexistent) (or bad ulisp)) 'ok)
+                  (else 'fail))))
+(aot-check "#1065 cond-expand library clause"
+           (equal? '(#t #f)
+                   (list (cond-expand ((library (scheme base)) #t) (else #f))
+                         (cond-expand ((library (nonexistent scheme lib)) #t) (else #f)))))
+(aot-check "#1065 cond-expand nested with internal define"
+           (= 42
+              (let ()
+                (cond-expand
+                  (ulisp (define a 19) (define b 23) (+ a b))
+                  (else 0)))))
+
 (if (= *aot-fail-count* 0)
     'PASS
     'FAIL)

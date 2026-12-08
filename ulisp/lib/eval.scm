@@ -1620,6 +1620,7 @@
                          (%hyg-let-syntax . let-syntax)
                          (%hyg-letrec-syntax . letrec-syntax)
                          (%hyg-define-record-type . define-record-type)
+                         (%hyg-cond-expand . cond-expand)
                          (%hyg-delay . delay)
                          (%hyg-delay-force . delay-force)))))
     (if cell (cdr cell) #f)))
@@ -1726,6 +1727,68 @@
                            #f))))))
           (else #f)))))
 
+(define (%eval-cond-expand-req? req depth)
+  (if (> depth 64)
+      (error "cond-expand: maximum requirement nesting depth exceeded (CWE-400)" req)
+      (cond
+        ((symbol? req)
+         (if (memq req (features)) #t #f))
+        ((pair? req)
+         (let ((op (car req)))
+           (cond
+             ((eq? op 'and)
+              (if (not (list? (cdr req)))
+                  (error "cond-expand: malformed (and ...) requirement" req)
+                  (let loop ((rs (cdr req)))
+                    (cond
+                      ((null? rs) #t)
+                      ((%eval-cond-expand-req? (car rs) (+ depth 1))
+                       (loop (cdr rs)))
+                      (else #f)))))
+             ((eq? op 'or)
+              (if (not (list? (cdr req)))
+                  (error "cond-expand: malformed (or ...) requirement" req)
+                  (let loop ((rs (cdr req)))
+                    (cond
+                      ((null? rs) #f)
+                      ((%eval-cond-expand-req? (car rs) (+ depth 1))
+                       #t)
+                      (else (loop (cdr rs)))))))
+             ((eq? op 'not)
+              (if (not (and (pair? (cdr req)) (null? (cddr req))))
+                  (error "cond-expand: (not ...) expects exactly 1 requirement" req)
+                  (not (%eval-cond-expand-req? (cadr req) (+ depth 1)))))
+             ((eq? op 'library)
+              (if (not (and (pair? (cdr req)) (null? (cddr req)) (pair? (cadr req))))
+                  (error "cond-expand: malformed (library ...) requirement" req)
+                  (guard (ex (else #f))
+                    (if (%lookup-library-exports (cadr req)) #t #f))))
+             (else
+              (error "cond-expand: unknown feature requirement operator" req)))))
+        (else
+         (error "cond-expand: invalid feature requirement" req)))))
+
+(define (%eval-expand-cond-expand clauses)
+  (let loop ((cs clauses))
+    (cond
+      ((null? cs)
+       (error "cond-expand: no matching clause" clauses))
+      ((or (not (pair? cs)) (not (pair? (car cs))))
+       (error "cond-expand: malformed clause" cs))
+      (else
+       (let* ((cl (car cs))
+              (req (car cl))
+              (body (cdr cl)))
+         (cond
+           ((eq? req 'else)
+            (if (not (null? (cdr cs)))
+                (error "cond-expand: else must be last clause" clauses)
+                body))
+           ((%eval-cond-expand-req? req 0)
+            body)
+           (else
+            (loop (cdr cs)))))))))
+
 (define (%eval-body exprs lex-env dyn-env)
   (if (null? exprs)
       (if #f #f)
@@ -1734,7 +1797,7 @@
                 (and (pair? first)
                      (let ((h (or (and (symbol? (car first)) (%eval-unhyg-head (car first)))
                                   (car first))))
-                       (or (memq h '(define define-values define-syntax define-record-type))
+                       (or (memq h '(define define-values define-syntax define-record-type cond-expand))
                            (%eval-resolve-macro-call first lex-env dyn-env)))))
             (let* ((body-env (cons (cons '%eval-body-sentinel #f) lex-env))
                    (insert-local!
@@ -1766,6 +1829,13 @@
                              (if #f #f)
                              (loop rest #t))
                          (loop (append (cdr cur) rest) #t)))
+                    ((and allow-defs? (pair? cur) (eq? h 'cond-expand))
+                     (let ((matched (%eval-expand-cond-expand (cdr cur))))
+                       (if (null? matched)
+                           (if (null? rest)
+                               (if #f #f)
+                               (loop rest #t))
+                           (loop (append matched rest) #t))))
                     ((and allow-defs? (pair? cur) (eq? h 'define))
                      (let ((target (cadr cur)))
                        (if (pair? target)
@@ -2268,6 +2338,10 @@
                         (loop (cdr ps)))))
                 (cadr expr))))
 
+         ;; (cond-expand <ce-clause> ...)
+         ((eq? head 'cond-expand)
+          (%eval-sequence (%eval-expand-cond-expand (cdr expr)) lex-env dyn-env))
+
          ;; Procedure Application (or Macro)
          (else
           (let ((macro-trans (if (symbol? head) (%r7rs-env-find-macro dyn-env head) #f)))
@@ -2326,6 +2400,7 @@
     (let-syntax . %hyg-let-syntax)
     (letrec-syntax . %hyg-letrec-syntax)
     (define-record-type . %hyg-define-record-type)
+    (cond-expand . %hyg-cond-expand)
     (delay . %hyg-delay)
     (delay-force . %hyg-delay-force)))
 

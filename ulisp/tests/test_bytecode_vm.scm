@@ -117,4 +117,93 @@
            (step 5 0)))))
   (assert-eqv 'nested-non-escaping-callee 115 (mk-nested 20)))
 
+;; 8. R7RS §4.2.1 cond-expand (#1065)
+(assert-eqv 'cond-expand-basic 'yes
+  (cond-expand
+    (ulisp 'yes)
+    (else 'no)))
+
+(assert-eqv 'cond-expand-else 'fallback
+  (cond-expand
+    (no-such-scheme-feature 'bad)
+    (else 'fallback)))
+
+(assert-eqv 'cond-expand-boolean-logic #t
+  (cond-expand
+    ((and r7rs exact-closed little-endian (not no-such-feature) (or nope ulisp))
+     (cond-expand
+       ((and) (not (cond-expand ((or) #t) (else #f))))))
+    (else #f)))
+
+(assert-eqv 'cond-expand-library '(#t #f)
+  (list
+    (cond-expand ((library (scheme base)) #t) (else #f))
+    (cond-expand ((library (no such r7rs lib)) #t) (else #f))))
+
+(assert-eqv 'cond-expand-nested-define 45
+  (let ()
+    (cond-expand
+      (r7rs
+       (define ce-a 15)
+       (cond-expand
+         (ulisp (define ce-b 30) (+ ce-a ce-b))
+         (else 0)))
+      (else -1))))
+
+(cond-expand
+  (ulisp (define vm-cond-expand-top 77))
+  (else (define vm-cond-expand-top 0)))
+(assert-eqv 'cond-expand-top-define 77 vm-cond-expand-top)
+
+(assert-eqv 'cond-expand-empty-body #t
+  (begin
+    (cond-expand (ulisp))
+    #t))
+
+(assert-eqv 'cond-expand-via-eval 'eval-ok
+  (eval '(cond-expand
+           ((and r7rs ulisp (library (scheme base)))
+            (define eval-ce-x 20)
+            (if (= (+ eval-ce-x 1) 21) 'eval-ok 'eval-bad))
+           (else 'eval-fail))
+        (interaction-environment)))
+
+;; CWE-400 depth limit (> 64) & fail-closed validation on malformed/unmatched cond-expand
+(let loop ((n 0) (req 'ulisp))
+  (if (= n 70)
+      (assert-eqv 'cond-expand-cwe400-depth 'caught-depth
+        (guard (ex (else 'caught-depth))
+          (eval (list 'cond-expand (list req ''bad) '(else 'ok))
+                (interaction-environment))))
+      (loop (+ n 1) (list 'not req))))
+
+(assert-eqv 'cond-expand-unmatched-error 'caught-unmatched
+  (guard (ex (else 'caught-unmatched))
+    (eval '(cond-expand (nonexistent-feature-xyz 'bad))
+          (interaction-environment))))
+
+(assert-eqv 'cond-expand-malformed-lib-error 'caught-malformed
+  (guard (ex (else 'caught-malformed))
+    (eval '(cond-expand ((library) 'bad) (else 'ok))
+          (interaction-environment))))
+
+(eval '(cond-expand
+         (ulisp
+          (define eval-ce-top-a 11)
+          (define eval-ce-top-b 22))
+         (else (define eval-ce-top-a 0) (define eval-ce-top-b 0)))
+      (interaction-environment))
+(assert-eqv 'cond-expand-via-eval-top-defines 33
+  (eval '(+ eval-ce-top-a eval-ce-top-b) (interaction-environment)))
+
+(assert-eqv 'cond-expand-else-not-last-error 'caught-else-pos
+  (guard (ex (else 'caught-else-pos))
+    (eval '(cond-expand (else 'bad) (ulisp 'ok))
+          (interaction-environment))))
+
+(assert-eqv 'cond-expand-malformed-not-error 'caught-not-arity
+  (guard (ex (else 'caught-not-arity))
+    (eval '(cond-expand ((not r7rs ulisp) 'bad) (else 'ok))
+          (interaction-environment))))
+
 'PASS

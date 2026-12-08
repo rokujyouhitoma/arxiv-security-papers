@@ -136,6 +136,29 @@
                            (c 'talk2)
                            (reverse path))))))
 
+;; 11. #1065: R7RS cond-expand across all 4 interpreter modes (incl. ulisp-vm)
+(reg-check "#1065 cond-expand basic & boolean reqs"
+           (eq? 'ok
+                (cond-expand
+                  ((and r7rs ulisp exact-closed (not nonexistent) (or bad ulisp)) 'ok)
+                  (else 'fail))))
+(reg-check "#1065 cond-expand library clause"
+           (equal? '(#t #f)
+                   (list (cond-expand ((library (scheme base)) #t) (else #f))
+                         (cond-expand ((library (nonexistent scheme lib)) #t) (else #f)))))
+(reg-check "#1065 cond-expand nested with internal define"
+           (= 42
+              (let ()
+                (cond-expand
+                  (ulisp (define a 19) (define b 23) (+ a b))
+                  (else 0)))))
+(reg-check "#1065 cond-expand via eval"
+           (eq? 'eval-ok
+                (eval '(cond-expand
+                         ((and r7rs (library (scheme base))) 'eval-ok)
+                         (else 'eval-bad))
+                      (interaction-environment))))
+
 (if (= *reg-fail-count* 0)
     'PASS
     'FAIL)

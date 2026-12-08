@@ -148,6 +148,9 @@
             (list (list 'letrec* (reverse defs) '(if #f #f))))
         (let ((head-form (car xs)))
           (cond
+            ((and (pair? head-form) (eq? (car head-form) 'cond-expand))
+             (let ((matched (%eval-expand-cond-expand (cdr head-form))))
+               (loop (append (%vm-flatten-leading-begins matched) (cdr xs)) defs)))
             ((and (pair? head-form) (eq? (car head-form) 'define))
              (let ((tgt (cadr head-form)))
                (cond
@@ -891,6 +894,9 @@
                                           (list 'lambda '() prod)
                                           (cons 'lambda (cons formals cont-body)))
                                     lex tail? glob-env)))))
+
+         ((eq? head 'cond-expand)
+          (%vm-compile-seq cs (%eval-expand-cond-expand (cdr expr)) lex tail? glob-env))
 
          ((eq? head 'import)
           (%vm-emit-const! cs (if #f #f)))
