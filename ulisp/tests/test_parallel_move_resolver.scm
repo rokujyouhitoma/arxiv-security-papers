@@ -121,7 +121,7 @@
         '((%r10 . %r11) (%r11 . %r10))
         *lir-pmov-gpr-scratch-pool* *lir-pmov-fpr-scratch-pool* #f)))
   (assert-true "2.1b scratch selected is neither %r10 nor %r11 nor %r12 nor %rsp"
-               (let ((tmp (caar plan-r10-r11)))
+               (let ((tmp (lir-pmov-canon-exact-reg (caar plan-r10-r11))))
                  (and (not (memq tmp '(%r10 %r11 %r12 %rsp)))
                       (eq? tmp '%rax)))))
 
@@ -143,7 +143,7 @@
         '((%xmm0 . %xmm1) (%xmm1 . %xmm2) (%xmm2 . %xmm0))
         *lir-pmov-gpr-scratch-pool* *lir-pmov-fpr-scratch-pool* #f)))
   (assert-true "2.4b FPR cycle uses %xmm15 scratch"
-               (eq? (caar plan-fpr) '%xmm15)))
+               (eq? (lir-pmov-canon-exact-reg (caar plan-fpr)) '%xmm15)))
 
 (pmov-verify-and-check-min!
  "2.5 mixed GPR + FPR + stack parallel moves"

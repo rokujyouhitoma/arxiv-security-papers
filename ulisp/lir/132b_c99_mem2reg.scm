@@ -634,7 +634,10 @@
                  (not (integer? (caddr inst)))
                  (memq '%arg3 regs))
             (and (memq op '(%return))
-                 (memq '%ret regs))
+                 (or (memq '%ret regs)
+                     (memq '%arg2 regs)
+                     (memq '%f0 regs)
+                     (memq '%f1 regs)))
             (let loop ((rs regs))
               (if (null? rs)
                   #f

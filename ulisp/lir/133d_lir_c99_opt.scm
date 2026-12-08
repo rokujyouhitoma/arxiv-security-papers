@@ -1890,10 +1890,11 @@
           (lir-body-scheme-lir? body)
           (lir-has-nested-blocks? body))
       body
-      (let ((escaped-ivs (lir-collect-escaped-stack-ivs body)))
-        (if (eq? escaped-ivs 'all)
+      (let ((escaped-ivs (lir-collect-escaped-stack-ivs body))
+            (arg-ivs (lir-collect-call-arg-ivs body)))
+        (if (or (eq? escaped-ivs 'all) (eq? arg-ivs 'all))
             body
-            (let* ((unsafe-ivs (lir-iv-union escaped-ivs (lir-collect-prologue-cs-ivs body)))
+            (let* ((unsafe-ivs (lir-iv-union (lir-iv-union escaped-ivs (lir-collect-prologue-cs-ivs body)) arg-ivs))
                    (writes-box (cons '() '()))
                    (entry-writes-box (cons '() '()))
                    (plain-offs-box (cons '() '()))

@@ -299,7 +299,10 @@
                      (cond
                        ;; End of function where reg is non-return caller-saved scratch
                        ((memq op '(%return %ret))
-                        (if (memq reg '(%arg3 %arg2 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1)) #t #f))
+                        (if (or (memq reg '(%arg3 %arg1 %arg0 %arg4 %arg5 %tmp0 %tmp1))
+                                (and (eq? reg '%arg2) (lir-body-scheme-lir? '())))
+                            #t
+                            #f))
                        ((and (> depth 0) (eq? op '%label))
                         (loop (cdr xs)))
                        ;; Call instruction in C99 mode: clobbers caller-saved scratch GPRs not passed as arguments
