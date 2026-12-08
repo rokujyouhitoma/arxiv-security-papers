@@ -209,7 +209,7 @@
       (else #f))))
 
 (define (x86-asm-word-char? ch)
-  (or (char-alphabetic? ch) (char-numeric? ch) (char=? ch #\_)))
+  (or (char-alphabetic? ch) (%compiler-char-numeric? ch) (char=? ch #\_)))
 
 (define (x86-raw-asm-mentions-reg? s r64)
   (let ((n (string-length s)))

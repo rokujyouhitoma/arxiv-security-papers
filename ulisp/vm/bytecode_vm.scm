@@ -122,8 +122,8 @@
                (case-lambda
                  ((k) (make-vector k #f))
                  ((k fill) (make-vector k fill)))
-               (lambda (s) (string-length s))
-               (lambda (s i) (string-ref s i))
+               (lambda (s) (%utf8-string-length s))
+               (lambda (s i) (%utf8-string-ref s i))
                (lambda (s i c) (string-set! s i c))
                (lambda (bv) (bytevector-length bv))
                (lambda (bv i) (bytevector-u8-ref bv i))
@@ -137,7 +137,7 @@
                (lambda (x) (string? x))
                (lambda (x) (vector? x))
                (lambda (x) (char? x))
-               (lambda (x) (procedure? x)))))
+               (lambda (x) (or (procedure? x) (vm-closure? x))))))
         (vector-set! *vm-prim-procs-box* 0 tbl)
         tbl)))
 

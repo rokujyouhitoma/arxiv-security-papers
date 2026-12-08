@@ -56,7 +56,7 @@
   (cond
     ((not (pair? x)) #f)
     ((eq? (car x) 'quote) #f)
-    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type))
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type call/cc call-with-current-continuation))
      #t)
     ((and (symbol? (car x)) glob-env (%r7rs-env-find-macro glob-env (car x)))
      #t)

@@ -1051,14 +1051,17 @@
                       (sync (cdr bs)))))
               (eval expr senv))))
          (_seed (cng-seed-r7rs-core! sess)))
+    (set-car! *cng-ssot-session-sticky* #f)
     (cng-set-ssot-fallback-hook! fallback-fn)
     (let* ((res (guard (ex (else
+                            (set-car! *cng-ssot-session-sticky* #f)
                             (cng-set-ssot-fallback-hook! #f)
                             (cng-close-session! sess)
                             (raise ex)))
                   (cng-eval-program! sess flat-forms)))
            (err? (case-a-error? res))
            (stats (cng-session-stats sess)))
+      (set-car! *cng-ssot-session-sticky* #f)
       (cng-set-ssot-fallback-hook! #f)
       (if (not quiet?)
           (begin

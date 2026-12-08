@@ -23,6 +23,42 @@
 (define *cng-host-export-map* (cons #f '()))
 (define *cng-host-heap-hooks* (cons #f '()))
 (define *cng-ssot-fallback-hook* (cons #f '()))
+(define *cng-ssot-session-sticky* (cons #f '()))
+
+(define *cng-ssot-fallback-syms*
+  '(define-syntax let-syntax letrec-syntax syntax-rules
+    define-values define-record-type
+    delay delay-force force case-lambda
+    zero? / numerator denominator
+    string-copy! utf8->string string->utf8 string-ref string-length
+    raise raise-continuable with-exception-handler file-error? guard))
+
+(define (%cng-quoted-requires-ssot? x)
+  (cond
+    ((or (vector? x) (flonum? x) (ratnum? x) (compnum? x)) #t)
+    ((pair? x) (or (%cng-quoted-requires-ssot? (car x)) (%cng-quoted-requires-ssot? (cdr x))))
+    (else #f)))
+
+(define (%cng-requires-ssot-fallback? x)
+  (cond
+    ((or (vector? x) (flonum? x) (ratnum? x) (compnum? x)) #t)
+    ((symbol? x) (if (memq x *cng-ssot-fallback-syms*) #t #f))
+    ((pair? x)
+     (cond
+       ((eq? (car x) 'quote) (%cng-quoted-requires-ssot? (cdr x)))
+       ((and (memq (car x) '(let let* letrec letrec*))
+             (pair? (cdr x))
+             (list? (cadr x))
+             (let loop ((bs (cadr x)))
+               (and (pair? bs)
+                    (or (and (pair? (car bs))
+                             (memq (caar bs) '(=> else)))
+                        (loop (cdr bs))))))
+        #t)
+       (else
+        (or (%cng-requires-ssot-fallback? (car x))
+            (%cng-requires-ssot-fallback? (cdr x))))))
+    (else #f)))
 
 (define (cng-set-ssot-fallback-hook! fn)
   (set-car! *cng-ssot-fallback-hook* fn))
@@ -68,6 +104,7 @@
 ;; Session record (tagged list with boxed mutable cells for ULisp AOT safety):
 ;; (%cng-session r7rs-env cache-box hits-box misses-box bytes-box heap-box fenv)
 (define (cng-make-session)
+  (set-car! *cng-ssot-session-sticky* #f)
   (let ((renv (case-a-make-r7rs-env '() #t 'cng-repl))
         (fenv (make-frontend-env 'dynamic-incremental)))
     (frontend-env-set-r7rs-env! fenv renv)
@@ -509,6 +546,16 @@
                           (frontend-env-add-import! fenv (car isets))
                           (iloop (cdr isets))))))
               (%cng-make-stats #t #f 0 'none #f #f))
+        (if (and (car *cng-native-exec-enabled*)
+                 (procedure? (car *cng-ssot-fallback-hook*))
+                 (or (car *cng-ssot-session-sticky*)
+                     (%cng-requires-ssot-fallback? expr)))
+            (begin
+              (if (and (pair? expr)
+                       (memq (car expr) '(define define-syntax set! define-values define-record-type)))
+                  (set-car! *cng-ssot-session-sticky* #t))
+              (%cng-make-stats (%cng-invoke-ssot-fallback! session expr (case-a-r7rs-env->alist r7rs-env))
+                               #f 0 'ssot-fallback #f #f))
         (if (and (pair? expr)
                  (if (car *cng-native-exec-enabled*)
                      (memq (car expr) '(define define-syntax set! define-values define-record-type))
@@ -650,7 +697,7 @@
                                     (set-car! (%cng-session-bytes-box session)
                                               (+ (car (%cng-session-bytes-box session)) code-len))
                                     (%cng-cache-insert! session cache-key compiled)
-                                    (%cng-make-stats val #f code-len (jit-buffer-status jit-buf) vm-lir text-bv))))))))))))))
+                                    (%cng-make-stats val #f code-len (jit-buffer-status jit-buf) vm-lir text-bv)))))))))))))))
 
 (define (cng-eval! session expr . opt-opts)
   (let* ((opts (if (pair? opt-opts) (car opt-opts) '()))

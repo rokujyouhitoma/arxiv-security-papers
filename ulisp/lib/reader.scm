@@ -174,11 +174,11 @@
                         #f
                         (cond
                           ((and (= ipart 0) (= fpart-all 0))
-                           (cons 'inexact-real 0))
+                           (cons (if neg? 'inexact-neg-zero 'inexact-real) 0))
                           ((> exp-val 308)
                            (cons 'inexact-inf (if neg? -inf.0 +inf.0)))
                           ((< exp-val -15)
-                           (cons 'inexact-real 0))
+                           (cons (if neg? 'inexact-neg-zero 'inexact-real) 0))
                           ((>= exp-val eff-flen)
                            (let* ((fscale (%int-expt 10 eff-flen))
                                   (mant (+ (* ipart fscale) fpart))
@@ -203,11 +203,11 @@
                         #f
                         (cond
                           ((= ipart 0)
-                           (cons 'inexact-real 0))
+                           (cons (if neg? 'inexact-neg-zero 'inexact-real) 0))
                           ((> exp-val 308)
                            (cons 'inexact-inf (if neg? -inf.0 +inf.0)))
                           ((< exp-val -15)
-                           (cons 'inexact-real 0))
+                           (cons (if neg? 'inexact-neg-zero 'inexact-real) 0))
                           (else
                            (let* ((scaled-rat
                                    (cond
@@ -245,12 +245,16 @@
                (let ((dec-res (%parse-decimal-or-exp-range str start end)))
                  (if (not dec-res)
                      #f
-                     (if (eq? (car dec-res) 'inexact-inf)
-                         (if (eq? exactness-pref 'exact) #f (cdr dec-res))
-                         (let ((exact-rat (cdr dec-res)))
-                           (if (eq? exactness-pref 'exact)
-                               exact-rat
-                               (inexact exact-rat))))))
+                     (cond
+                       ((eq? (car dec-res) 'inexact-inf)
+                        (if (eq? exactness-pref 'exact) #f (cdr dec-res)))
+                       ((eq? (car dec-res) 'inexact-neg-zero)
+                        (if (eq? exactness-pref 'exact) 0 (make-flonum-micros 'neg-zero)))
+                       (else
+                        (let ((exact-rat (cdr dec-res)))
+                          (if (eq? exactness-pref 'exact)
+                              exact-rat
+                              (inexact exact-rat)))))))
                (let ((ival (%parse-signed-int-range str start end radix)))
                  (if (not ival)
                      #f

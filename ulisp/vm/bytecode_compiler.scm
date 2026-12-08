@@ -23,17 +23,20 @@
          (pc-box (vector-ref cs 2))
          (vec (car vec-box))
          (pc (car pc-box))
-         (cap (vector-length vec)))
-    (if (>= pc cap)
-        (let* ((new-cap (* cap 2))
-               (new-vec (make-vector new-cap 0)))
-          (let loop ((i 0))
-            (if (< i cap)
-                (begin
-                  (vector-set! new-vec i (vector-ref vec i))
-                  (loop (+ i 1)))))
-          (set-car! vec-box new-vec)))
-    (vector-set! (car vec-box) pc val)
+         (cap (vector-length vec))
+         (target-vec
+          (if (< pc cap)
+              vec
+              (let* ((new-cap (* cap 2))
+                     (new-vec (make-vector new-cap 0)))
+                (let loop ((i 0))
+                  (if (< i cap)
+                      (begin
+                        (vector-set! new-vec i (vector-ref vec i))
+                        (loop (+ i 1)))))
+                (set-car! vec-box new-vec)
+                new-vec))))
+    (vector-set! target-vec pc val)
     (set-car! pc-box (+ pc 1))
     pc))
 

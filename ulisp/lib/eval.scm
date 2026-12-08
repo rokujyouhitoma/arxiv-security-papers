@@ -1033,8 +1033,8 @@
     (cons 'string? (lambda (x) (string? x)))
     (cons 'make-string %eval-make-string)
     (cons 'string %eval-string)
-    (cons 'string-length (lambda (s) (string-length s)))
-    (cons 'string-ref (lambda (s i) (string-ref s i)))
+    (cons 'string-length (lambda (s) (%utf8-string-length s)))
+    (cons 'string-ref (lambda (s i) (%utf8-string-ref s i)))
     (cons 'string-set! (lambda (s i c) (string-set! s i c)))
     (cons 'string=? %eval-string=?)
     (cons 'string<? %eval-string<?)
@@ -2183,7 +2183,11 @@
                     (lambda () (if #f #f))
                     (lambda () (%eval-sequence body lex-env dyn-env))
                     (lambda ()
-                      (for-each (lambda (p v) (p v)) params old-vals)))))))
+                      (let restore ((ps params) (vs old-vals))
+                        (if (and (pair? ps) (pair? vs))
+                            (begin
+                              ((car ps) (car vs))
+                              (restore (cdr ps) (cdr vs)))))))))))
 
          ;; (guard (var cond-clause ...) body ...)
          ((eq? head 'guard)

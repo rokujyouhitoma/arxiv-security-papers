@@ -220,6 +220,46 @@
                 (loop (cdr nodes) (+ next-id 1) (cons (cons node next-id) label-map))
                 (loop (cdr nodes) next-id label-map)))))))
 
+;; Cycle-only DFS scanner for port-write (R7RS §6.13.3: datum labels for cycles only)
+(define (%printer-scan-cycles-dfs val visiting visited-box cycles-box order-box)
+  (if (or (pair? val) (vector? val))
+      (cond
+        ((%printer-memq val visiting)
+         (if (not (%printer-memq val (car cycles-box)))
+             (set-car! cycles-box (cons val (car cycles-box)))))
+        ((%printer-memq val (car visited-box))
+         #f)
+        (else
+         (let ((next-visiting (cons val visiting)))
+           (set-car! order-box (cons val (car order-box)))
+           (if (pair? val)
+               (begin
+                 (%printer-scan-cycles-dfs (car val) next-visiting visited-box cycles-box order-box)
+                 (%printer-scan-cycles-dfs (cdr val) next-visiting visited-box cycles-box order-box))
+               (let ((len (vector-length val)))
+                 (let loop ((i 0))
+                   (if (< i len)
+                       (begin
+                         (%printer-scan-cycles-dfs (vector-ref val i) next-visiting visited-box cycles-box order-box)
+                         (loop (+ i 1))))))))
+         (set-car! visited-box (cons val (car visited-box)))))))
+
+(define (%printer-build-cycle-label-map val)
+  (let ((visited-box (cons '() '()))
+        (cycles-box (cons '() '()))
+        (order-box (cons '() '())))
+    (%printer-scan-cycles-dfs val '() visited-box cycles-box order-box)
+    (let ((cycles (car cycles-box)))
+      (if (null? cycles)
+          '()
+          (let loop ((nodes (reverse (car order-box))) (next-id 1) (label-map '()))
+            (if (null? nodes)
+                label-map
+                (let ((node (car nodes)))
+                  (if (%printer-memq node cycles)
+                      (loop (cdr nodes) (+ next-id 1) (cons (cons node next-id) label-map))
+                      (loop (cdr nodes) next-id label-map)))))))))
+
 ;; Pass 2: Print node with datum label resolution
 (define (%port-write-shared-node val p label-map defined-box)
   (let ((label-entry (%printer-assq val label-map)))
@@ -320,9 +360,11 @@
          (defined-box (cons '() '())))
     (%port-write-shared-node val p label-map defined-box)))
 
-;; port-write is alias to port-write-shared for cycle safety (R7RS §6.13.3)
+;; port-write emits datum labels only for cyclic references (R7RS §6.13.3)
 (define (port-write val p)
-  (port-write-shared val p))
+  (let* ((label-map (%printer-build-cycle-label-map val))
+         (defined-box (cons '() '())))
+    (%port-write-shared-node val p label-map defined-box)))
 
 ;;; -----------------------------------------------------------------------
 ;;; §6.13.3 First-class Procedural Wrappers (R7RS Standard case-lambda Procedures)
@@ -340,8 +382,8 @@
 
 (define write
   (case-lambda
-    ((val) (port-write-shared val (current-output-port)))
-    ((val p) (port-write-shared val p))))
+    ((val) (port-write val (current-output-port)))
+    ((val p) (port-write val p))))
 
 (define display
   (case-lambda

@@ -2783,11 +2783,17 @@ test_bytecode_vm: bin/ulisp-vm vm/bytecode_isa.scm tests/test_bytecode_vm.scm te
 		echo "PASS: Fuel limit cleanly halted infinite loop (CWE-400)"; \
 	fi
 
-test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng
-	$(PYTHON) tests/run_r7rs_jit_cng.py
+test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
+	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm --include-no-jit --strict
+	@echo "=== Running Issue #1063 Regression Suite Across All 4 Interpreter Modes ==="
+	@for cmd in "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q" "./bin/ulisp-vm -q"; do \
+		out=$$($$cmd tests/test_r7rs_conformance_regressions.scm | tail -n 1); \
+		test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
+		echo "  [PASS] $$cmd -> PASS"; \
+	done
 
 test_r7rs_vm_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
-	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm
+	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm --strict
 
 run_jit: bin/ulisp-jit
 	@echo "=== [1/2] Verifying ulisp-jit JIT Loop Execution ==="

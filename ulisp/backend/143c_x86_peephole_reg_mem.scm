@@ -887,7 +887,7 @@
                                                  ((= num 0) 0)
                                                  (else 'unsafe))
                                                'unsafe)))
-                                        ((char-numeric? (string-ref s q))
+                                        ((%compiler-char-numeric? (string-ref s q))
                                          (close (+ q 1)))
                                         (else 'unsafe))))))
                             'unsafe)))))))

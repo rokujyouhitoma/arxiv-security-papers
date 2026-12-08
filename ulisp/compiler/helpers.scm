@@ -15,12 +15,10 @@
   (if (file-input-port? p)
       (car (caddr (cddddr p)))
       1))
-(define (port-read-line p)
-  (read-line p))
 
 (define (fixnum->char n) (integer->char n))
 (define (char->fixnum c) (char->integer c))
-(define (char-numeric? c) (let ((n (char->integer c))) (and (>= n 48) (<= n 57))))
+(define (%compiler-char-numeric? c) (let ((n (char->integer c))) (and (>= n 48) (<= n 57))))
 (define (abs x) (if (< x 0) (- 0 x) x))
 (define (safe-car x) (if (pair? x) (car x) '()))
 (define (safe-cdr x) (if (pair? x) (cdr x) '()))
@@ -169,6 +167,16 @@
              (cond
                ((>= i la) #t)
                ((equal? (vector-ref a i) (vector-ref b i)) (loop (+ i 1)))
+               (else #f))))))
+    ((and (bytevector? a) (bytevector? b))
+     (let ((la (bytevector-length a))
+           (lb (bytevector-length b)))
+       (if (not (= la lb))
+           #f
+           (let loop ((i 0))
+             (cond
+               ((>= i la) #t)
+               ((= (bytevector-u8-ref a i) (bytevector-u8-ref b i)) (loop (+ i 1)))
                (else #f))))))
     (else #f)))
 

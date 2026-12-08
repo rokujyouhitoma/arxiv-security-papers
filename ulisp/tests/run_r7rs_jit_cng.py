@@ -202,7 +202,16 @@ def extract_top_level_forms(src: str) -> list[SExprItem]:
     return items
 
 
-def rewrite_test_item(item: SExprItem) -> str | None:
+def _is_bare_symbol(expr: str) -> bool:
+    s = expr.strip()
+    if not s or s[0] in ("(", "'", "`", '"', "#"):
+        return False
+    if any(ch.isspace() for ch in s):
+        return False
+    return s[0] not in "0123456789+-"
+
+
+def rewrite_test_item(item: SExprItem, prev_expr: str | None = None) -> str | None:
     """Rewrite (test ...) / (test-assert ...) into standalone boolean/PASS-FAIL expression."""
     elems = split_list_elements(item.raw)
     if item.head == "test":
@@ -212,7 +221,10 @@ def rewrite_test_item(item: SExprItem) -> str | None:
             expected, expr = elems[2], elems[3]
         else:
             return None
-        return f"(if (equal? {expr} {expected}) 'PASS 'FAIL)"
+        core = f"(if (equal? {expr} {expected}) 'PASS 'FAIL)"
+        if prev_expr is not None and _is_bare_symbol(expr):
+            return f"(begin {prev_expr} {core})"
+        return core
     if item.head == "test-assert":
         if len(elems) == 2:
             expr = elems[1]
@@ -270,6 +282,7 @@ def prepare_jobs(binary: str, items: list[SExprItem], def_timeout: float) -> lis
     section_defs: list[str] = []
     defined_macros: set[str] = set()
     cur_section = ""
+    prev_test_expr: str | None = None
     test_idx = 0
 
     for item in items:
@@ -279,6 +292,7 @@ def prepare_jobs(binary: str, items: list[SExprItem], def_timeout: float) -> lis
             cur_section = item.section
             section_defs = []
             defined_macros = set()
+            prev_test_expr = None
         if item.head == "define-syntax":
             elems = split_list_elements(item.raw)
             if len(elems) >= 2:
@@ -286,22 +300,32 @@ def prepare_jobs(binary: str, items: list[SExprItem], def_timeout: float) -> lis
             st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
             if st == "PASS":
                 section_defs.append(item.raw)
+            prev_test_expr = None
             continue
         if item.head == "define-record-type" or item.head in defined_macros:
             st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
             if st == "PASS":
                 section_defs.append(item.raw)
+            prev_test_expr = None
             continue
-        if item.head == "define":
-            if any(k in item.raw for k in ("test-read-error", "test-write-syntax", "test-numeric-syntax", "test-precision")):
+        if item.head in ("define", "set!"):
+            if item.head == "define" and any(
+                k in item.raw for k in ("test-read-error", "test-write-syntax", "test-numeric-syntax", "test-precision")
+            ):
                 continue
             st, _ = run_engine_expr(binary, section_defs, item.raw + "\n'PASS", def_timeout)
             if st == "PASS":
                 section_defs.append(item.raw)
+            prev_test_expr = None
             continue
-        rewritten = rewrite_test_item(item)
+        rewritten = rewrite_test_item(item, prev_test_expr)
         if rewritten is not None:
             jobs.append((test_idx, item.section, list(section_defs), rewritten))
+            elems = split_list_elements(item.raw)
+            if item.head == "test":
+                prev_test_expr = elems[2] if len(elems) == 3 else (elems[3] if len(elems) >= 4 else None)
+            elif item.head == "test-assert":
+                prev_test_expr = elems[1] if len(elems) == 2 else (elems[2] if len(elems) >= 3 else None)
             test_idx += 1
     return jobs
 
@@ -333,6 +357,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="R7RS conformance runner for ulisp-jit, ulisp-cng, and ulisp-vm.")
     parser.add_argument("--include-vm", action="store_true", help="Also benchmark and compare bin/ulisp-vm.")
     parser.add_argument("--include-no-jit", action="store_true", help="Also evaluate bin/ulisp-jit --no-jit.")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if any evaluated engine has FAIL > 0, ERROR > 0, or TIMEOUT > 0.",
+    )
     args = parser.parse_args()
 
     req_bins = [JIT_BIN, CNG_BIN] + ([VM_BIN] if args.include_vm else [])
@@ -418,6 +447,10 @@ def main() -> int:
             print(f"{sec[:42]:<42} {js.get('PASS', 0):>4}/{j_tot:<7} {cs.get('PASS', 0):>4}/{c_tot:<7}")
 
     if any(r["stats"]["PASS"] == 0 for r in results):
+        return 1
+    if args.strict and any(
+        r["stats"]["FAIL"] > 0 or r["stats"]["ERROR"] > 0 or r["stats"]["TIMEOUT"] > 0 for r in results
+    ):
         return 1
     return 0
 
