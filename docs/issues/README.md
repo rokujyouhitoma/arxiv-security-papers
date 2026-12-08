@@ -8,6 +8,7 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
+| **1064** | ULisp AOT コンパイラ本体 R7RS 準拠率計測 ＆ ネイティブ完全準拠ロードマップ策定（フォールバック無し AOT 計測・エイリアシング修正・`/`/`zero?`・マクロ衛生・IEEE-754/UTF-8 移行） | Feature | New | [1064-improve-ulisp-aot-compiler-r7rs-conformance.md](1064-improve-ulisp-aot-compiler-r7rs-conformance.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
