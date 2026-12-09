@@ -13,6 +13,14 @@
 ;;; 1. Standard Pure Scheme Helpers
 ;;; -----------------------------------------------------------------------
 
+(define *unified-no-print-result* (cons #f '()))
+
+(define (%unified-stderr-line msg)
+  (let ((ep (current-error-port)))
+    (display msg ep)
+    (newline ep)
+    (flush-output-port ep)))
+
 (define (display-string s) (display s))
 ;; NOTE: Standard equal?, list?, list-ref, cddddr, caadr, cdadr are provided by lib/*.scm.
 (define (equal? a b) (%eval-equal? a b))
@@ -959,6 +967,9 @@
                   (list 'help #f quiet? exec-mode fuel-limit tier1-threshold max-stack))
                  ((or (string=? a "-q") (string=? a "--quiet"))
                   (loop (cdr xs) input-mode target #t exec-mode fuel-limit tier1-threshold max-stack))
+                 ((or (string=? a "--script") (string=? a "--no-print-result"))
+                  (set-car! *unified-no-print-result* #t)
+                  (loop (cdr xs) input-mode target #t exec-mode fuel-limit tier1-threshold max-stack))
                  ((or (string=? a "--jit") (string=? a "--jit=on"))
                   (loop (cdr xs) input-mode target quiet?
                         (if (eq? exec-mode 'eval) default-jit exec-mode)
@@ -1051,6 +1062,7 @@
   (display-string "  --max-stack <N>            Set VM operand stack size limit (512..1048576, default 16384)\n")
   (display-string "  -e, --eval <expr>          Evaluate Scheme expression string\n")
   (display-string "  -q, --quiet                Print result value only (suppress banner & stats)\n")
+  (display-string "  --script, --no-print-result Suppress banner, stats, and final result output\n")
   (display-string "  --                         End of host options; remaining args are forwarded to script\n")
   (display-string "  -h, --help                 Show this help message and exit\n")
   (flush-output-port)
@@ -1172,9 +1184,10 @@
             (display " code-bytes=")
             (display (cdr (assq 'total-code-bytes stats)))
             (newline))
-          (begin
-            (write res)
-            (newline)))
+          (if (not (car *unified-no-print-result*))
+              (begin
+                (write res)
+                (newline))))
       (flush-output-port)
       (cng-close-session! sess)
       (if err?
@@ -1272,16 +1285,18 @@
   (let ((last-res (%eval-forms-ssot forms #t fuel-limit)))
     (if (%ssot-fuel-exhausted? last-res)
         (begin
-          (display-string "ulisp-jit: evaluation halted: fuel exhausted (limit=")
-          (display (cdr last-res))
-          (display-string ")\n")
-          (flush-output-port)
+          (let ((ep (current-error-port)))
+            (display "ulisp-jit: evaluation halted: fuel exhausted (limit=" ep)
+            (display (cdr last-res) ep)
+            (display ")\n" ep)
+            (flush-output-port ep))
           (exit 1))
         (begin
           (if quiet?
-              (begin
-                (write last-res)
-                (newline))
+              (if (not (car *unified-no-print-result*))
+                  (begin
+                    (write last-res)
+                    (newline)))
               (begin
                 (display-string "\n=> Result: ")
                 (write last-res)
@@ -1304,16 +1319,18 @@
   (let ((last-res (%eval-forms-ssot forms #f fuel-limit)))
     (if (%ssot-fuel-exhausted? last-res)
         (begin
-          (display-string "ulisp-jit: evaluation halted: fuel exhausted (limit=")
-          (display (cdr last-res))
-          (display-string ")\n")
-          (flush-output-port)
+          (let ((ep (current-error-port)))
+            (display "ulisp-jit: evaluation halted: fuel exhausted (limit=" ep)
+            (display (cdr last-res) ep)
+            (display ")\n" ep)
+            (flush-output-port ep))
           (exit 1))
         (begin
           (if quiet?
-              (begin
-                (write last-res)
-                (newline))
+              (if (not (car *unified-no-print-result*))
+                  (begin
+                    (write last-res)
+                    (newline)))
               (begin
                 (display-string "=> Result: ")
                 (write last-res)
@@ -1387,9 +1404,10 @@
         (if sess (cng-close-session! sess))
         (cng-free-tier1-arg-buf!)
         (if quiet?
-            (begin
-              (write eval-res)
-              (newline))
+            (if (not (car *unified-no-print-result*))
+                (begin
+                  (write eval-res)
+                  (newline)))
             (begin
               (display-string "=> Result: ")
               (write eval-res)
@@ -1419,8 +1437,7 @@
       ((eq? input-mode 'help)
        (print-unified-help))
       ((eq? input-mode 'error)
-       (display target)
-       (newline)
+       (%unified-stderr-line target)
        (exit 1))
       (else
        (if max-stack
@@ -1436,9 +1453,7 @@
                  (let ((p (open-input-file target)))
                    (if (not p)
                        (begin
-                         (display "ulisp-jit: failed to open file: ")
-                         (display target)
-                         (newline)
+                         (%unified-stderr-line (string-append "ulisp-jit: failed to open file: " target))
                          (exit 1)))
                    (let ((fs (read-all-forms-from-port p)))
                      (close-port p)

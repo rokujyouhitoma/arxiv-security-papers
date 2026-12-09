@@ -429,6 +429,11 @@
     (and (string? v)
          (or (string=? v "1") (string=? v "true") (string=? v "yes")))))
 
+(define (%dm-silent-mode?)
+  (let ((v (get-environment-variable "ULISP_LOADER_SILENT")))
+    (and (string? v)
+         (or (string=? v "1") (string=? v "true") (string=? v "yes")))))
+
 (define (%dm-install-compat-shims! env)
   (for-each
     (lambda (def) (eval def env))
@@ -447,12 +452,15 @@
       (let ((target (car resolved))
             (shifted-argv (cdr resolved))
             (env (interaction-environment))
-            (dump? (%dm-dump-mode?)))
+            (dump? (%dm-dump-mode?))
+            (silent? (%dm-silent-mode?)))
         (if (not dump?)
             (eval (list 'define (list 'command-line) (list 'quote shifted-argv)) env))
         (if (%dm-compat-mode?)
             (%dm-install-compat-shims! env))
         (let ((res (r7rs-dm-load-file target env dump?)))
-          (if dump?
-              (exit 0)
+          (if (or dump? silent?)
+              (begin
+                (flush-output-port)
+                (exit 0))
               res)))))

@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit
 
 .DELETE_ON_ERROR:
 
@@ -2809,6 +2809,31 @@ test_interpreter_resource_limits: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
 	@res_jit="$$(ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-jit --mode=tiered --tier1-threshold 999999 -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
 	test "$$res_jit" = "5000" || { echo "FAIL: ulisp-jit tiered deep recursion -> $$res_jit"; exit 1; }
 	@echo "  [PASS] Interpreter resource limits & bootstrap profile checks passed"
+
+test_interpreter_stdout_exit: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng tools/r7rs_define_macro_loader.scm
+	@echo "=== Testing Clean Stdout, Stderr Routing & R7RS Exit Normalization Across All 4 Modes (#1071) ==="
+	@mkdir -p build
+	@printf '(display ".text\\n")\n' > build/dm_silent_probe.scm
+	@for cmd in "./bin/ulisp-vm" "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
+		$$cmd -q -e "(exit)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit)"; exit 1; }; \
+		$$cmd -q -e "(exit #t)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit #t)"; exit 1; }; \
+		$$cmd -q -e "(exit 0)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit 0)"; exit 1; }; \
+		if $$cmd -q -e "(exit #f)" >/dev/null 2>&1; then echo "FAIL: $$cmd (exit #f) must exit 1"; exit 1; fi; \
+		if $$cmd -q -e "(exit 1)" >/dev/null 2>&1; then echo "FAIL: $$cmd (exit 1) must exit 1"; exit 1; fi; \
+		$$cmd -q -e "(eval '(exit) (interaction-environment))" >/dev/null 2>&1 || { echo "FAIL: $$cmd eval (exit)"; exit 1; }; \
+		$$cmd -q -e "(eval '(exit #t) (interaction-environment))" >/dev/null 2>&1 || { echo "FAIL: $$cmd eval (exit #t)"; exit 1; }; \
+		if $$cmd -q -e "(eval '(exit #f) (interaction-environment))" >/dev/null 2>&1; then echo "FAIL: $$cmd eval (exit #f) must exit 1"; exit 1; fi; \
+		out_scr=$$($$cmd --script -e '(display ".text\n")'); \
+		test "$$out_scr" = ".text" || { echo "FAIL: $$cmd --script stdout -> [$$out_scr]"; exit 1; }; \
+		out_sil=$$(ULISP_LOADER_SILENT=1 ULISP_LOADER_TARGET=build/dm_silent_probe.scm $$cmd -q tools/r7rs_define_macro_loader.scm); \
+		test "$$out_sil" = ".text" || { echo "FAIL: $$cmd ULISP_LOADER_SILENT=1 stdout -> [$$out_sil]"; exit 1; }; \
+		if $$cmd -q /nonexistent/ulisp_missing_1071.scm >build/out_1071.txt 2>build/err_1071.txt; then \
+			echo "FAIL: $$cmd missing file must fail"; exit 1; \
+		fi; \
+		test ! -s build/out_1071.txt || { echo "FAIL: $$cmd missing file polluted stdout"; cat build/out_1071.txt; exit 1; }; \
+		test -s build/err_1071.txt || { echo "FAIL: $$cmd missing file emitted empty stderr"; exit 1; }; \
+		echo "  [PASS] $$cmd (exit codes, --script, ULISP_LOADER_SILENT, stderr routing) -> PASS"; \
+	done
 
 test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
 	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm --include-no-jit --strict

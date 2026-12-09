@@ -57,11 +57,21 @@
   (flush-output-port)
   (%raw-syscall (%to-raw *sys-exit*) (%to-raw code) 0 0 0 0 0))
 
-(define (exit code)
-  (sys-exit code))
+(define (%normalize-exit-code args)
+  (if (null? args)
+      0
+      (let ((v (car args)))
+        (cond
+          ((eq? v #f) 1)
+          ((eq? v #t) 0)
+          ((and (integer? v) (exact? v)) v)
+          (else 1)))))
 
-(define (emergency-exit code)
-  (sys-exit code))
+(define (exit . args)
+  (sys-exit (%normalize-exit-code args)))
+
+(define (emergency-exit . args)
+  (sys-exit (%normalize-exit-code args)))
 
 ;; sys-write: sys_write(fd, buf_ptr, count)
 (define (sys-write fd buf-ptr count)

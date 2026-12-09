@@ -4,6 +4,14 @@
 ;;; Pure ULisp R7RS Scheme (No JIT/Compiler-Pass Payload -> Tiny Fast CLI)
 ;;; =======================================================================
 
+(define *vm-no-print-result* (cons #f '()))
+
+(define (%vm-stderr-line msg)
+  (let ((ep (current-error-port)))
+    (display msg ep)
+    (newline ep)
+    (flush-output-port ep)))
+
 (define (%vm-read-all-from-port p)
   (let loop ((acc '()))
     (let ((form (read p)))
@@ -73,6 +81,9 @@
              (let ((a (car xs)))
                (cond
                  ((or (string=? a "-q") (string=? a "--quiet"))
+                  (loop (cdr xs) mode target #t fuel verify-only? max-stack))
+                 ((or (string=? a "--script") (string=? a "--no-print-result"))
+                  (set-car! *vm-no-print-result* #t)
                   (loop (cdr xs) mode target #t fuel verify-only? max-stack))
                  ((string=? a "--verify-only")
                   (loop (cdr xs) mode target quiet? fuel #t max-stack))
@@ -183,8 +194,7 @@
          (max-stack (cadr tail-opts)))
     (if (eq? mode 'error)
         (begin
-          (display target)
-          (newline)
+          (%vm-stderr-line target)
           (exit 1))
         (begin
           (if max-stack
@@ -200,9 +210,7 @@
                   (let ((p (open-input-file target)))
                     (if (not p)
                         (begin
-                          (display "ulisp-vm: failed to open file: ")
-                          (display target)
-                          (newline)
+                          (%vm-stderr-line (string-append "ulisp-vm: failed to open file: " target))
                           (exit 1)))
                     (let ((fs (%vm-read-all-from-port p)))
                       (close-input-port p)
@@ -221,9 +229,10 @@
                       (display "=> Result: ")
                       (write res)
                       (newline))
-                    (begin
-                      (write res)
-                      (newline)))
+                    (if (not (car *vm-no-print-result*))
+                        (begin
+                          (write res)
+                          (newline))))
                 (flush-output-port)
                 0)))))))
 
