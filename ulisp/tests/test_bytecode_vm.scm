@@ -247,4 +247,102 @@
     (let ((y 99))
       (+ (f) y))))
 
+;; Compiler-hot superinstructions (Opcodes 32..55, Issue #1079)
+(assert-eqv 'super-list-empty '() (list))
+(assert-eqv 'super-list-5 '(1 2 3 4 5) (list 1 2 3 4 5))
+(assert-eqv 'super-cxr
+  '(2 (3 4) 1 9 3 4)
+  (let ((tree (list (list 1 2) 2 3 4)))
+    (list (cadr tree) (cddr tree) (caar tree) (cdar (list (cons 'a 9))) (caddr tree) (cadddr tree))))
+(assert-eqv 'super-type-preds
+  '(#t #f #t #t #t #f)
+  (list (symbol? 'abc) (symbol? "abc") (string? "abc") (vector? '#(1 2)) (integer? 42) (integer? 3.5)))
+(assert-eqv 'super-memq-assq
+  '((b c) (y . 2) #f)
+  (list (memq 'b '(a b c)) (assq 'y '((x . 1) (y . 2))) (assq 'z '((x . 1)))))
+(assert-eqv 'super-vector-ops
+  '#(10 99 30)
+  (let ((v (vector 10 20 30)))
+    (if (= (vector-ref v 1) 20)
+        (vector-set! v 1 99))
+    v))
+(assert-eqv 'super-set-cxr
+  '(100 . 200)
+  (let ((p (cons 1 2)))
+    (set-car! p 100)
+    (set-cdr! p 200)
+    p))
+(assert-eqv 'super-list-ref 'c (list-ref '(a b c d) 2))
+(assert-eqv 'super-string-eq '(#t #f #t) (list (string=? "foo" "foo") (string=? "foo" "bar") (string=? "a" "a" "a")))
+(assert-eqv 'super-equal-basic '(#t #f) (list (equal? '(1 (2 3) #(4)) '(1 (2 3) #(4))) (equal? '(1 2) '(1 3))))
+(assert-eqv 'super-equal-nested '(#t #f #t)
+  (list (equal? (list 1 "ab" '#(2 3) #u8(4 5)) (list 1 "ab" '#(2 3) #u8(4 5)))
+        (equal? '(1 . 2) '(1 . 3))
+        (equal? 3.0 3.0)))
+(assert-eqv 'super-str-append '("" "a" "ab" "abc")
+  (list (string-append) (string-append "a") (string-append "a" "b") (string-append "a" "b" "c")))
+(assert-eqv 'super-len-rev-append
+  '(4 (4 3 2 1) (1 2 . 3) (1 2 3 4 5))
+  (list (length '(a b c d))
+        (reverse '(1 2 3 4))
+        (append '(1 2) 3)
+        (append '(1 2) '(3 4) '(5))))
+
+;; Opcodes 56..63 & compiler loop/inlining optimizations (#1079)
+(assert-eqv 'super-bitwise-vec-math
+  (list 2 7 4 '(2 . b) '(3 4) 3 2 -1 1 15)
+  (list (bitwise-and 6 3)
+        (bitwise-ior 5 3)
+        (vector-length '#(a b c d))
+        (assv 2 '((1 . a) (2 . b) (3 . c)))
+        (memv 3 '(1 2 3 4))
+        (quotient 17 5)
+        (modulo 17 5)
+        (bitwise-and)
+        (bitwise-and 1)
+        (bitwise-ior 1 2 4 8)))
+
+(define (vm-nested-loop-test n)
+  (let outer ((i 0) (acc 0))
+    (if (= i n)
+        acc
+        (let ((inner-sum
+               (let inner ((j 0) (s 0))
+                 (if (= j 4)
+                     s
+                     (inner (+ j 1) (+ s j))))))
+          (let step ((k 0) (tot (+ acc inner-sum)))
+            (if (= k 2)
+                (outer (+ i 1) tot)
+                (step (+ k 1) (+ tot 1))))))))
+
+(assert-eqv 'nested-direct-loop 40 (vm-nested-loop-test 5))
+
+(define (vm-cond-arrow-loop xs)
+  (let loop ((cur xs) (acc 0))
+    (cond
+      ((null? cur) acc)
+      ((assq (car cur) '((a . 10) (b . 20) (c . 30)))
+       => (lambda (hit) (loop (cdr cur) (+ acc (cdr hit)))))
+      (else (loop (cdr cur) acc)))))
+
+(assert-eqv 'cond-arrow-in-loop 40 (vm-cond-arrow-loop '(a z b a)))
+
+(assert-eqv 'for-each-map-inline-and-capture
+  (list 15 '(2 4 6) '(10 20 30))
+  (let ((acc 0))
+    (for-each (lambda (x) (set! acc (+ acc x))) '(1 2 3 4 5))
+    (let ((doubled (map (lambda (x) (* x 2)) '(1 2 3)))
+          (fns (map (lambda (x) (lambda () x)) '(10 20 30))))
+      (list acc doubled (list ((car fns)) ((cadr fns)) ((caddr fns)))))))
+
+(assert-eqv 'case-variants-and-beta-lambda
+  '(single pair4 memq-hit memv-hit arrow-hit 42)
+  (list (case 'x ((x) 'single) (else 'miss))
+        (case 'b ((a b) 'pair4) (else 'miss))
+        (case 'd ((a b c d e) 'memq-hit) (else 'miss))
+        (case #\b ((#\a #\b #\c #\d) 'memv-hit) (else 'miss))
+        (case 'k ((j k) => (lambda (v) 'arrow-hit)) (else 'miss))
+        ((lambda (a b) (+ a b)) 10 32)))
+
 'PASS

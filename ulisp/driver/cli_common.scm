@@ -97,7 +97,7 @@
               #f))))
 
 (define (cli-make-opts input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? actions prepend-paths append-paths feature-ops effective-argv print-result? show-stats?)
-  (vector input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? actions prepend-paths append-paths feature-ops effective-argv print-result? show-stats?))
+  (vector input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? actions prepend-paths append-paths feature-ops effective-argv print-result? show-stats? #f #f))
 
 (define (cli-opts-input-mode o) (vector-ref o 0))
 (define (cli-opts-target o) (vector-ref o 1))
@@ -115,6 +115,13 @@
 (define (cli-opts-effective-argv o) (vector-ref o 13))
 (define (cli-opts-print-result? o) (vector-ref o 14))
 (define (cli-opts-show-stats? o) (vector-ref o 15))
+(define (cli-opts-emit-ubc o) (vector-ref o 16))
+(define (cli-opts-load-ubc o) (vector-ref o 17))
+
+(define (cli-opts-set-ubc! o emit-path load-path)
+  (vector-set! o 16 emit-path)
+  (vector-set! o 17 load-path)
+  o)
 
 (define (cli-parse-interpreter-args args kind default-exec-mode)
   ;; kind: 'vm | 'unified
@@ -133,6 +140,7 @@
          (init-stack (if (and (string? env-stack-str) (> (string-length env-stack-str) 0) env-stack-ok?)
                          env-stack-ok?
                          #f))
+         (ubc-box (vector #f #f))
          (mk-err
           (lambda (msg quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?)
             (cli-make-opts 'error msg quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
@@ -163,23 +171,28 @@
                   (print-result? #f)
                   (show-stats? #f))
          (if (null? xs)
-             (let ((has-actions? (pair? rev-actions)))
-               (cli-make-opts (if has-actions? 'actions 'stdin)
-                              #f
-                              quiet?
-                              no-print?
-                              exec-mode
-                              fuel-limit
-                              tier1-threshold
-                              max-stack
-                              verify-only?
-                              (reverse rev-actions)
-                              (reverse rev-prepends)
-                              (reverse rev-appends)
-                              (reverse rev-fops)
-                              (if has-actions? '("-e") '("-"))
-                              print-result?
-                              show-stats?))
+             (let ((has-actions? (pair? rev-actions))
+                   (emit-p (vector-ref ubc-box 0))
+                   (load-p (vector-ref ubc-box 1)))
+               (cli-opts-set-ubc!
+                (cli-make-opts (if has-actions? 'actions 'stdin)
+                               #f
+                               quiet?
+                               no-print?
+                               exec-mode
+                               fuel-limit
+                               tier1-threshold
+                               max-stack
+                               verify-only?
+                               (reverse rev-actions)
+                               (reverse rev-prepends)
+                               (reverse rev-appends)
+                               (reverse rev-fops)
+                               (if has-actions? '("-e") '("-"))
+                               print-result?
+                               show-stats?)
+                emit-p
+                load-p))
              (let ((a (car xs)))
                (cond
                  ((or (string=? a "-h") (string=? a "--help"))
@@ -314,6 +327,62 @@
                  ((and (eq? kind 'vm) (string=? a "--verify-only"))
                   (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack #t
                         rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?))
+                 ((and (eq? kind 'vm) (cli-str-starts-with? a "--emit-ubc="))
+                  (let ((p (substring a 11 (string-length a))))
+                    (cond
+                      ((vector-ref ubc-box 1)
+                       (mk-err (string-append prog ": --emit-ubc and --load-ubc are mutually exclusive")
+                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                      ((not (cli-safe-path-str? p))
+                       (mk-err (string-append prog ": invalid --emit-ubc path")
+                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                      (else
+                       (vector-set! ubc-box 0 p)
+                       (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                             rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?)))))
+                 ((and (eq? kind 'vm) (string=? a "--emit-ubc"))
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": --emit-ubc requires a file path argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                    ((vector-ref ubc-box 1)
+                     (mk-err (string-append prog ": --emit-ubc and --load-ubc are mutually exclusive")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                    ((not (cli-safe-path-str? (cadr xs)))
+                     (mk-err (string-append prog ": invalid --emit-ubc path")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                    (else
+                     (vector-set! ubc-box 0 (cadr xs))
+                     (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?))))
+                 ((and (eq? kind 'vm) (cli-str-starts-with? a "--load-ubc="))
+                  (let ((p (substring a 11 (string-length a))))
+                    (cond
+                      ((vector-ref ubc-box 0)
+                       (mk-err (string-append prog ": --emit-ubc and --load-ubc are mutually exclusive")
+                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                      ((not (cli-safe-path-str? p))
+                       (mk-err (string-append prog ": invalid --load-ubc path")
+                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                      (else
+                       (vector-set! ubc-box 1 p)
+                       (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                             rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?)))))
+                 ((and (eq? kind 'vm) (string=? a "--load-ubc"))
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": --load-ubc requires a file path argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                    ((vector-ref ubc-box 0)
+                     (mk-err (string-append prog ": --emit-ubc and --load-ubc are mutually exclusive")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                    ((not (cli-safe-path-str? (cadr xs)))
+                     (mk-err (string-append prog ": invalid --load-ubc path")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
+                    (else
+                     (vector-set! ubc-box 1 (cadr xs))
+                     (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?))))
                  ((and (eq? kind 'unified) (or (string=? a "--jit") (string=? a "--jit=on")))
                   (loop (cdr xs) quiet? no-print?
                         (if (eq? exec-mode 'eval) default-exec-mode exec-mode)
@@ -362,32 +431,46 @@
                       (mk-err (string-append prog ": --tier1-threshold requires a positive integer argument")
                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?)))
                  ((string=? a "--")
-                  (if (pair? (cdr xs))
-                      (let ((next (cadr xs))
-                            (rest (cddr xs)))
-                        (if (string=? next "-")
-                            (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
-                                           (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
-                                           (cons "-" rest) print-result? show-stats?)
-                            (cli-make-opts 'file next quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
-                                           (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
-                                           (cons next rest) print-result? show-stats?)))
-                      (let ((has-actions? (pair? rev-actions)))
-                        (cli-make-opts (if has-actions? 'actions 'stdin) #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
-                                       (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
-                                       (if has-actions? '("-e") '("-")) print-result? show-stats?))))
+                  (let ((emit-p (vector-ref ubc-box 0))
+                        (load-p (vector-ref ubc-box 1)))
+                    (if (pair? (cdr xs))
+                        (let ((next (cadr xs))
+                              (rest (cddr xs)))
+                          (cli-opts-set-ubc!
+                           (if (string=? next "-")
+                               (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                              (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                              (cons "-" rest) print-result? show-stats?)
+                               (cli-make-opts 'file next quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                              (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                              (cons next rest) print-result? show-stats?))
+                           emit-p
+                           load-p))
+                        (let ((has-actions? (pair? rev-actions)))
+                          (cli-opts-set-ubc!
+                           (cli-make-opts (if has-actions? 'actions 'stdin) #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                          (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                          (if has-actions? '("-e") '("-")) print-result? show-stats?)
+                           emit-p
+                           load-p)))))
                  ((string=? a "-")
-                  (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
-                                 (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
-                                 (cons "-" (cdr xs)) print-result? show-stats?))
+                  (cli-opts-set-ubc!
+                   (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                  (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                  (cons "-" (cdr xs)) print-result? show-stats?)
+                   (vector-ref ubc-box 0)
+                   (vector-ref ubc-box 1)))
                  ((and (> (string-length a) 1)
                        (char=? (string-ref a 0) #\-))
                   (mk-err (string-append prog ": unknown option: " a)
                           quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? print-result? show-stats?))
                  (else
-                  (cli-make-opts 'file a quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
-                                 (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
-                                 (cons a (cdr xs)) print-result? show-stats?))))))))))
+                  (cli-opts-set-ubc!
+                   (cli-make-opts 'file a quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                  (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                  (cons a (cdr xs)) print-result? show-stats?)
+                   (vector-ref ubc-box 0)
+                   (vector-ref ubc-box 1)))))))))))
 
 (define (cli-apply-runtime-env! parsed)
   (ulisp-set-load-paths-prepend! (cli-opts-prepend-paths parsed))
@@ -436,6 +519,8 @@
   (display "Usage: ulisp-vm [OPTIONS] [file | -] [script-args...]\n\n")
   (display "Options:\n")
   (display "  --verify-only              Verify bytecode compilation without executing\n")
+  (display "  --emit-ubc <path>          Compile input to verified .ubc bytecode cache and exit\n")
+  (display "  --load-ubc <path>          Verify and execute precompiled .ubc bytecode cache\n")
   (display "  --fuel <N|0|unlimited>     Limit evaluation steps (0 or unlimited disables fuel limit)\n")
   (display "  --max-stack <N>            Set VM operand stack size limit (512..1048576, default 16384)\n")
   (display "  -I <path>                  Prepend directory to load/include search path\n")

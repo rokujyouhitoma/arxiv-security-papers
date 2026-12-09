@@ -214,6 +214,68 @@ if printf '42\n' | env ULISP_GC_PROFILE=standard ULISP_VM_MAX_STACK=131072 ULISP
 fi
 assert_true "bin/ulisp-vm under ULISP_GC_PROFILE=standard (4MB nursery) compiles 42 -> 42 cleanly" "$std_ok"
 
+# --- Group 10: Precompiled .ubc Bytecode Cache Round-Trip & Tamper Rejection (Issue #1079) ---
+echo "--- Group 10: Precompiled .ubc Bytecode Cache Round-Trip & Tamper Rejection (Issue #1079) ---"
+
+UBC_SRC="$TEST_TMP/ubc_prog.scm"
+UBC_FILE="$TEST_TMP/ubc_prog.ubc"
+UBC_ERR="$TEST_TMP/ubc_err.log"
+cat << 'EOF' > "$UBC_SRC"
+(define (ubc-helper x y) (list x (+ x y) (string-append "k" "v")))
+(ubc-helper 10 32)
+EOF
+
+ubc_roundtrip_ok=0
+if "$ULISP_DIR/bin/ulisp-vm" --emit-ubc "$UBC_FILE" "$UBC_SRC" > /dev/null 2> "$UBC_ERR" && [ -s "$UBC_FILE" ]; then
+    UBC_OUT="$("$ULISP_DIR/bin/ulisp-vm" -p --load-ubc "$UBC_FILE" 2> "$UBC_ERR" || true)"
+    if [ "$UBC_OUT" = '(10 42 "kv")' ]; then
+        ubc_roundtrip_ok=1
+    fi
+fi
+assert_true "bin/ulisp-vm --emit-ubc / --load-ubc round-trip executes cleanly" "$ubc_roundtrip_ok"
+
+# Tamper check 1: invalid magic header
+UBC_BAD_MAGIC="$TEST_TMP/bad_magic.ubc"
+sed 's/ulisp-ubc-v1/evil-magic-v9/' "$UBC_FILE" > "$UBC_BAD_MAGIC"
+bad_magic_rejected=0
+if ! "$ULISP_DIR/bin/ulisp-vm" --load-ubc "$UBC_BAD_MAGIC" > "$TEST_TMP/bad1.out" 2> "$TEST_TMP/bad1.err"; then
+    if [ ! -s "$TEST_TMP/bad1.out" ] && grep -qi "verification failed" "$TEST_TMP/bad1.err"; then
+        bad_magic_rejected=1
+    fi
+fi
+assert_true ".ubc tamper rejected on invalid magic header" "$bad_magic_rejected"
+
+# Tamper check 2: mismatched ISA op-max version
+UBC_BAD_ISA="$TEST_TMP/bad_isa.ubc"
+sed 's/(ulisp-ubc-v1 [0-9]\+/(ulisp-ubc-v1 999/' "$UBC_FILE" > "$UBC_BAD_ISA"
+bad_isa_rejected=0
+if ! "$ULISP_DIR/bin/ulisp-vm" --load-ubc "$UBC_BAD_ISA" > "$TEST_TMP/bad2.out" 2> "$TEST_TMP/bad2.err"; then
+    if [ ! -s "$TEST_TMP/bad2.out" ] && grep -qi "verification failed" "$TEST_TMP/bad2.err"; then
+        bad_isa_rejected=1
+    fi
+fi
+assert_true ".ubc tamper rejected on mismatched ISA op-max version" "$bad_isa_rejected"
+
+# Tamper check 3: corrupt code vector caught by verify-bytecode-proto (#(15) -> #(99 15))
+UBC_BAD_OP="$TEST_TMP/bad_op.ubc"
+sed 's/#(15)/#(99 15)/' "$UBC_FILE" > "$UBC_BAD_OP"
+# Fallback if no #(15) occurred: inject illegal opcode 999 at any code vector #(
+if cmp -s "$UBC_FILE" "$UBC_BAD_OP"; then
+    python3 -c '
+s = open("'"$UBC_FILE"'").read()
+i = s.find("(p ")
+j = s.find("#(", i)
+open("'"$UBC_BAD_OP"'", "w").write(s[:j+2] + "999 " + s[j+2:])
+'
+fi
+bad_op_rejected=0
+if ! "$ULISP_DIR/bin/ulisp-vm" --load-ubc "$UBC_BAD_OP" > "$TEST_TMP/bad3.out" 2> "$TEST_TMP/bad3.err"; then
+    if [ ! -s "$TEST_TMP/bad3.out" ] && grep -qi "verification failed" "$TEST_TMP/bad3.err"; then
+        bad_op_rejected=1
+    fi
+fi
+assert_true ".ubc tamper rejected on invalid opcode via verify-bytecode-proto" "$bad_op_rejected"
+
 # Cleanup temporary test files
 rm -rf "$TEST_TMP"
 
