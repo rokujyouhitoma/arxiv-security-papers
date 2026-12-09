@@ -2830,13 +2830,13 @@ test_r7rs_aot: bin/ulisp-jit bin/ulisp-cng
 	echo "  [PASS] ./bin/ulisp-cng --pure-aot -q -> PASS"
 
 test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7rs_define_macro_loader.scm tests/test_r7rs_define_macro_loader.scm
-	@echo "=== [1/5] Testing R7RS define-macro Loader Across All 4 Interpreter Modes (#1067) ==="
+	@echo "=== [1/6] Testing R7RS define-macro Loader Across All 4 Interpreter Modes (#1067) ==="
 	@for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
 		out=$$(ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm $$cmd tools/r7rs_define_macro_loader.scm | tail -n 1); \
 		test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
 		echo "  [PASS] $$cmd (loader) -> PASS"; \
 	done
-	@echo "=== [2/5] Verifying Dump Mode (ULISP_LOADER_DUMP=1) ==="
+	@echo "=== [2/6] Verifying Dump Mode (ULISP_LOADER_DUMP=1) ==="
 	@mkdir -p build
 	@ULISP_LOADER_DUMP=1 ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm > build/dm_loader_dump.scm
 	@test -s build/dm_loader_dump.scm || { echo "FAIL: empty dump output"; exit 1; }
@@ -2844,19 +2844,19 @@ test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7
 	@dump_res=$$(./bin/ulisp-vm -q build/dm_loader_dump.scm | tail -n 1); \
 	test "$$dump_res" = "PASS" || { echo "FAIL: standalone dump execution -> $$dump_res"; exit 1; }; \
 	echo "  [PASS] Dump output non-empty, stripped of top-level define-macro, and standalone PASS"
-	@echo "=== [3/5] Verifying CWE-400 Cyclic Macro Depth Guard (> 256) ==="
+	@echo "=== [3/6] Verifying CWE-400 Cyclic Macro Depth Guard (> 256) ==="
 	@printf "(define-macro (dm-cyc x) (list 'dm-cyc x))\n(dm-cyc 1)\n" > build/dm_cyclic_test.scm
 	@if ULISP_LOADER_TARGET=build/dm_cyclic_test.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm > build/dm_cyclic_out.txt 2>&1; then \
 		echo "FAIL: cyclic macro should have failed"; exit 1; \
 	fi
 	@grep -q "CWE-400" build/dm_cyclic_out.txt || { echo "FAIL: expected CWE-400 diagnostic"; cat build/dm_cyclic_out.txt; exit 1; }
 	@echo "  [PASS] Cyclic macro halted with CWE-400 guard"
-	@echo "=== [4/5] Verifying Fail-Closed Behavior on Missing Input File ==="
+	@echo "=== [4/6] Verifying Fail-Closed Behavior on Missing Input File ==="
 	@if ULISP_LOADER_TARGET=/nonexistent/ulisp_no_such_file.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm >/dev/null 2>&1; then \
 		echo "FAIL: missing file should fail closed"; exit 1; \
 	fi
 	@echo "  [PASS] Missing input file failed closed"
-	@echo "=== [5/5] Testing R7RS sys-* Compat Shims Across All 4 Interpreter Modes (#1069) ==="
+	@echo "=== [5/6] Testing R7RS sys-* Compat Shims Across All 4 Interpreter Modes (#1069) ==="
 	@if [ -f tests/test_r7rs_sys_compat_shim.scm ]; then \
 		mkdir -p build; \
 		for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
@@ -2867,6 +2867,22 @@ test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7
 	else \
 		echo "  [SKIP] tests/test_r7rs_sys_compat_shim.scm not present (tracked under #1069)"; \
 	fi
+	@echo "=== [6/6] Testing Loader (command-line) Argument Shift Across All 4 Modes (#1070) ==="
+	@mkdir -p build
+	@printf "(command-line)\n" > build/dm_argv_probe.scm
+	@for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
+		out_a=$$(ULISP_LOADER_TARGET=build/dm_argv_probe.scm $$cmd tools/r7rs_define_macro_loader.scm -- -o out.s --target-elf -e x input.scm | tail -n 1); \
+		test "$$out_a" = '("build/dm_argv_probe.scm" "-o" "out.s" "--target-elf" "-e" "x" "input.scm")' || { echo "FAIL Mode A: $$cmd -> $$out_a"; exit 1; }; \
+		out_b=$$($$cmd tools/r7rs_define_macro_loader.scm build/dm_argv_probe.scm -o out.s --target-elf input.scm | tail -n 1); \
+		test "$$out_b" = '("build/dm_argv_probe.scm" "-o" "out.s" "--target-elf" "input.scm")' || { echo "FAIL Mode B: $$cmd -> $$out_b"; exit 1; }; \
+		out_c=$$(ULISP_LOADER_TARGET=build/dm_argv_probe.scm $$cmd tools/r7rs_define_macro_loader.scm | tail -n 1); \
+		test "$$out_c" = '("build/dm_argv_probe.scm")' || { echo "FAIL Mode C: $$cmd -> $$out_c"; exit 1; }; \
+		echo "  [PASS] $$cmd (Modes A/B/C command-line shift) -> PASS"; \
+	done
+	@if ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm -- >/dev/null 2>&1; then \
+		echo "FAIL: isolated -- without target must fail closed"; exit 1; \
+	fi
+	@echo "  [PASS] Isolated -- without target failed closed"
 
 run_jit: bin/ulisp-jit
 	@echo "=== [1/2] Verifying ulisp-jit JIT Loop Execution ==="

@@ -106,10 +106,17 @@
                   (if (pair? (cdr xs))
                       (loop (cddr xs) 'expr (cadr xs) quiet? fuel verify-only? max-stack)
                       (list 'error "ulisp-vm: -e requires an expression argument" quiet? fuel verify-only? max-stack)))
+                 ((string=? a "--")
+                  (if (pair? (cdr xs))
+                      (let ((next (cadr xs)))
+                        (if (string=? next "-")
+                            (list 'stdin #f quiet? fuel verify-only? max-stack)
+                            (list 'file next quiet? fuel verify-only? max-stack)))
+                      (list mode target quiet? fuel verify-only? max-stack)))
                  ((string=? a "-")
-                  (loop (cdr xs) 'stdin #f quiet? fuel verify-only? max-stack))
+                  (list 'stdin #f quiet? fuel verify-only? max-stack))
                  (else
-                  (loop (cdr xs) 'file a quiet? fuel verify-only? max-stack))))))))))
+                  (list 'file a quiet? fuel verify-only? max-stack))))))))))
 
 (define (%vm-uses-dynamic-macro? x glob-env)
   (cond
