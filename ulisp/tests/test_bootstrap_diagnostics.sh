@@ -190,6 +190,30 @@ if printf '42\n' | env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP
 fi
 assert_true "bin/ulisp-vm + r7rs_define_macro_loader + compiler.scm compiles 42 -> 42" "$smoke_ok"
 
+# --- Group 9: Forced 4 MB Nursery Minor GC Compilation (ULISP_GC_PROFILE=standard, Issue #1076) ---
+echo "--- Group 9: Forced 4 MB Nursery Minor GC Compilation (Issue #1076) ---"
+
+STD_ASM="$TEST_TMP/std_42.s"
+STD_OBJ="$TEST_TMP/std_42.o"
+STD_BIN="$TEST_TMP/std_42"
+STD_ERR="$TEST_TMP/std_42.err"
+STD_OUT=""
+std_ok=0
+if printf '42\n' | env ULISP_GC_PROFILE=standard ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited \
+    ULISP_LOADER_COMPAT=1 ULISP_LOADER_SILENT=1 ULISP_LOADER_TARGET="$ULISP_DIR/compiler.scm" \
+    "$ULISP_DIR/bin/ulisp-vm" --max-stack 131072 --fuel unlimited \
+    "$ULISP_DIR/tools/r7rs_define_macro_loader.scm" > "$STD_ASM" 2> "$STD_ERR"; then
+    if ! grep -q "unbound variable" "$STD_ERR" && \
+       as --64 "$STD_ASM" -o "$STD_OBJ" && \
+       ld -m elf_x86_64 -static --gc-sections "$STD_OBJ" -o "$STD_BIN"; then
+        STD_OUT="$(ULISP_PRINT_RESULT=1 "$STD_BIN" 2>/dev/null || true)"
+        if [ "$STD_OUT" = "42" ]; then
+            std_ok=1
+        fi
+    fi
+fi
+assert_true "bin/ulisp-vm under ULISP_GC_PROFILE=standard (4MB nursery) compiles 42 -> 42 cleanly" "$std_ok"
+
 # Cleanup temporary test files
 rm -rf "$TEST_TMP"
 

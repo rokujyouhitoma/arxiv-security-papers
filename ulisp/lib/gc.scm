@@ -103,11 +103,19 @@
         (sys-flush))))
 
 (define (set-gc-mature-from! v) (%raw-store! (%get-gc-state-ptr) 16 v))
+(define (set-gc-mature-to! v)   (%raw-store! (%get-gc-state-ptr) 24 v))
 (define (set-gc-mature-size! v) (%raw-store! (%get-gc-state-ptr) 32 (%to-raw v)))
 (define (set-gc-mature-free! v) (%raw-store! (%get-gc-state-ptr) 40 v))
+(define (set-gc-major-count! v) (%raw-store! (%get-gc-state-ptr) 64 (%to-raw v)))
 (define (set-gc-max-size! v)    (%raw-store! (%get-gc-state-ptr) 96 (%to-raw v)))
 (define (set-gc-growth-count! v)(%raw-store! (%get-gc-state-ptr) 104 (%to-raw v)))
 (define (set-gc-profile-id! v)  (%raw-store! (%get-gc-state-ptr) 112 (%to-raw v)))
+(define (gc-remset-overflow?)   (not (= (%to-fixnum (%raw-load (%get-gc-state-ptr) 216)) 0)))
+(define (set-gc-remset-overflow! v) (%raw-store! (%get-gc-state-ptr) 216 (%to-raw (if v 1 0))))
+(define (gc-mature-to-size)     (%to-fixnum (%raw-load (%get-gc-state-ptr) 224)))
+(define (set-gc-mature-to-size! v) (%raw-store! (%get-gc-state-ptr) 224 (%to-raw v)))
+(define (gc-major-old-free)     (%raw-load (%get-gc-state-ptr) 232))
+(define (set-gc-major-old-free! v) (%raw-store! (%get-gc-state-ptr) 232 v))
 
 ;; GC Stress Testing Mode (Issue #577)
 ;; [128]: bit 0 = stress mode enabled (1), disabled (0)
@@ -257,6 +265,15 @@
                (< addr (%ptr-add (gc-from) (gc-size)))))
         #f)))
 
+;;; Verify pointer tag matches object header type (prevents conservative false-pointer tag mismatch)
+(define (gc-tag-matches-type? tag type)
+  (cond
+    ((or (= type 1) (= type 2)) (= tag 1))
+    ((= type 3) (= tag 3))
+    ((= type 4) (= tag 7))
+    ((= type 5) (= tag 5))
+    (else #f)))
+
 ;;; Copy an object from from-space to to-space and return the forwarded pointer
 (define (gc-copy-object val)
   (let* ((tag (%ptr-tag val))
@@ -268,26 +285,28 @@
              (let ((addr (%ptr-untag hdr)))
                (and (>= addr (gc-to))
                     (< addr (gc-free)))))
-        hdr
-        ;; Not yet copied: allocate in to-space
-        (let* ((to-free (gc-free))
-               (type (gc-hdr-type hdr))
-               (payload-bytes (gc-hdr-payload-bytes hdr))
-               (total-bytes (+ payload-bytes 8))
-               (new-orig (%ptr-add to-free 8))
-               (new-val (%ptr-tag-add new-orig tag)))
-          ;; Copy 8-byte header and payload words
-          (let copy-loop ((offset 0))
-            (if (< offset total-bytes)
-                (begin
-                  (%raw-store! to-free offset (%raw-load (%ptr-add orig -8) offset))
-                  (copy-loop (+ offset 8)))))
-          ;; Write forwarding pointer at original header location
-          (%raw-store! (%ptr-add orig -8) 0 new-val)
-          ;; Advance to-space free pointer
-          (set-gc-free! (%ptr-add to-free total-bytes))
-          ;; Return forwarded tagged pointer
-          new-val))))
+        (%ptr-tag-add (%ptr-untag hdr) tag)
+        ;; Not yet copied: validate tag vs header type before copying
+        (let ((type (gc-hdr-type hdr)))
+          (if (not (gc-tag-matches-type? tag type))
+              val
+              (let* ((to-free (gc-free))
+                     (payload-bytes (gc-hdr-payload-bytes hdr))
+                     (total-bytes (+ payload-bytes 8))
+                     (new-orig (%ptr-add to-free 8))
+                     (new-val (%ptr-tag-add new-orig tag)))
+                ;; Copy 8-byte header and payload words
+                (let copy-loop ((offset 0))
+                  (if (< offset total-bytes)
+                      (begin
+                        (%raw-store! to-free offset (%raw-load (%ptr-add orig -8) offset))
+                        (copy-loop (+ offset 8)))))
+                ;; Write forwarding pointer at original header location
+                (%raw-store! (%ptr-add orig -8) 0 new-val)
+                ;; Advance to-space free pointer
+                (set-gc-free! (%ptr-add to-free total-bytes))
+                ;; Return forwarded tagged pointer
+                new-val))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Dynamic Mature Heap Expansion & Relocation (Issue #566)
@@ -410,6 +429,7 @@
               (if (and (> max-size 0) (<= new-size max-size))
                   (begin
                     (set-gc-mature-size! new-size)
+                    (set-gc-mature-to-size! new-size)
                     (set-gc-growth-count! (+ (gc-growth-count) 1))
                     #t)
                   ;; Otherwise, try MREMAP_MAYMOVE = 1 (flags = 1)
@@ -433,10 +453,17 @@
                           #t))))))
         #f)))
 
-;; Check mature space usage and grow if occupancy > 70%
+;; Check mature space usage: run Major GC first when mature_to >= mature_size,
+;; then grow only if live occupancy remains > 70%
 (define (gc-check-mature-growth! deepest-sp)
   (if (> (* (gc-mature-used) 10) (* (gc-mature-size) 7))
-      (gc-grow-mature! deepest-sp)
+      (begin
+        (if (and (> (gc-mature-to) 0)
+                 (>= (gc-mature-to-size) (gc-mature-size)))
+            (gc-major-collect! deepest-sp))
+        (if (> (* (gc-mature-used) 10) (* (gc-mature-size) 7))
+            (gc-grow-mature! deepest-sp)
+            #t))
       #f))
 
 ;; Ensure mature space has capacity for at least needed-bytes
@@ -455,27 +482,29 @@
              (let ((addr (%ptr-untag hdr)))
                (and (>= addr (gc-mature-from))
                     (< addr (%ptr-add (gc-mature-from) (gc-mature-size))))))
-        hdr
-        ;; Not yet promoted: allocate in mature space
-        (let* ((type (gc-hdr-type hdr))
-               (payload-bytes (gc-hdr-payload-bytes hdr))
-               (total-bytes (+ payload-bytes 8)))
-          (gc-ensure-mature-capacity! total-bytes (%get-rsp))
-          (let* ((m-free (gc-mature-free))
-                 (new-orig (%ptr-add m-free 8))
-                 (new-val (%ptr-tag-add new-orig tag)))
-            ;; Copy 8-byte header and payload words
-            (let copy-loop ((offset 0))
-              (if (< offset total-bytes)
-                  (begin
-                    (%raw-store! m-free offset (%raw-load (%ptr-add orig -8) offset))
-                    (copy-loop (+ offset 8)))))
-            ;; Write forwarding pointer at original nursery header location
-            (%raw-store! (%ptr-add orig -8) 0 new-val)
-            ;; Advance mature free pointer
-            (set-gc-mature-free! (%ptr-add m-free total-bytes))
-            ;; Return forwarded tagged pointer
-            new-val)))))
+        (%ptr-tag-add (%ptr-untag hdr) tag)
+        ;; Not yet promoted: validate tag vs header type before promoting
+        (let ((type (gc-hdr-type hdr)))
+          (if (not (gc-tag-matches-type? tag type))
+              val
+              (let* ((payload-bytes (gc-hdr-payload-bytes hdr))
+                     (total-bytes (+ payload-bytes 8)))
+                (gc-ensure-mature-capacity! total-bytes (%get-rsp))
+                (let* ((m-free (gc-mature-free))
+                       (new-orig (%ptr-add m-free 8))
+                       (new-val (%ptr-tag-add new-orig tag)))
+                  ;; Copy 8-byte header and payload words
+                  (let copy-loop ((offset 0))
+                    (if (< offset total-bytes)
+                        (begin
+                          (%raw-store! m-free offset (%raw-load (%ptr-add orig -8) offset))
+                          (copy-loop (+ offset 8)))))
+                  ;; Write forwarding pointer at original nursery header location
+                  (%raw-store! (%ptr-add orig -8) 0 new-val)
+                  ;; Advance mature free pointer
+                  (set-gc-mature-free! (%ptr-add m-free total-bytes))
+                  ;; Return forwarded tagged pointer
+                  new-val)))))))
 
 ;;; Helper to copy only if value is a valid from-space heap pointer
 (define (gc-copy-if-heap val)
@@ -830,6 +859,225 @@
           (%raw-store! remset (* count 8) slot-addr)
           (%raw-store! (%get-gc-state-ptr) 80 (+ count 1))))))
 
+;;; Scan existing mature objects [start, end) for pointers into nursery (Minor GC safety)
+;;; Skips ephemeron payloads so unresolved/broken ephemerons are not prematurely promoted.
+(define (gc-scan-old-mature-for-nursery! start end)
+  (let scan-loop ((scan start))
+    (if (< scan end)
+        (let* ((hdr (%raw-load scan 0))
+               (type (gc-hdr-type hdr))
+               (payload-bytes (gc-hdr-payload-bytes hdr))
+               (payload-addr (%ptr-add scan 8)))
+          (cond
+            ((= type 1)
+             (let ((c1 (%raw-load payload-addr 0))
+                   (c2 (%raw-load payload-addr 8)))
+               (if (gc-nursery-pointer? c1)
+                   (%raw-store! payload-addr 0 (gc-promote-object c1)))
+               (if (gc-nursery-pointer? c2)
+                   (%raw-store! payload-addr 8 (gc-promote-object c2)))))
+            ((= type 2)
+             (let ((num-fields (gc-hdr-num-fields hdr)))
+               (let f-loop ((i 1))
+                 (if (< i num-fields)
+                     (let* ((slot-addr (%ptr-add payload-addr (* i 8)))
+                            (v (%raw-load slot-addr 0)))
+                       (if (gc-nursery-pointer? v)
+                           (%raw-store! slot-addr 0 (gc-promote-object v)))
+                       (f-loop (+ i 1)))))))
+            ((= type 5)
+             (if (not (gc-ephemeron-payload? payload-addr))
+                 (let ((vec-len (%raw-load payload-addr 0)))
+                   (let vec-loop ((i 0))
+                     (if (< i vec-len)
+                         (let* ((slot-addr (%ptr-add payload-addr (* (+ i 1) 8)))
+                                (v (%raw-load slot-addr 0)))
+                           (if (gc-nursery-pointer? v)
+                               (%raw-store! slot-addr 0 (gc-promote-object v)))
+                           (vec-loop (+ i 1))))))))
+            (else #t))
+          (scan-loop (%ptr-add scan (+ payload-bytes 8)))))))
+
+;;; Major GC helpers (copy live objects from [mature-from, major-old-free) -> mature-to)
+(define (gc-major-pointer? val)
+  (let ((tag (%ptr-tag val)))
+    (if (or (= tag 1) (= tag 3) (= tag 5) (= tag 7))
+        (let ((addr (%ptr-untag val)))
+          (and (>= addr (%ptr-add (gc-mature-from) 8))
+               (< addr (gc-major-old-free))))
+        #f)))
+
+(define (gc-copy-mature-object val)
+  (let* ((tag (%ptr-tag val))
+         (orig (%ptr-untag val))
+         (hdr (%raw-load (%ptr-add orig -8) 0)))
+    (if (and (not (= (%ptr-tag hdr) 0))
+             (let ((addr (%ptr-untag hdr)))
+               (and (>= addr (gc-mature-to))
+                    (< addr (gc-mature-free)))))
+        (%ptr-tag-add (%ptr-untag hdr) tag)
+        (let ((type (gc-hdr-type hdr)))
+          (if (not (gc-tag-matches-type? tag type))
+              val
+              (let* ((payload-bytes (gc-hdr-payload-bytes hdr))
+                     (total-bytes (+ payload-bytes 8))
+                     (to-free (gc-mature-free))
+                     (new-orig (%ptr-add to-free 8))
+                     (new-val (%ptr-tag-add new-orig tag)))
+                (let copy-loop ((offset 0))
+                  (if (< offset total-bytes)
+                      (begin
+                        (%raw-store! to-free offset (%raw-load (%ptr-add orig -8) offset))
+                        (copy-loop (+ offset 8)))))
+                (%raw-store! (%ptr-add orig -8) 0 new-val)
+                (set-gc-mature-free! (%ptr-add to-free total-bytes))
+                new-val))))))
+
+(define (gc-copy-if-mature val)
+  (if (gc-major-pointer? val)
+      (gc-copy-mature-object val)
+      val))
+
+(define (gc-major-scan-roots! deepest-sp bottom)
+  (let* ((tbl (%get-stackmap-table))
+         (tbl-count (%to-fixnum (%raw-load tbl 0))))
+    (if (> tbl-count 0)
+        (let walk-loop ((sp deepest-sp))
+          (if (< sp bottom)
+              (let* ((word (%raw-load sp 0))
+                     (sm-idx (gc-find-stackmap word tbl)))
+                (if (>= sm-idx 0)
+                    (let* ((entry-offset (+ 8 (* sm-idx 24)))
+                           (frame-size (%to-fixnum (%raw-load tbl (+ entry-offset 8))))
+                           (bitmap (%to-fixnum (%raw-load tbl (+ entry-offset 16))))
+                           (slot-count (quotient frame-size 8))
+                           (frame-base (%ptr-add sp 8)))
+                      (let slot-loop ((k 0) (mask bitmap))
+                        (if (< k slot-count)
+                            (begin
+                              (if (or (and (< k 60) (= (modulo mask 2) 1))
+                                      (>= k 60))
+                                  (let* ((slot-addr (%ptr-add frame-base (* k 8)))
+                                         (val (%raw-load slot-addr 0)))
+                                    (if (gc-major-pointer? val)
+                                        (%raw-store! slot-addr 0 (gc-copy-mature-object val)))))
+                              (slot-loop (+ k 1) (if (< k 60) (quotient mask 2) 0)))))
+                      (walk-loop (%ptr-add frame-base frame-size)))
+                    (walk-loop (%ptr-add sp 8)))))))
+    (let conserv-loop ((sp deepest-sp))
+      (if (< sp bottom)
+          (let ((val (%raw-load sp 0)))
+            (if (gc-major-pointer? val)
+                (%raw-store! sp 0 (gc-copy-mature-object val)))
+            (conserv-loop (%ptr-add sp 8)))))))
+
+(define (gc-major-scan-globals!)
+  (let ((start (gc-globals-start))
+        (stop  (gc-globals-stop)))
+    (if (and (> start 0) (> stop start))
+        (let loop ((curr start))
+          (if (< curr stop)
+              (let ((gvar-ptr (%raw-load curr 0)))
+                (if (> gvar-ptr 0)
+                    (let ((val (%raw-load gvar-ptr 0)))
+                      (if (gc-major-pointer? val)
+                          (%raw-store! gvar-ptr 0 (gc-copy-mature-object val)))))
+                (loop (%ptr-add curr 8))))))))
+
+(define (gc-major-cheney-scan! scan-start)
+  (let scan-loop ((scan scan-start))
+    (if (< scan (gc-mature-free))
+        (let* ((hdr (%raw-load scan 0))
+               (type (gc-hdr-type hdr))
+               (payload-bytes (gc-hdr-payload-bytes hdr))
+               (payload-addr (%ptr-add scan 8)))
+          (cond
+            ((= type 1)
+             (%raw-store! payload-addr 0 (gc-copy-if-mature (%raw-load payload-addr 0)))
+             (%raw-store! payload-addr 8 (gc-copy-if-mature (%raw-load payload-addr 8))))
+            ((= type 2)
+             (let ((num-fields (gc-hdr-num-fields hdr)))
+               (let f-loop ((i 1))
+                 (if (< i num-fields)
+                     (let ((slot-addr (%ptr-add payload-addr (* i 8))))
+                       (%raw-store! slot-addr 0 (gc-copy-if-mature (%raw-load slot-addr 0)))
+                       (f-loop (+ i 1)))))))
+            ((= type 5)
+             (if (gc-ephemeron-payload? payload-addr)
+                 (let ((prev (gc-pending-ephemerons)))
+                   (%raw-store! payload-addr 40 prev)
+                   (set-gc-pending-ephemerons! payload-addr))
+                 (let ((vec-len (%raw-load payload-addr 0)))
+                   (let vec-loop ((i 0))
+                     (if (< i vec-len)
+                         (let ((slot-addr (%ptr-add payload-addr (* (+ i 1) 8))))
+                           (%raw-store! slot-addr 0 (gc-copy-if-mature (%raw-load slot-addr 0)))
+                           (vec-loop (+ i 1))))))))
+            (else #t))
+          (scan-loop (%ptr-add scan (+ payload-bytes 8)))))))
+
+(define (gc-key-reachable-major? key)
+  (if (gc-major-pointer? key)
+      (let* ((orig (%ptr-untag key))
+             (hdr (%raw-load (%ptr-add orig -8) 0)))
+        (and (not (= (%ptr-tag hdr) 0))
+             (let ((addr (%ptr-untag hdr)))
+               (and (>= addr (gc-mature-to))
+                    (< addr (gc-mature-free))))))
+      #t))
+
+(define (gc-get-major-forwarded-addr key)
+  (if (gc-major-pointer? key)
+      (let* ((orig (%ptr-untag key))
+             (hdr (%raw-load (%ptr-add orig -8) 0)))
+        (if (and (not (= (%ptr-tag hdr) 0))
+                 (let ((addr (%ptr-untag hdr)))
+                   (and (>= addr (gc-mature-to))
+                        (< addr (gc-mature-free)))))
+            hdr
+            key))
+      key))
+
+(define (gc-resolve-ephemerons-major!)
+  (let fixed-point-loop ()
+    (let list-loop ((prev 0) (curr (gc-pending-ephemerons)) (progress #f))
+      (if (not (= curr 0))
+          (let* ((next (%raw-load curr 40))
+                 (key (%raw-load curr 16)))
+            (if (gc-key-reachable-major? key)
+                (let ((scan-before (gc-mature-free)))
+                  (%raw-store! curr 16 (gc-get-major-forwarded-addr key))
+                  (let ((datum (%raw-load curr 24)))
+                    (%raw-store! curr 24 (gc-copy-if-mature datum)))
+                  (gc-major-cheney-scan! scan-before)
+                  (if (= prev 0)
+                      (set-gc-pending-ephemerons! next)
+                      (%raw-store! prev 40 next))
+                  (list-loop prev next #t))
+                (list-loop curr next progress)))
+          (if progress
+              (fixed-point-loop)
+              #t)))))
+
+;;; Perform Major GC: compact live objects between mature-from and mature-to
+(define (gc-major-collect! current-rsp)
+  (set-gc-pending-ephemerons! 0)
+  (set-gc-major-old-free! (gc-mature-free))
+  (set-gc-mature-free! (gc-mature-to))
+  (let ((scan-start (gc-mature-to))
+        (deepest-sp (%get-rsp)))
+    (gc-major-scan-roots! deepest-sp (gc-gen-bottom))
+    (gc-major-scan-globals!)
+    (gc-major-cheney-scan! scan-start)
+    (gc-resolve-ephemerons-major!)
+    (gc-break-ephemerons!)
+    (let ((old-from (gc-mature-from)))
+      (set-gc-mature-from! (gc-mature-to))
+      (set-gc-mature-to! old-from)
+      (set-gc-major-old-free! 0)
+      (set-gc-major-count! (+ (gc-major-count) 1))
+      (gc-mature-free))))
+
 ;;; Perform Minor GC: promote live nursery objects to mature space, reset nursery pointer
 (define (gc-minor-collect! current-rsp)
   (set-gc-pending-ephemerons! 0)
@@ -841,18 +1089,21 @@
     (gc-scan-globals-generational!)
     ;; 2. Scan remembered set
     (gc-scan-remset!)
+    ;; 2.1 Scan existing mature objects for unbarriered Mature -> Nursery pointers
+    (gc-scan-old-mature-for-nursery! (gc-mature-from) scan-start)
     ;; 3. Cheney scan mature space to transitively promote nursery objects
     (gc-minor-cheney-scan! scan-start)
     ;; 3.1 Fixed-point ephemeron resolution
     (gc-resolve-ephemerons-generational!)
     ;; 3.2 Break remaining unreachable ephemerons
     (gc-break-ephemerons!)
-    ;; 4. Check mature space occupancy & trigger dynamic growth if > 70% (Issue #566)
+    ;; 4. Check mature space occupancy & trigger Major GC / dynamic growth if > 70% (Issue #566 / #1076)
     (gc-check-mature-growth! deepest-sp)
     ;; 5. Reset nursery allocation bump pointer back to nursery-base (cost = 0!)
     (%set-heap-ptr! (gc-nursery-base))
-    ;; 6. Reset remembered set
+    ;; 6. Reset remembered set and overflow flag
     (%raw-store! (%get-gc-state-ptr) 80 0)
+    (set-gc-remset-overflow! #f)
     ;; 7. Increment minor collection count
     (%raw-store! (%get-gc-state-ptr) 56 (%to-raw (+ (gc-minor-count) 1)))
     (gc-nursery-base)))

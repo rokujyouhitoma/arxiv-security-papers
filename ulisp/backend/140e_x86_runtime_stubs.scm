@@ -260,9 +260,11 @@
        (emit ".L_mmap_dual_done:"))
       (else
        ;; Generational Collector initialization (Pass 141)
+       ;; Reserve 24GB virtual address space (MAP_NORESERVE) so mature_from and mature_to
+       ;; can each grow up to max_size (8GB) without overlapping or mremap moves.
        (emit "    mov eax, 9")                     ; sys_mmap
        (emit "    xor edi, edi")                   ; addr = NULL
-       (emit "    mov rsi, 17179869184")           ; 16GB total address space reservation (Issue #779)
+       (emit "    mov rsi, 25769803776")           ; 24GB total address space reservation (Issue #1076)
        (emit "    mov edx, 3")                     ; PROT_READ|PROT_WRITE
        (emit "    mov r10d, 16418")                ; MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE (0x4022)
        (emit "    mov r8, -1")                     ; fd = -1
@@ -410,15 +412,15 @@
        (emit "    mov [rbx + 8], r12")             ; nursery_size
        (emit "    lea rdx, [rax + r12]")
        (emit "    mov [rbx + 16], rdx")            ; mature_base
-       (emit "    lea rcx, [rdx + r13]")
-       (emit "    mov [rbx + 24], rcx")            ; mature_to
+       (emit "    lea rcx, [rdx + r8]")
+       (emit "    mov [rbx + 24], rcx")            ; mature_to = mature_from + max_size
        (emit "    mov [rbx + 32], r13")            ; mature_size
        (emit "    mov [rbx + 40], rdx")            ; mature_free = mature_from
        (emit "    mov [rbx + 48], rbp")            ; stack_bottom
        (emit "    mov qword ptr [rbx + 56], 0")    ; minor_count = 0
        (emit "    mov qword ptr [rbx + 64], 0")    ; major_count = 0
-       (emit "    lea r9, [rcx + r13]")
-       (emit "    mov [rbx + 72], r9")             ; remset_ptr
+       (emit "    lea r9, [rcx + r8]")
+       (emit "    mov [rbx + 72], r9")             ; remset_ptr = mature_to + max_size
        (emit "    mov qword ptr [rbx + 80], 0")    ; remset_count = 0
        (emit "    mov qword ptr [rbx + 88], 1")    ; gen_mode = 1
        (emit "    mov [rbx + 96], r8")             ; max_size

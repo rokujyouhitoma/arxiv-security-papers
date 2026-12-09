@@ -292,6 +292,15 @@
 ;; -----------------------------------------------------------------------
 (define *vm-buf-pool-vec* (make-vector 64 #f))
 (define *vm-buf-pool-top* (make-vector 1 0))
+(define *vm-gc-tick-box* (make-vector 1 0))
+
+(define (%vm-maybe-gc!)
+  (let ((t (+ (vector-ref *vm-gc-tick-box* 0) 1)))
+    (if (>= t 2048)
+        (begin
+          (vector-set! *vm-gc-tick-box* 0 0)
+          (gc-reclaim-if-over! 64))
+        (vector-set! *vm-gc-tick-box* 0 t))))
 
 (define (%vm-acquire-buf!)
   (let ((top (vector-ref *vm-buf-pool-top* 0)))
@@ -448,6 +457,7 @@
                     (cond
                       ;; 12: CALL [argc]
                       ((= op 12)
+                       (%vm-maybe-gc!)
                        (let ((cur-f (vector-ref vstate 5)))
                          (if cur-f
                              (let ((f (- cur-f 1)))
@@ -557,6 +567,7 @@
                             (error "ulisp-vm: attempt to call non-procedure" callee)))))
                       ;; 13: TAILCALL [argc]
                       ((= op 13)
+                       (%vm-maybe-gc!)
                        (let ((cur-f (vector-ref vstate 5)))
                          (if cur-f
                              (let ((f (- cur-f 1)))

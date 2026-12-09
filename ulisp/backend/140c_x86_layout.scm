@@ -936,6 +936,43 @@
               #t
               (loop (cdr is)))))))
 
+(define (x86-body-max-neg-rsp insts)
+  (define (scan-opnd x cur-max)
+    (cond
+      ((not (pair? x)) cur-max)
+      ((eq? (car x) '%stack)
+       (if (and (pair? (cdr x)) (integer? (cadr x)) (< (cadr x) 0))
+           (max cur-max (- 0 (cadr x)))
+           cur-max))
+      ((eq? (car x) '%disp)
+       (if (and (= (length x) 3) (integer? (cadr x)) (< (cadr x) 0) (x86-rsp-sym? (caddr x)))
+           (max cur-max (- 0 (cadr x)))
+           cur-max))
+      ((eq? (car x) '%mem)
+       (if (and (= (length x) 3) (x86-rsp-sym? (cadr x)) (integer? (caddr x)) (< (caddr x) 0))
+           (max cur-max (- 0 (caddr x)))
+           cur-max))
+      (else
+       (scan-opnd (cdr x) (scan-opnd (car x) cur-max)))))
+  (let loop ((xs insts) (cur 0))
+    (if (null? xs)
+        cur
+        (let ((inst (car xs)))
+          (if (not (pair? inst))
+              (loop (cdr xs) cur)
+              (let ((op (car inst)))
+                (cond
+                  ((eq? op '%block)
+                   (loop (cdr xs) (max cur (x86-body-max-neg-rsp (cdddr inst)))))
+                  ((and (memq op '(%load %store))
+                        (>= (length inst) 4)
+                        (x86-rsp-sym? (if (eq? op '%load) (caddr inst) (cadr inst))))
+                   (let* ((off (if (eq? op '%load) (cadddr inst) (caddr inst)))
+                          (d (x86-rsp-offset-neg-depth off)))
+                     (loop (cdr xs) (max cur d))))
+                  (else
+                   (loop (cdr xs) (scan-opnd (cdr inst) cur))))))))))
+
 (define (prepend-lowered-instructions is acc)
   (let loop ((cur is) (res acc))
     (if (null? cur)
@@ -968,7 +1005,7 @@
                                  (not (has-dynamic-num-args? opt-body)))
                             (length params)
                             #f)))
-    (set-car! *inline-asm-frame-size* frame-size)
+    (set-car! *inline-asm-frame-size* (max frame-size (x86-body-max-neg-rsp opt-body)))
     (set-car! *inline-asm-leaf-caller-dead?*
               (and c-tu?
                    (let nl ((xs opt-body) (res '()))
@@ -1046,8 +1083,12 @@
               (set-car! *x86-c-tu-delta-calls* '())
               (set-car! *x86-c-tu-call-ordinal* 0)
               (list '%asm-function label (list 'frame-size out-frame-size) (cons 'body final-insts)))
-            (let ((lowered (lower-lir-instruction (car rest))))
-              (loop (cdr rest) (prepend-lowered-instructions lowered acc))))))))
+            (let ((match-alloc (x86-match-lowered-bump-alloc rest)))
+              (if match-alloc
+                  (let ((lowered (lower-lir-instruction (cons '%alloc match-alloc))))
+                    (loop (cdddr rest) (prepend-lowered-instructions lowered acc)))
+                  (let ((lowered (lower-lir-instruction (car rest))))
+                    (loop (cdr rest) (prepend-lowered-instructions lowered acc))))))))))
 
 (define (select-instructions-main main-clause)
   (let* ((c-tu? (eq? (car *backend-gc-mode*) 'c-tu))
@@ -1055,7 +1096,7 @@
          (frame-size (if frame-size-entry (cadr frame-size-entry) 0))
          (raw-body (cdr (assq 'body (cdr main-clause))))
          (main-body (if c-tu? (c99-extract-global-init-insts raw-body) raw-body)))
-    (set-car! *inline-asm-frame-size* frame-size)
+    (set-car! *inline-asm-frame-size* (max frame-size (x86-body-max-neg-rsp main-body)))
     (set-car! *inline-asm-leaf-caller-dead?* #f)
     (set-car! *x86-cur-fn-sym* #f)
     (set-car! *x86-c-tu-hoist-frame* 0)
@@ -1095,8 +1136,12 @@
           (let ((inst (car rest)))
             (if (eq? (car inst) '%return)
                 (loop (cdr rest) acc)
-                (let ((lowered (lower-lir-instruction inst)))
-                  (loop (cdr rest) (prepend-lowered-instructions lowered acc)))))))))
+                (let ((match-alloc (x86-match-lowered-bump-alloc rest)))
+                  (if match-alloc
+                      (let ((lowered (lower-lir-instruction (cons '%alloc match-alloc))))
+                        (loop (cdddr rest) (prepend-lowered-instructions lowered acc)))
+                      (let ((lowered (lower-lir-instruction inst)))
+                        (loop (cdr rest) (prepend-lowered-instructions lowered acc)))))))))))
 
 (define (select-instructions-x86 prog)
   (reset-x86-switch-tables!)

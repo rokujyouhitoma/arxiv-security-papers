@@ -389,10 +389,10 @@ prepare_ulisp_expanded_compiler() {
     local expanded="$BUILD_DIR/compiler_r7rs_expanded.scm"
     if [ ! -s "$expanded" ] || [ "$ULISP_DIR/compiler.scm" -nt "$expanded" ] || [ "$ULISP_DIR/tools/r7rs_define_macro_loader.scm" -nt "$expanded" ]; then
         echo "[1/3] Stage 1: Expanding compiler.scm macros to R7RS via r7rs_define_macro_loader.scm..."
-        env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited \
+        env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited \
             ULISP_LOADER_COMPAT=1 ULISP_LOADER_DUMP=1 ULISP_LOADER_SILENT=1 \
             ULISP_LOADER_TARGET="$ULISP_DIR/compiler.scm" \
-            "$interp_bin" --max-stack 131072 --fuel unlimited \
+            "$interp_bin" --max-stack 524288 --fuel unlimited \
             "$ULISP_DIR/tools/r7rs_define_macro_loader.scm" > "${expanded}.tmp"
         mv -f "${expanded}.tmp" "$expanded"
     fi
@@ -613,7 +613,7 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
        [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ] || \
        [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ] || \
        [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
-        MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-8000}"
+        MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-2000}"
     else
         MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-2000}"
     fi
@@ -649,22 +649,22 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     if [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-vm" "bin/ulisp-vm"
         prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-vm"
-        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-vm --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-vm --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
         STAGE1_HOST_LABEL="ULisp VM"
     elif [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
         prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
-        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
         STAGE1_HOST_LABEL="ULisp JIT"
     elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
         prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
-        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --no-jit --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --no-jit --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
         STAGE1_HOST_LABEL="ULisp JIT --no-jit"
     elif [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-cng" "bin/ulisp-cng"
         prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-cng"
-        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-cng --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-cng --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
         STAGE1_HOST_LABEL="ULisp CNG"
     fi
 
@@ -772,25 +772,25 @@ elif [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-vm" "bin/ulisp-vm"
     prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-vm"
     echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp VM ($ULISP_DIR/bin/ulisp-vm)..."
-    run_stage "Stage 1 (ULisp VM)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-vm" --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    run_stage "Stage 1 (ULisp VM)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-vm" --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
     compile_asm "Stage 1 (ULisp VM)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
     prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
     echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp JIT ($ULISP_DIR/bin/ulisp-jit)..."
-    run_stage "Stage 1 (ULisp JIT)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    run_stage "Stage 1 (ULisp JIT)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
     compile_asm "Stage 1 (ULisp JIT)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
     prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
     echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp JIT --no-jit ($ULISP_DIR/bin/ulisp-jit --no-jit)..."
-    run_stage "Stage 1 (ULisp JIT --no-jit)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --no-jit --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    run_stage "Stage 1 (ULisp JIT --no-jit)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --no-jit --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
     compile_asm "Stage 1 (ULisp JIT --no-jit)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-cng" "bin/ulisp-cng"
     prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-cng"
     echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp CNG ($ULISP_DIR/bin/ulisp-cng)..."
-    run_stage "Stage 1 (ULisp CNG)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-cng" --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    run_stage "Stage 1 (ULisp CNG)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
     compile_asm "Stage 1 (ULisp CNG)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_GOSH:-0}" = "1" ] && [ -n "$GOSH_BIN" ]; then
     echo "[1/3] Stage 1: Fast compiling $BOOTSTRAP_TARGET_NAME using Gauche ($GOSH_BIN)..."

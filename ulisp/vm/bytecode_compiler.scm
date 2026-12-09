@@ -5,9 +5,9 @@
 ;;; =======================================================================
 
 ;; Compiler state for one lambda / top-level proto:
-;; #(name code-vec-box pc-box consts-rev-box next-const-box arity rest? next-slot-box)
+;; #(name code-vec-box pc-box consts-rev-box next-const-box arity rest? next-slot-box max-slot-box)
 (define (%vm-make-cstate name arity rest? init-slots)
-  (let ((v (make-vector 8 #f)))
+  (let ((v (make-vector 9 #f)))
     (vector-set! v 0 name)
     (vector-set! v 1 (cons (make-vector 64 0) '()))
     (vector-set! v 2 (cons 0 '()))
@@ -16,6 +16,7 @@
     (vector-set! v 5 arity)
     (vector-set! v 6 (if rest? #t #f))
     (vector-set! v 7 (cons init-slots '()))
+    (vector-set! v 8 (cons init-slots '()))
     v))
 
 (define (%vm-cstate-emit! cs val)
@@ -56,9 +57,19 @@
 
 (define (%vm-cstate-alloc-slot! cs)
   (let* ((sbox (vector-ref cs 7))
-         (s (car sbox)))
-    (set-car! sbox (+ s 1))
+         (mbox (vector-ref cs 8))
+         (s (car sbox))
+         (next (+ s 1)))
+    (set-car! sbox next)
+    (if (> next (car mbox))
+        (set-car! mbox next))
     s))
+
+(define (%vm-cstate-slot-mark cs)
+  (car (vector-ref cs 7)))
+
+(define (%vm-cstate-restore-slot! cs mark)
+  (set-car! (vector-ref cs 7) mark))
 
 (define (%vm-cstate-finish proto-name cs)
   (let* ((raw-vec (car (vector-ref cs 1)))
@@ -68,7 +79,7 @@
          (consts-vec (list->vector consts-list))
          (arity (vector-ref cs 5))
          (rest? (vector-ref cs 6))
-         (num-locals (car (vector-ref cs 7))))
+         (num-locals (car (vector-ref cs 8))))
     (let loop ((i 0))
       (if (< i pc)
           (begin
@@ -620,6 +631,31 @@
       (or (%vm-expr-has-closure-form? (car lst))
           (%vm-expr-list-has-closure-form? (cdr lst)))))
 
+(define (%vm-expr-has-closure-or-macro? expr glob-env)
+  (if (pair? expr)
+      (let ((h (car expr)))
+        (cond
+          ((eq? h 'quote) #f)
+          ((memq h '(lambda case-lambda letrec letrec* delay delay-force
+                     guard parameterize do define define-values
+                     let-values let*-values cond-expand
+                     call/cc call-with-current-continuation))
+           #t)
+          ((and (eq? h 'let) (pair? (cdr expr)) (symbol? (cadr expr)))
+           #t)
+          ((and (symbol? h) glob-env (%r7rs-env-find-macro glob-env h))
+           #t)
+          (else
+           (or (%vm-expr-has-closure-or-macro? h glob-env)
+               (%vm-expr-has-closure-or-macro? (cdr expr) glob-env)))))
+      #f))
+
+(define (%vm-expr-list-has-closure-or-macro? lst glob-env)
+  (if (null? lst)
+      #f
+      (or (%vm-expr-has-closure-or-macro? (car lst) glob-env)
+          (%vm-expr-list-has-closure-or-macro? (cdr lst) glob-env))))
+
 (define (%vm-named-let-tail-seq? lname exprs arity)
   (cond
     ((null? exprs) #t)
@@ -843,71 +879,87 @@
                 (if (and (not (memq lname vars))
                          (not (%vm-expr-list-has-closure-form? norm-body))
                          (%vm-named-let-tail-only? lname norm-body (length vars)))
-                    (let ((slots
-                            (let loop ((bs bindings) (acc '()))
-                              (if (null? bs) (reverse acc)
-                                  (loop (cdr bs) (cons (%vm-cstate-alloc-slot! cs) acc))))))
+                    (begin
                       (let ev-loop ((es inits))
                         (if (pair? es)
                             (begin
                               (%vm-compile-expr cs (car es) lex #f glob-env)
                               (ev-loop (cdr es)))))
-                      (let st-loop ((rs (reverse slots)))
-                        (if (pair? rs)
-                            (begin
-                              (%vm-emit-lset! cs 0 (car rs))
-                              (%vm-cstate-emit! cs *vm-op-pop*)
-                              (st-loop (cdr rs)))))
-                      (let* ((loop-pc (%vm-cstate-pc cs))
-                             (new-pairs
-                               (let mk ((vs vars) (ss slots) (acc '()))
-                                 (if (null? vs) acc
-                                     (mk (cdr vs) (cdr ss) (cons (cons (car vs) (car ss)) acc)))))
-                             (new-top (if (null? lex) new-pairs (append new-pairs (car lex))))
-                             (new-lex (cons new-top (if (null? lex) '() (cdr lex))))
-                             (saved-loops (car *vm-active-loops*)))
-                        (set-car! *vm-active-loops* (cons (cons lname (cons loop-pc slots)) saved-loops))
-                        (%vm-compile-seq cs norm-body new-lex tail? glob-env)
-                        (set-car! *vm-active-loops* saved-loops)))
+                      (let* ((slot-mark (%vm-cstate-slot-mark cs))
+                             (slots
+                               (let loop ((bs bindings) (acc '()))
+                                 (if (null? bs) (reverse acc)
+                                     (loop (cdr bs) (cons (%vm-cstate-alloc-slot! cs) acc))))))
+                        (let st-loop ((rs (reverse slots)))
+                          (if (pair? rs)
+                              (begin
+                                (%vm-emit-lset! cs 0 (car rs))
+                                (%vm-cstate-emit! cs *vm-op-pop*)
+                                (st-loop (cdr rs)))))
+                        (let* ((loop-pc (%vm-cstate-pc cs))
+                               (new-pairs
+                                 (let mk ((vs vars) (ss slots) (acc '()))
+                                   (if (null? vs) acc
+                                       (mk (cdr vs) (cdr ss) (cons (cons (car vs) (car ss)) acc)))))
+                               (new-top (if (null? lex) new-pairs (append new-pairs (car lex))))
+                               (new-lex (cons new-top (if (null? lex) '() (cdr lex))))
+                               (saved-loops (car *vm-active-loops*)))
+                          (set-car! *vm-active-loops* (cons (cons lname (cons loop-pc slots)) saved-loops))
+                          (%vm-compile-seq cs norm-body new-lex tail? glob-env)
+                          (set-car! *vm-active-loops* saved-loops)
+                          (if (not (%vm-expr-list-has-closure-or-macro? norm-body glob-env))
+                              (%vm-cstate-restore-slot! cs slot-mark)))))
                     (let ((l-form (list 'letrec
                                         (list (list lname (cons 'lambda (cons vars body))))
                                         (cons lname inits))))
                       (%vm-compile-expr cs l-form lex tail? glob-env))))
               ;; Standard let: evaluate inits in outer lex, bind in new slots
               (let* ((bindings (cadr expr))
-                     (body (cddr expr))
-                     (slots
-                       (let loop ((bs bindings) (acc '()))
-                         (if (null? bs) (reverse acc)
-                             (loop (cdr bs) (cons (%vm-cstate-alloc-slot! cs) acc))))))
+                     (body (cddr expr)))
                 (let ev-loop ((bs bindings))
                   (if (pair? bs)
                       (begin
                         (%vm-compile-expr cs (cadar bs) lex #f glob-env)
                         (ev-loop (cdr bs)))))
-                ;; Pop evaluated inits in reverse into slots
-                (let st-loop ((rs (reverse slots)))
-                  (if (pair? rs)
-                      (begin
-                        (%vm-emit-lset! cs 0 (car rs))
-                        (%vm-cstate-emit! cs *vm-op-pop*)
-                        (st-loop (cdr rs)))))
-                (let* ((new-pairs
-                         (let mk ((bs bindings) (ss slots) (acc '()))
-                           (if (null? bs) acc
-                               (mk (cdr bs) (cdr ss) (cons (cons (caar bs) (car ss)) acc)))))
-                       (new-top (if (null? lex) new-pairs (append new-pairs (car lex))))
-                       (new-lex (cons new-top (if (null? lex) '() (cdr lex))))
-                       (norm-body (%vm-normalize-body body glob-env)))
-                  (%vm-compile-seq cs norm-body new-lex tail? glob-env)))))
+                (let* ((slot-mark (%vm-cstate-slot-mark cs))
+                       (slots
+                         (let loop ((bs bindings) (acc '()))
+                           (if (null? bs) (reverse acc)
+                               (loop (cdr bs) (cons (%vm-cstate-alloc-slot! cs) acc))))))
+                  ;; Pop evaluated inits in reverse into slots
+                  (let st-loop ((rs (reverse slots)))
+                    (if (pair? rs)
+                        (begin
+                          (%vm-emit-lset! cs 0 (car rs))
+                          (%vm-cstate-emit! cs *vm-op-pop*)
+                          (st-loop (cdr rs)))))
+                  (let* ((new-pairs
+                           (let mk ((bs bindings) (ss slots) (acc '()))
+                             (if (null? bs) acc
+                                 (mk (cdr bs) (cdr ss) (cons (cons (caar bs) (car ss)) acc)))))
+                         (new-top (if (null? lex) new-pairs (append new-pairs (car lex))))
+                         (new-lex (cons new-top (if (null? lex) '() (cdr lex))))
+                         (norm-body (%vm-normalize-body body glob-env)))
+                    (%vm-compile-seq cs norm-body new-lex tail? glob-env)
+                    (if (not (%vm-expr-list-has-closure-or-macro? norm-body glob-env))
+                        (%vm-cstate-restore-slot! cs slot-mark)))))))
 
          ;; (let* ((v e) ...) body ...)
          ((eq? head 'let*)
-          (let ((bindings (cadr expr))
-                (body (cddr expr)))
+          (let* ((bindings (cadr expr))
+                 (body (cddr expr))
+                 (norm-body (%vm-normalize-body body glob-env))
+                 (init-exprs (map (lambda (b) (cadr b)) bindings))
+                 (can-reclaim?
+                  (and (not (%vm-expr-list-has-closure-or-macro? norm-body glob-env))
+                       (not (%vm-expr-list-has-closure-or-macro? init-exprs glob-env))))
+                 (slot-mark (%vm-cstate-slot-mark cs)))
             (let loop ((bs bindings) (cur-lex lex))
               (if (null? bs)
-                  (%vm-compile-seq cs (%vm-normalize-body body glob-env) cur-lex tail? glob-env)
+                  (begin
+                    (%vm-compile-seq cs norm-body cur-lex tail? glob-env)
+                    (if can-reclaim?
+                        (%vm-cstate-restore-slot! cs slot-mark)))
                   (let* ((b (car bs))
                          (var (car b))
                          (slot (%vm-cstate-alloc-slot! cs))

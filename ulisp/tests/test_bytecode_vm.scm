@@ -206,4 +206,45 @@
     (eval '(cond-expand ((not r7rs ulisp) 'bad) (else 'ok))
           (interaction-environment))))
 
+;; Lexical slot reclamation & closure-preservation tests (Issue #1076)
+(define (vm-slot-reclaim-chain n)
+  (let ((acc 0))
+    (let ((a1 (+ n 1))) (set! acc (+ acc a1)))
+    (let ((a2 (+ n 2))) (set! acc (+ acc a2)))
+    (let ((a3 (+ n 3))) (set! acc (+ acc a3)))
+    (let ((a4 (+ n 4))) (set! acc (+ acc a4)))
+    (let ((a5 (+ n 5))) (set! acc (+ acc a5)))
+    (let* ((b1 (+ n 6)) (b2 (+ b1 1))) (set! acc (+ acc (+ b1 b2))))
+    (let* ((b3 (+ n 7)) (b4 (+ b3 1))) (set! acc (+ acc (+ b3 b4))))
+    (let* ((b5 (+ n 8)) (b6 (+ b5 1))) (set! acc (+ acc (+ b5 b6))))
+    (let ((a9 (+ n 9))) (set! acc (+ acc a9)))
+    (let ((a10 (+ n 10))) (set! acc (+ acc a10)))
+    (let ((a11 (+ n 11))) (set! acc (+ acc a11)))
+    (let ((a12 (+ n 12))) (set! acc (+ acc a12)))
+    (let ((a13 (+ n 13))) (set! acc (+ acc a13)))
+    (let ((a14 (+ n 14))) (set! acc (+ acc a14)))
+    (let ((a15 (+ n 15))) (set! acc (+ acc a15)))
+    (let ((a16 (+ n 16))) (set! acc (+ acc a16)))
+    (let ((a17 (+ n 17))) (set! acc (+ acc a17)))
+    (let ((a18 (+ n 18))) (set! acc (+ acc a18)))
+    (let ((a19 (+ n 19))) (set! acc (+ acc a19)))
+    (let ((a20 (+ n 20))) (set! acc (+ acc a20)))
+    (if (<= n 0)
+        acc
+        (+ acc (vm-slot-reclaim-chain (- n 1))))))
+
+(assert-eqv 'vm-slot-reclaim-chain-5 1749 (vm-slot-reclaim-chain 5))
+
+(assert-eqv 'vm-slot-reclaim-closure-in-init 109
+  (let ((f (let ((x 10)) (lambda () x))))
+    (let ((y 99))
+      (+ (f) y))))
+
+(assert-eqv 'vm-slot-reclaim-closure-in-body 109
+  (let ((f #f))
+    (let ((x 10))
+      (set! f (lambda () x)))
+    (let ((y 99))
+      (+ (f) y))))
+
 'PASS

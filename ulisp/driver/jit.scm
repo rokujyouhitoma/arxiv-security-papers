@@ -1161,6 +1161,29 @@
               (loop (append (cdr f) (cdr fs)) acc)
               (loop (cdr fs) (cons f acc)))))))
 
+(define (%tiered-uses-dynamic-macro? x glob-env)
+  (cond
+    ((not (pair? x)) #f)
+    ((eq? (car x) 'quote) #f)
+    ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type
+                      delay delay-force with-exception-handler raise raise-continuable
+                      guard rationalize call/cc call-with-current-continuation))
+     #t)
+    ((and (symbol? (car x)) glob-env (%r7rs-env-find-macro glob-env (car x)))
+     #t)
+    ((and (memq (car x) '(let let* letrec letrec*))
+          (pair? (cdr x))
+          (list? (cadr x))
+          (let loop ((bs (cadr x)))
+            (and (pair? bs)
+                 (or (and (pair? (car bs))
+                          (memq (caar bs) '(=> else)))
+                     (loop (cdr bs))))))
+     #t)
+    (else
+     (or (%tiered-uses-dynamic-macro? (car x) glob-env)
+         (%tiered-uses-dynamic-macro? (cdr x) glob-env)))))
+
 (define (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold)
   (set-car! *cng-native-exec-enabled* #t)
   (register-core-anf-trace-hook! #f)
@@ -1200,11 +1223,11 @@
                    (let ((f (car fs)))
                      (if (and (pair? f) (eq? (car f) 'begin))
                          (loop (append (%tiered-flatten-begins (cdr f)) (cdr fs)) last-val)
-                         (let ((use-eval? (%ssot-uses-dynamic-macro-or-record? f))
-                               (compiled (if (%ssot-uses-dynamic-macro-or-record? f)
-                                             '(%vm-compile-fallback dynamic)
-                                             (guard (cex (else (list '%vm-compile-fallback cex)))
-                                               (list '%vm-compiled (vm-compile-form f glob-env))))))
+                         (let* ((use-eval? (%tiered-uses-dynamic-macro? f glob-env))
+                                (compiled (if use-eval?
+                                              '(%vm-compile-fallback dynamic)
+                                              (guard (cex (else (list '%vm-compile-fallback cex)))
+                                                (list '%vm-compiled (vm-compile-form f glob-env))))))
                            (let ((v (if (and (not use-eval?) (eq? (car compiled) '%vm-compiled))
                                         (vm-run (cadr compiled) glob-env vm-fuel)
                                         (eval f glob-env))))
