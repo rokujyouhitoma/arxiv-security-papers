@@ -904,6 +904,17 @@
             (else (emit-x86-64 lir 'all)))
           (flush-output-port)))))
 
+(define (%cng-has-include-form? fs)
+  (let loop ((xs fs))
+    (if (null? xs)
+        #f
+        (let ((f (car xs)))
+          (if (and (pair? f)
+                   (or (eq? (car f) 'include)
+                       (eq? (car f) 'include-ci)))
+              #t
+              (loop (cdr xs)))))))
+
 (define (run-cng-execute-opts forms quiet? pure-aot?)
   (if (eq? *cng-pc-counter* 'never-prune-stdlib)
       (list (interaction-environment)
@@ -936,7 +947,11 @@
   (%r7rs-set-eval-backend!
    (make-r7rs-core-anf-eval-backend
     (lambda (e env) (%eval-core e '() env))))
-  (let* ((flat-forms (cng-flatten-begins forms))
+  (let* ((flat0 (cng-flatten-begins forms))
+         (flat-forms
+          (if (%cng-has-include-form? flat0)
+              (cng-flatten-begins (map ast-strip-span-all (expand-includes-in-forms flat0)))
+              flat0))
          (sess (cng-make-session))
          (ssot-env-box (cons #f '()))
          (synced-box (cons '() '()))
@@ -1249,24 +1264,26 @@
       (else
        (if max-stack
            (vm-set-max-stack-size! max-stack))
-       (let ((forms
-              (cond
-                ((eq? input-mode 'expr)
-                 (let* ((p (open-input-string target))
-                        (fs (read-all-forms-from-port p)))
-                   (close-input-port p)
-                   fs))
-                ((eq? input-mode 'file)
-                 (let ((p (open-input-file target)))
-                   (if (not p)
-                       (begin
-                         (cli-stderr-line (string-append "ulisp-jit: failed to open file: " target))
-                         (exit 1)))
-                   (let ((fs (read-all-forms-from-port p)))
-                     (close-port p)
-                     fs)))
-                (else
-                 (read-all-forms-from-port (current-input-port))))))
+       (cli-apply-runtime-env! parsed)
+       (set-helpers-feature-hook! (lambda (feat) (if (memq feat (features)) #t #f)))
+       (set-helpers-include-path-hook! ulisp-resolve-load-path)
+       (let* ((action-forms
+               (cli-collect-action-forms (cli-opts-actions parsed) read-all-forms-from-port "ulisp-jit"))
+              (main-forms
+               (cond
+                 ((eq? input-mode 'actions) '())
+                 ((eq? input-mode 'file)
+                  (let ((p (open-input-file target)))
+                    (if (not p)
+                        (begin
+                          (cli-stderr-line (string-append "ulisp-jit: failed to open file: " target))
+                          (exit 1)))
+                    (let ((fs (read-all-forms-from-port p)))
+                      (close-port p)
+                      fs)))
+                 (else
+                  (read-all-forms-from-port (current-input-port)))))
+              (forms (append action-forms main-forms)))
          (if (null? forms)
              (begin
                (if (not quiet?)

@@ -179,8 +179,12 @@
                     (loop (+ i 1))))))))
 
 (define (find-included-file path)
-  (let ((try-file (lambda (p) (if (file-exists? p) p #f))))
-    (or (try-file path)
+  (let ((try-file (lambda (p) (if (file-exists? p) p #f)))
+        (hook (car *helpers-include-path-hook*)))
+    (or (and hook
+             (let ((cand (hook path)))
+               (and cand (file-exists? cand) cand)))
+        (try-file path)
         (try-file (string-append "ulisp/" path))
         (if (string-starts-with? path "ulisp/")
             (try-file (substring path 6 (string-length path)))

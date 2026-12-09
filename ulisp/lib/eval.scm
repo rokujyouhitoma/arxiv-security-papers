@@ -2812,7 +2812,8 @@
          (error "load: expected string filename" filename)
          (if (not (environment? env))
              (error "load: expected environment specifier" env)
-             (let ((port (open-input-file filename)))
+             (let* ((resolved (ulisp-resolve-load-path filename))
+                    (port (open-input-file resolved)))
                (if (not port)
                    (error "load: unable to open file" filename)
                    (dynamic-wind

@@ -98,24 +98,24 @@
       (else
        (if max-stack
            (vm-set-max-stack-size! max-stack))
-       (let ((forms
-              (cond
-                ((eq? mode 'expr)
-                 (let* ((p (open-input-string target))
-                        (fs (%vm-read-all-from-port p)))
-                   (close-input-port p)
-                   fs))
-                ((eq? mode 'file)
-                 (let ((p (open-input-file target)))
-                   (if (not p)
-                       (begin
-                         (cli-stderr-line (string-append "ulisp-vm: failed to open file: " target))
-                         (exit 1)))
-                   (let ((fs (%vm-read-all-from-port p)))
-                     (close-input-port p)
-                     fs)))
-                (else
-                 (%vm-read-all-from-port (current-input-port))))))
+       (cli-apply-runtime-env! parsed)
+       (let* ((action-forms
+               (cli-collect-action-forms (cli-opts-actions parsed) %vm-read-all-from-port "ulisp-vm"))
+              (main-forms
+               (cond
+                 ((eq? mode 'actions) '())
+                 ((eq? mode 'file)
+                  (let ((p (open-input-file target)))
+                    (if (not p)
+                        (begin
+                          (cli-stderr-line (string-append "ulisp-vm: failed to open file: " target))
+                          (exit 1)))
+                    (let ((fs (%vm-read-all-from-port p)))
+                      (close-input-port p)
+                      fs)))
+                 (else
+                  (%vm-read-all-from-port (current-input-port)))))
+              (forms (append action-forms main-forms)))
          (if (null? forms)
              (begin
                (if (not quiet?)

@@ -2317,17 +2317,30 @@
 (define (set-current-target-arch! arch)
   (set-car! *current-target-arch* arch))
 
+(define *helpers-feature-hook* (cons #f '()))
+
+(define (set-helpers-feature-hook! fn)
+  (set-car! *helpers-feature-hook* fn))
+
+(define *helpers-include-path-hook* (cons #f '()))
+
+(define (set-helpers-include-path-hook! fn)
+  (set-car! *helpers-include-path-hook* fn))
+
 (define (ulisp-supported-feature? feat)
-  (cond
-    ((memq feat '(aarch64 arm64))
-     (let ((tgt (current-target-arch)))
-       (or (eq? tgt 'aarch64) (eq? tgt 'arm64))))
-    ((memq feat '(x86-64 x86_64))
-     (let ((tgt (current-target-arch)))
-       (or (eq? tgt 'x86_64) (eq? tgt 'x86-64) (eq? tgt 'elf) (eq? tgt 'asm) (eq? tgt 'obj) (eq? tgt 'elf-obj))))
-    ((memq feat '(ulisp r7rs exact-closed little-endian posix linux unix srfi-14 srfi-64 srfi-78 srfi-116 srfi-117 srfi-127 srfi-134 srfi-146 srfi-193 srfi-252))
-     #t)
-    (else #f)))
+  (let ((hook (car *helpers-feature-hook*)))
+    (if hook
+        (hook feat)
+        (cond
+          ((memq feat '(aarch64 arm64))
+           (let ((tgt (current-target-arch)))
+             (or (eq? tgt 'aarch64) (eq? tgt 'arm64))))
+          ((memq feat '(x86-64 x86_64))
+           (let ((tgt (current-target-arch)))
+             (or (eq? tgt 'x86_64) (eq? tgt 'x86-64) (eq? tgt 'elf) (eq? tgt 'asm) (eq? tgt 'obj) (eq? tgt 'elf-obj))))
+          ((memq feat '(ulisp r7rs exact-closed little-endian posix linux unix srfi-14 srfi-64 srfi-78 srfi-116 srfi-117 srfi-127 srfi-134 srfi-146 srfi-193 srfi-252))
+           #t)
+          (else #f)))))
 
 (define (builtin-library-name? name)
   (and (pair? name)
@@ -2350,8 +2363,12 @@
           (loop (cdr rest) (string-append acc "/" part))))))
 
 (define (find-included-file path)
-  (let ((try-file (lambda (p) (if (file-exists? p) p #f))))
-    (or (try-file path)
+  (let ((try-file (lambda (p) (if (file-exists? p) p #f)))
+        (hook (car *helpers-include-path-hook*)))
+    (or (and hook
+             (let ((cand (hook path)))
+               (and cand (file-exists? cand) cand)))
+        (try-file path)
         (try-file (string-append "ulisp/" path))
         (if (string-starts-with? path "ulisp/")
             (try-file (substring path 6 (string-length path)))

@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit test_interpreter_cli_common
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit test_interpreter_cli_common test_interpreter_gauche_compat_cli
 
 .DELETE_ON_ERROR:
 
@@ -2809,6 +2809,53 @@ test_interpreter_resource_limits: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
 	@res_jit="$$(ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-jit --mode=tiered --tier1-threshold 999999 -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
 	test "$$res_jit" = "5000" || { echo "FAIL: ulisp-jit tiered deep recursion -> $$res_jit"; exit 1; }
 	@echo "  [PASS] Interpreter resource limits & bootstrap profile checks passed"
+
+test_interpreter_gauche_compat_cli: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng tools/r7rs_define_macro_loader.scm
+	@echo "=== Testing Gauche/Chibi Compat CLI Options (-l/-e/-I/-A/-F) & Auto (command-line) Shift Across All 4 Modes (#1074) ==="
+	@mkdir -p build/cli1074/dir_a build/cli1074/dir_b
+	@printf '(define x 42)\n' > build/cli1074/preload.scm
+	@printf '(define lib-origin (quote from-a))\n' > build/cli1074/dir_a/lib_probe_1074.scm
+	@printf '(define lib-origin (quote from-b))\n' > build/cli1074/dir_b/lib_probe_1074.scm
+	@printf '(define only-b-val 77)\n' > build/cli1074/dir_b/only_b_1074.scm
+	@printf '(define inc-origin (quote inc-from-a))\n' > build/cli1074/dir_a/inc_probe_1074.scm
+	@printf '(define inc-origin (quote inc-from-b))\n' > build/cli1074/dir_b/inc_probe_1074.scm
+	@printf '(command-line)\n' > build/cli1074/main_args.scm
+	@printf '(begin (write (command-line)) (newline))\n' > build/cli1074/loader_target.scm
+	@for cmd in "./bin/ulisp-vm" "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
+		rm -f build/cli1074/err.txt; \
+		r1=$$($$cmd -q -l build/cli1074/preload.scm -e '(set! x (+ x 10))' -e 'x'); \
+		test "$$r1" = "52" || { echo "FAIL: $$cmd -l/-e/-e -> $$r1"; exit 1; }; \
+		r2=$$($$cmd -q -e '(define y 10)' -e '(set! y (* y 3))' -l build/cli1074/preload.scm -e '(+ y x)'); \
+		test "$$r2" = "72" || { echo "FAIL: $$cmd interleaved -e/-e/-l/-e -> $$r2"; exit 1; }; \
+		r3=$$($$cmd -q -I build/cli1074/dir_a -A build/cli1074/dir_b -l lib_probe_1074.scm -e 'lib-origin'); \
+		test "$$r3" = "from-a" || { echo "FAIL: $$cmd -I vs -A load -> $$r3"; exit 1; }; \
+		r4=$$($$cmd -q -A build/cli1074/dir_b -l only_b_1074.scm -e 'only-b-val'); \
+		test "$$r4" = "77" || { echo "FAIL: $$cmd -A load -> $$r4"; exit 1; }; \
+		r5=$$($$cmd -q -F my-custom-1074 -e '(list (and (memq (quote my-custom-1074) (features)) #t) (cond-expand (my-custom-1074 (quote yes)) (else (quote no))))'); \
+		test "$$r5" = "(#t yes)" || { echo "FAIL: $$cmd -F add -> $$r5"; exit 1; }; \
+		r6=$$($$cmd -q -F -r7rs -e '(list (and (memq (quote r7rs) (features)) #t) (cond-expand (r7rs (quote has)) (else (quote gone))))'); \
+		test "$$r6" = "(#f gone)" || { echo "FAIL: $$cmd -F remove -> $$r6"; exit 1; }; \
+		r7=$$($$cmd -q -I build/cli1074/dir_a build/cli1074/main_args.scm -o out.s --foo bar); \
+		test "$$r7" = '("build/cli1074/main_args.scm" "-o" "out.s" "--foo" "bar")' || { echo "FAIL: $$cmd (command-line) shift -> $$r7"; exit 1; }; \
+		r8=$$(ULISP_LOADER_SILENT=1 $$cmd -q -I build/cli1074/dir_a -F my-custom-1074 tools/r7rs_define_macro_loader.scm build/cli1074/loader_target.scm --flag arg1); \
+		echo "$$r8" | grep -q '("build/cli1074/loader_target.scm" "--flag" "arg1")' || { echo "FAIL: $$cmd loader (command-line) -> $$r8"; exit 1; }; \
+		if $$cmd -l /nonexistent/missing_1074.scm -e '1' >build/cli1074/out.txt 2>build/cli1074/err.txt; then echo "FAIL: $$cmd missing -l must fail"; exit 1; fi; \
+		test ! -s build/cli1074/out.txt && test -s build/cli1074/err.txt || { echo "FAIL: $$cmd missing -l polluted stdout or empty stderr"; exit 1; }; \
+		if $$cmd -F "" -e '1' >build/cli1074/out.txt 2>build/cli1074/err.txt; then echo "FAIL: $$cmd empty -F must fail"; exit 1; fi; \
+		test ! -s build/cli1074/out.txt && test -s build/cli1074/err.txt || { echo "FAIL: $$cmd empty -F bad stdio"; exit 1; }; \
+		if $$cmd -F "-" -e '1' >build/cli1074/out.txt 2>build/cli1074/err.txt; then echo "FAIL: $$cmd dash -F must fail"; exit 1; fi; \
+		test ! -s build/cli1074/out.txt && test -s build/cli1074/err.txt || { echo "FAIL: $$cmd dash -F bad stdio"; exit 1; }; \
+		if $$cmd -F "bad feat" -e '1' >build/cli1074/out.txt 2>build/cli1074/err.txt; then echo "FAIL: $$cmd whitespace -F must fail"; exit 1; fi; \
+		test ! -s build/cli1074/out.txt && test -s build/cli1074/err.txt || { echo "FAIL: $$cmd whitespace -F bad stdio"; exit 1; }; \
+		if $$cmd -I "" -e '1' >build/cli1074/out.txt 2>build/cli1074/err.txt; then echo "FAIL: $$cmd empty -I must fail"; exit 1; fi; \
+		test ! -s build/cli1074/out.txt && test -s build/cli1074/err.txt || { echo "FAIL: $$cmd empty -I bad stdio"; exit 1; }; \
+		echo "  [PASS] $$cmd (-l/multi -e/-I/-A/-F/(command-line)/loader/neg-guards) -> PASS"; \
+	done
+	@for cmd in "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
+		ri=$$($$cmd -q -I build/cli1074/dir_a -A build/cli1074/dir_b -e '(include "inc_probe_1074.scm")' -e 'inc-origin'); \
+		test "$$ri" = "inc-from-a" || { echo "FAIL: $$cmd -I include -> $$ri"; exit 1; }; \
+		echo "  [PASS] $$cmd (-I include search path) -> PASS"; \
+	done
 
 test_interpreter_cli_common: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
 	@echo "=== Testing Unified CLI Parser & Core Options Across All 4 Modes (#1073) ==="

@@ -659,14 +659,96 @@
                    (let ((rc (sys-waitpid pid)))
                      (if (bytevector? bv) rc rc)))))))))))
 
-;; §6.14 System interface - features (R7RS-small, Issue #705, #706, #707, #708, #709, #710, #819, #820, #821)
+;; §6.14 System interface - features (R7RS-small, Issue #705..#821, dynamic CLI #1074)
 (cond-expand
   ((or aarch64 arm64)
-   (define (features)
-     '(r7rs ulisp exact-closed ieee-float full-unicode little-endian aarch64 arm64 lp64 posix linux unix gnu-linux srfi-14 srfi-64 srfi-78 srfi-116 srfi-117 srfi-127 srfi-134 srfi-146 srfi-193 srfi-252)))
+   (define *ulisp-features-box*
+     (cons '(r7rs ulisp exact-closed ieee-float full-unicode little-endian aarch64 arm64 lp64 posix linux unix gnu-linux srfi-14 srfi-64 srfi-78 srfi-116 srfi-117 srfi-127 srfi-134 srfi-146 srfi-193 srfi-252) '())))
   (else
-   (define (features)
-     '(r7rs ulisp exact-closed ieee-float full-unicode little-endian x86-64 lp64 posix linux unix gnu-linux srfi-14 srfi-64 srfi-78 srfi-116 srfi-117 srfi-127 srfi-134 srfi-146 srfi-193 srfi-252))))
+   (define *ulisp-features-box*
+     (cons '(r7rs ulisp exact-closed ieee-float full-unicode little-endian x86-64 lp64 posix linux unix gnu-linux srfi-14 srfi-64 srfi-78 srfi-116 srfi-117 srfi-127 srfi-134 srfi-146 srfi-193 srfi-252) '()))))
+
+(define (features)
+  (car *ulisp-features-box*))
+
+(define *ulisp-max-feature-ops* 64)
+
+(define (%posix-sym-memq sym xs)
+  (let loop ((cur xs))
+    (cond
+      ((null? cur) #f)
+      ((eq? (car cur) sym) #t)
+      (else (loop (cdr cur))))))
+
+(define (%posix-remove-sym sym xs)
+  (let loop ((cur xs) (rev '()))
+    (if (null? cur)
+        (let rev-loop ((r rev) (out '()))
+          (if (null? r) out (rev-loop (cdr r) (cons (car r) out))))
+        (if (eq? (car cur) sym)
+            (loop (cdr cur) rev)
+            (loop (cdr cur) (cons (car cur) rev))))))
+
+(define (ulisp-add-feature! sym)
+  (if (not (symbol? sym))
+      (error "ulisp-add-feature!: expected symbol" sym)
+      (let ((cur (car *ulisp-features-box*)))
+        (if (not (%posix-sym-memq sym cur))
+            (set-car! *ulisp-features-box* (cons sym cur)))
+        (car *ulisp-features-box*))))
+
+(define (ulisp-remove-feature! sym)
+  (if (not (symbol? sym))
+      (error "ulisp-remove-feature!: expected symbol" sym)
+      (begin
+        (set-car! *ulisp-features-box* (%posix-remove-sym sym (car *ulisp-features-box*)))
+        (car *ulisp-features-box*))))
+
+;; Dynamic R7RS load/include search paths (-I / -A, Issue #1074)
+(define *ulisp-load-paths-prepend* (cons '() '()))
+(define *ulisp-load-paths-append* (cons '() '()))
+
+(define (ulisp-set-load-paths-prepend! dirs)
+  (set-car! *ulisp-load-paths-prepend* dirs))
+
+(define (ulisp-set-load-paths-append! dirs)
+  (set-car! *ulisp-load-paths-append* dirs))
+
+(define (ulisp-get-load-paths-prepend)
+  (car *ulisp-load-paths-prepend*))
+
+(define (ulisp-get-load-paths-append)
+  (car *ulisp-load-paths-append*))
+
+(define (%posix-join-dir-file dir filename)
+  (let ((len (string-length dir)))
+    (cond
+      ((= len 0) filename)
+      ((char=? (string-ref dir (- len 1)) #\/)
+       (%posix-str-append2 dir filename))
+      (else
+       (%posix-str-append2 dir (%posix-str-append2 "/" filename))))))
+
+(define (ulisp-resolve-load-path filename)
+  (if (or (not (string? filename))
+          (= (string-length filename) 0)
+          (char=? (string-ref filename 0) #\/))
+      filename
+      (let search-prepend ((ds (car *ulisp-load-paths-prepend*)))
+        (if (pair? ds)
+            (let ((cand (%posix-join-dir-file (car ds) filename)))
+              (if (file-exists? cand)
+                  cand
+                  (search-prepend (cdr ds))))
+            (if (file-exists? filename)
+                filename
+                (let search-append ((ds (car *ulisp-load-paths-append*)))
+                  (if (pair? ds)
+                      (let ((cand (%posix-join-dir-file (car ds) filename)))
+                        (if (file-exists? cand)
+                            cand
+                            (search-append (cdr ds))))
+                      filename)))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Non-blocking FD readiness check via POSIX poll / ppoll (Issue #849)

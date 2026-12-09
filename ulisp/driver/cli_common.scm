@@ -1,8 +1,12 @@
 ;;; =======================================================================
-;;; ULisp Shared Interpreter CLI Parser & Validators (#1073)
+;;; ULisp Shared Interpreter CLI Parser & Validators (#1073, #1074)
 ;;; Used by: driver/vm_main.scm (bin/ulisp-vm) & driver/jit.scm (bin/ulisp-jit, bin/ulisp-cng)
 ;;; Pure R7RS/ULisp Scheme - compiles cleanly under ulisp AOT compiler.
 ;;; =======================================================================
+
+(define *cli-max-load-paths* 64)
+(define *cli-max-actions* 256)
+(define *cli-max-feature-ops* 64)
 
 (define (cli-str-starts-with? s prefix)
   (let ((ls (string-length s))
@@ -57,8 +61,43 @@
     ((string=? m "tiered") 'tiered)
     (else #f)))
 
-(define (cli-make-opts input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)
-  (vector input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+(define (cli-safe-path-str? s)
+  (and (string? s)
+       (let ((len (string-length s)))
+         (and (> len 0)
+              (let loop ((i 0))
+                (if (= i len)
+                    #t
+                    (if (= (char->integer (string-ref s i)) 0)
+                        #f
+                        (loop (+ i 1)))))))))
+
+(define (cli-valid-feature-name? s)
+  (and (string? s)
+       (let ((len (string-length s)))
+         (and (> len 0)
+              (let loop ((i 0))
+                (if (= i len)
+                    #t
+                    (let ((code (char->integer (string-ref s i))))
+                      (if (and (> code 32) (< code 127))
+                          (loop (+ i 1))
+                          #f))))))))
+
+(define (cli-parse-feature-spec s)
+  (if (or (not (string? s)) (= (string-length s) 0))
+      #f
+      (if (char=? (string-ref s 0) #\-)
+          (let ((rest (substring s 1 (string-length s))))
+            (if (cli-valid-feature-name? rest)
+                (cons 'remove (string->symbol rest))
+                #f))
+          (if (cli-valid-feature-name? s)
+              (cons 'add (string->symbol s))
+              #f))))
+
+(define (cli-make-opts input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? actions prepend-paths append-paths feature-ops effective-argv)
+  (vector input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only? actions prepend-paths append-paths feature-ops effective-argv))
 
 (define (cli-opts-input-mode o) (vector-ref o 0))
 (define (cli-opts-target o) (vector-ref o 1))
@@ -69,10 +108,15 @@
 (define (cli-opts-tier1-threshold o) (vector-ref o 6))
 (define (cli-opts-max-stack o) (vector-ref o 7))
 (define (cli-opts-verify-only? o) (vector-ref o 8))
+(define (cli-opts-actions o) (vector-ref o 9))
+(define (cli-opts-prepend-paths o) (vector-ref o 10))
+(define (cli-opts-append-paths o) (vector-ref o 11))
+(define (cli-opts-feature-ops o) (vector-ref o 12))
+(define (cli-opts-effective-argv o) (vector-ref o 13))
 
 (define (cli-parse-interpreter-args args kind default-exec-mode)
   ;; kind: 'vm | 'unified
-  ;; input-mode: 'stdin | 'file | 'expr | 'help | 'version | 'error
+  ;; input-mode: 'stdin | 'file | 'actions | 'help | 'version | 'error
   (let* ((prog (if (eq? kind 'vm) "ulisp-vm" "ulisp-jit"))
          (env-fuel-str (get-environment-variable "ULISP_VM_FUEL"))
          (env-fuel-parsed
@@ -89,7 +133,8 @@
                          #f))
          (mk-err
           (lambda (msg quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)
-            (cli-make-opts 'error msg quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))
+            (cli-make-opts 'error msg quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           '() '() '() '() #f))))
     (cond
       ((not env-fuel-parsed)
        (mk-err (string-append prog ": invalid ULISP_VM_FUEL: " env-fuel-str)
@@ -99,39 +144,64 @@
                #f #f default-exec-mode 'default 32 #f #f))
       (else
        (let loop ((xs (if (pair? args) (cdr args) '()))
-                  (input-mode 'stdin)
-                  (target #f)
                   (quiet? #f)
                   (no-print? #f)
                   (exec-mode default-exec-mode)
                   (fuel-limit init-fuel)
                   (tier1-threshold 32)
                   (max-stack init-stack)
-                  (verify-only? #f))
+                  (verify-only? #f)
+                  (rev-actions '())
+                  (action-count 0)
+                  (rev-prepends '())
+                  (rev-appends '())
+                  (path-count 0)
+                  (rev-fops '())
+                  (fop-count 0))
          (if (null? xs)
-             (cli-make-opts input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)
+             (let ((has-actions? (pair? rev-actions)))
+               (cli-make-opts (if has-actions? 'actions 'stdin)
+                              #f
+                              quiet?
+                              no-print?
+                              exec-mode
+                              fuel-limit
+                              tier1-threshold
+                              max-stack
+                              verify-only?
+                              (reverse rev-actions)
+                              (reverse rev-prepends)
+                              (reverse rev-appends)
+                              (reverse rev-fops)
+                              (if has-actions? '("-e") '("-"))))
              (let ((a (car xs)))
                (cond
                  ((or (string=? a "-h") (string=? a "--help"))
-                  (cli-make-opts 'help #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                  (cli-make-opts 'help #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                 '() '() '() '() #f))
                  ((or (string=? a "-V") (string=? a "--version"))
-                  (cli-make-opts 'version #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                  (cli-make-opts 'version #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                 '() '() '() '() #f))
                  ((or (string=? a "-q") (string=? a "--quiet"))
-                  (loop (cdr xs) input-mode target #t no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                  (loop (cdr xs) #t no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                        rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count))
                  ((or (string=? a "--script") (string=? a "--no-print-result"))
-                  (loop (cdr xs) input-mode target #t #t exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                  (loop (cdr xs) #t #t exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                        rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count))
                  ((cli-str-starts-with? a "--fuel=")
                   (let* ((val-str (substring a 7 (string-length a)))
                          (parsed (cli-parse-fuel-str val-str)))
                     (if parsed
-                        (loop (cdr xs) input-mode target quiet? no-print? exec-mode (cdr parsed) tier1-threshold max-stack verify-only?)
+                        (loop (cdr xs) quiet? no-print? exec-mode (cdr parsed) tier1-threshold max-stack verify-only?
+                              rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                         (mk-err (string-append prog ": invalid --fuel value: " val-str)
                                 quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))
                  ((string=? a "--fuel")
                   (if (pair? (cdr xs))
                       (let ((parsed (cli-parse-fuel-str (cadr xs))))
                         (if parsed
-                            (loop (cddr xs) input-mode target quiet? no-print? exec-mode (cdr parsed) tier1-threshold max-stack verify-only?)
+                            (loop (cddr xs) quiet? no-print? exec-mode (cdr parsed) tier1-threshold max-stack verify-only?
+                                  rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                             (mk-err (string-append prog ": invalid --fuel value (expected non-negative integer or unlimited): " (cadr xs))
                                     quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
                       (mk-err (string-append prog ": --fuel requires an integer or unlimited argument")
@@ -140,45 +210,123 @@
                   (let* ((val-str (substring a 12 (string-length a)))
                          (sv (cli-parse-max-stack-str val-str)))
                     (if sv
-                        (loop (cdr xs) input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold sv verify-only?)
+                        (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold sv verify-only?
+                              rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                         (mk-err (string-append prog ": invalid --max-stack value (expected 512..1048576): " val-str)
                                 quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))
                  ((string=? a "--max-stack")
                   (if (pair? (cdr xs))
                       (let ((sv (cli-parse-max-stack-str (cadr xs))))
                         (if sv
-                            (loop (cddr xs) input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold sv verify-only?)
+                            (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold sv verify-only?
+                                  rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                             (mk-err (string-append prog ": invalid --max-stack value (expected 512..1048576): " (cadr xs))
                                     quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
                       (mk-err (string-append prog ": --max-stack requires an integer argument")
                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
                  ((or (string=? a "-e") (string=? a "--eval"))
-                  (if (pair? (cdr xs))
-                      (loop (cddr xs) 'expr (cadr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)
-                      (mk-err (string-append prog ": -e requires an expression argument")
-                              quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": -e requires an expression argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((>= action-count *cli-max-actions*)
+                     (mk-err (string-append prog ": too many -l/-e actions (CWE-400 limit exceeded)")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    (else
+                     (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           (cons (cons 'eval (cadr xs)) rev-actions) (+ action-count 1)
+                           rev-prepends rev-appends path-count rev-fops fop-count))))
+                 ((or (string=? a "-l") (string=? a "--load"))
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": -l requires a file path argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((not (cli-safe-path-str? (cadr xs)))
+                     (mk-err (string-append prog ": invalid -l file path")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((>= action-count *cli-max-actions*)
+                     (mk-err (string-append prog ": too many -l/-e actions (CWE-400 limit exceeded)")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    (else
+                     (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           (cons (cons 'load (cadr xs)) rev-actions) (+ action-count 1)
+                           rev-prepends rev-appends path-count rev-fops fop-count))))
+                 ((string=? a "-I")
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": -I requires a directory path argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((not (cli-safe-path-str? (cadr xs)))
+                     (mk-err (string-append prog ": invalid -I directory path")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((>= path-count *cli-max-load-paths*)
+                     (mk-err (string-append prog ": too many -I/-A load paths (CWE-400 limit exceeded)")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    (else
+                     (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           rev-actions action-count
+                           (cons (cadr xs) rev-prepends) rev-appends (+ path-count 1)
+                           rev-fops fop-count))))
+                 ((string=? a "-A")
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": -A requires a directory path argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((not (cli-safe-path-str? (cadr xs)))
+                     (mk-err (string-append prog ": invalid -A directory path")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((>= path-count *cli-max-load-paths*)
+                     (mk-err (string-append prog ": too many -I/-A load paths (CWE-400 limit exceeded)")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    (else
+                     (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                           rev-actions action-count
+                           rev-prepends (cons (cadr xs) rev-appends) (+ path-count 1)
+                           rev-fops fop-count))))
+                 ((string=? a "-F")
+                  (cond
+                    ((not (pair? (cdr xs)))
+                     (mk-err (string-append prog ": -F requires a feature identifier argument")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    ((>= fop-count *cli-max-feature-ops*)
+                     (mk-err (string-append prog ": too many -F feature options (CWE-400 limit exceeded)")
+                             quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                    (else
+                     (let ((fspec (cli-parse-feature-spec (cadr xs))))
+                       (if fspec
+                           (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                 rev-actions action-count rev-prepends rev-appends path-count
+                                 (cons fspec rev-fops) (+ fop-count 1))
+                           (mk-err (string-append prog ": invalid -F feature identifier: " (cadr xs))
+                                   quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))))
                  ((and (eq? kind 'vm) (string=? a "--verify-only"))
-                  (loop (cdr xs) input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack #t))
+                  (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack #t
+                        rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count))
                  ((and (eq? kind 'unified) (or (string=? a "--jit") (string=? a "--jit=on")))
-                  (loop (cdr xs) input-mode target quiet? no-print?
+                  (loop (cdr xs) quiet? no-print?
                         (if (eq? exec-mode 'eval) default-exec-mode exec-mode)
-                        fuel-limit tier1-threshold max-stack verify-only?))
+                        fuel-limit tier1-threshold max-stack verify-only?
+                        rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count))
                  ((and (eq? kind 'unified) (or (string=? a "--no-jit") (string=? a "--jit=off")))
-                  (loop (cdr xs) input-mode target quiet? no-print? 'eval fuel-limit tier1-threshold max-stack verify-only?))
+                  (loop (cdr xs) quiet? no-print? 'eval fuel-limit tier1-threshold max-stack verify-only?
+                        rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count))
                  ((and (eq? kind 'unified) (or (string=? a "--pure-aot") (string=? a "--no-fallback")))
-                  (loop (cdr xs) input-mode target quiet? no-print? 'cng-pure fuel-limit tier1-threshold max-stack verify-only?))
+                  (loop (cdr xs) quiet? no-print? 'cng-pure fuel-limit tier1-threshold max-stack verify-only?
+                        rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count))
                  ((and (eq? kind 'unified) (cli-str-starts-with? a "--mode="))
                   (let* ((val-str (substring a 7 (string-length a)))
                          (m (cli-parse-mode-str val-str)))
                     (if m
-                        (loop (cdr xs) input-mode target quiet? no-print? m fuel-limit tier1-threshold max-stack verify-only?)
+                        (loop (cdr xs) quiet? no-print? m fuel-limit tier1-threshold max-stack verify-only?
+                              rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                         (mk-err (string-append prog ": unknown --mode value: " val-str)
                                 quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))
                  ((and (eq? kind 'unified) (string=? a "--mode"))
                   (if (pair? (cdr xs))
                       (let ((m (cli-parse-mode-str (cadr xs))))
                         (if m
-                            (loop (cddr xs) input-mode target quiet? no-print? m fuel-limit tier1-threshold max-stack verify-only?)
+                            (loop (cddr xs) quiet? no-print? m fuel-limit tier1-threshold max-stack verify-only?
+                                  rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                             (mk-err (string-append prog ": unknown --mode value: " (cadr xs))
                                     quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
                       (mk-err (string-append prog ": --mode requires an argument (cng|trace|eval|tiered)")
@@ -187,41 +335,102 @@
                   (let* ((val-str (substring a 18 (string-length a)))
                          (tv (cli-parse-pos-int-str val-str)))
                     (if tv
-                        (loop (cdr xs) input-mode target quiet? no-print? exec-mode fuel-limit tv max-stack verify-only?)
+                        (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tv max-stack verify-only?
+                              rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                         (mk-err (string-append prog ": invalid --tier1-threshold integer: " val-str)
                                 quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))
                  ((and (eq? kind 'unified) (string=? a "--tier1-threshold"))
                   (if (pair? (cdr xs))
                       (let ((tv (cli-parse-pos-int-str (cadr xs))))
                         (if tv
-                            (loop (cddr xs) input-mode target quiet? no-print? exec-mode fuel-limit tv max-stack verify-only?)
+                            (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tv max-stack verify-only?
+                                  rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count)
                             (mk-err (string-append prog ": invalid --tier1-threshold integer: " (cadr xs))
                                     quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
                       (mk-err (string-append prog ": --tier1-threshold requires a positive integer argument")
                               quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
                  ((string=? a "--")
                   (if (pair? (cdr xs))
-                      (let ((next (cadr xs)))
+                      (let ((next (cadr xs))
+                            (rest (cddr xs)))
                         (if (string=? next "-")
-                            (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)
-                            (cli-make-opts 'file next quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
-                      (cli-make-opts input-mode target quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?)))
+                            (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                           (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                           (cons "-" rest))
+                            (cli-make-opts 'file next quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                           (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                           (cons next rest))))
+                      (let ((has-actions? (pair? rev-actions)))
+                        (cli-make-opts (if has-actions? 'actions 'stdin) #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                       (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                       (if has-actions? '("-e") '("-"))))))
                  ((string=? a "-")
-                  (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
+                  (cli-make-opts 'stdin #f quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                 (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                 (cons "-" (cdr xs))))
                  ((and (> (string-length a) 1)
                        (char=? (string-ref a 0) #\-))
                   (mk-err (string-append prog ": unknown option: " a)
                           quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))
                  (else
-                  (cli-make-opts 'file a quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?))))))))))
+                  (cli-make-opts 'file a quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
+                                 (reverse rev-actions) (reverse rev-prepends) (reverse rev-appends) (reverse rev-fops)
+                                 (cons a (cdr xs))))))))))))
+
+(define (cli-apply-runtime-env! parsed)
+  (ulisp-set-load-paths-prepend! (cli-opts-prepend-paths parsed))
+  (ulisp-set-load-paths-append! (cli-opts-append-paths parsed))
+  (let loop ((ops (cli-opts-feature-ops parsed)))
+    (if (pair? ops)
+        (let ((op (car ops)))
+          (if (eq? (car op) 'add)
+              (ulisp-add-feature! (cdr op))
+              (ulisp-remove-feature! (cdr op)))
+          (loop (cdr ops)))))
+  (let ((eff (cli-opts-effective-argv parsed)))
+    (if (pair? eff)
+        (command-line eff))))
+
+(define (cli-collect-action-forms actions read-all-fn prog)
+  (let loop ((xs actions) (rev-chunks '()))
+    (if (null? xs)
+        (let join ((cs (reverse rev-chunks)) (out '()))
+          (if (null? cs)
+              out
+              (append (car cs) (join (cdr cs) out))))
+        (let* ((act (car xs))
+               (kind (car act))
+               (arg (cdr act)))
+          (cond
+            ((eq? kind 'eval)
+             (let* ((p (open-input-string arg))
+                    (fs (read-all-fn p)))
+               (close-input-port p)
+               (loop (cdr xs) (cons fs rev-chunks))))
+            ((eq? kind 'load)
+             (let* ((resolved (ulisp-resolve-load-path arg))
+                    (p (open-input-file resolved)))
+               (if (not p)
+                   (begin
+                     (cli-stderr-line (string-append prog ": failed to open -l file: " arg))
+                     (exit 1)))
+               (let ((fs (read-all-fn p)))
+                 (close-input-port p)
+                 (loop (cdr xs) (cons fs rev-chunks)))))
+            (else
+             (loop (cdr xs) rev-chunks)))))))
 
 (define (cli-print-vm-help)
-  (display "Usage: ulisp-vm [OPTIONS] [file | -] [-- script-args...]\n\n")
+  (display "Usage: ulisp-vm [OPTIONS] [file | -] [script-args...]\n\n")
   (display "Options:\n")
   (display "  --verify-only              Verify bytecode compilation without executing\n")
   (display "  --fuel <N|0|unlimited>     Limit evaluation steps (0 or unlimited disables fuel limit)\n")
   (display "  --max-stack <N>            Set VM operand stack size limit (512..1048576, default 16384)\n")
-  (display "  -e, --eval <expr>          Evaluate Scheme expression string\n")
+  (display "  -I <path>                  Prepend directory to load/include search path\n")
+  (display "  -A <path>                  Append directory to load/include search path\n")
+  (display "  -F <feat> | -F -<feat>     Add or remove cond-expand feature identifier\n")
+  (display "  -l, --load <file>          Load Scheme file prior to script/-e execution (repeatable)\n")
+  (display "  -e, --eval <expr>          Evaluate Scheme expression string (repeatable in CLI order)\n")
   (display "  -q, --quiet                Print result value only (suppress banner)\n")
   (display "  --script, --no-print-result Suppress banner and final result output\n")
   (display "  --                         End of host options; remaining args are forwarded to script\n")
@@ -231,8 +440,8 @@
   0)
 
 (define (cli-print-unified-help)
-  (display "Usage: ulisp-jit [OPTIONS] [file | -] [-- script-args...]\n")
-  (display "       ulisp-cng [OPTIONS] [file | -] [-- script-args...]   (alias defaulting to --mode=cng)\n\n")
+  (display "Usage: ulisp-jit [OPTIONS] [file | -] [script-args...]\n")
+  (display "       ulisp-cng [OPTIONS] [file | -] [script-args...]   (alias defaulting to --mode=cng)\n\n")
   (display "Options:\n")
   (display "  --jit, --jit=on            Enable JIT (default for ulisp-jit: trace, ulisp-cng: cng)\n")
   (display "  --no-jit, --jit=off        Disable JIT completely (pure Core ANF interpreter, mmap=0)\n")
@@ -241,7 +450,11 @@
   (display "  --tier1-threshold <N>      Set Tier-0 VM -> Tier-1 CNG promotion threshold (default 32)\n")
   (display "  --fuel <N|0|unlimited>     Limit evaluation steps (0 or unlimited disables fuel limit)\n")
   (display "  --max-stack <N>            Set VM operand stack size limit (512..1048576, default 16384)\n")
-  (display "  -e, --eval <expr>          Evaluate Scheme expression string\n")
+  (display "  -I <path>                  Prepend directory to load/include search path\n")
+  (display "  -A <path>                  Append directory to load/include search path\n")
+  (display "  -F <feat> | -F -<feat>     Add or remove cond-expand feature identifier\n")
+  (display "  -l, --load <file>          Load Scheme file prior to script/-e execution (repeatable)\n")
+  (display "  -e, --eval <expr>          Evaluate Scheme expression string (repeatable in CLI order)\n")
   (display "  -q, --quiet                Print result value only (suppress banner & stats)\n")
   (display "  --script, --no-print-result Suppress banner, stats, and final result output\n")
   (display "  --                         End of host options; remaining args are forwarded to script\n")
