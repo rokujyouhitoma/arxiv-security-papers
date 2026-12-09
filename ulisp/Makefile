@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader
 
 .DELETE_ON_ERROR:
 
@@ -2801,6 +2801,45 @@ test_r7rs_aot: bin/ulisp-jit bin/ulisp-cng
 	@out=$$(./bin/ulisp-cng --pure-aot -q tests/test_r7rs_aot_regressions.scm | tail -n 1); \
 	test "$$out" = "PASS" || { echo "FAIL: ulisp-cng --pure-aot -> $$out"; exit 1; }; \
 	echo "  [PASS] ./bin/ulisp-cng --pure-aot -q -> PASS"
+
+test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7rs_define_macro_loader.scm tests/test_r7rs_define_macro_loader.scm
+	@echo "=== [1/5] Testing R7RS define-macro Loader Across All 4 Interpreter Modes (#1067) ==="
+	@for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
+		out=$$(ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm $$cmd tools/r7rs_define_macro_loader.scm | tail -n 1); \
+		test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
+		echo "  [PASS] $$cmd (loader) -> PASS"; \
+	done
+	@echo "=== [2/5] Verifying Dump Mode (ULISP_LOADER_DUMP=1) ==="
+	@mkdir -p build
+	@ULISP_LOADER_DUMP=1 ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm > build/dm_loader_dump.scm
+	@test -s build/dm_loader_dump.scm || { echo "FAIL: empty dump output"; exit 1; }
+	@if grep -q "^(define-macro " build/dm_loader_dump.scm; then echo "FAIL: unexpanded top-level define-macro in dump"; exit 1; fi
+	@dump_res=$$(./bin/ulisp-vm -q build/dm_loader_dump.scm | tail -n 1); \
+	test "$$dump_res" = "PASS" || { echo "FAIL: standalone dump execution -> $$dump_res"; exit 1; }; \
+	echo "  [PASS] Dump output non-empty, stripped of top-level define-macro, and standalone PASS"
+	@echo "=== [3/5] Verifying CWE-400 Cyclic Macro Depth Guard (> 256) ==="
+	@printf "(define-macro (dm-cyc x) (list 'dm-cyc x))\n(dm-cyc 1)\n" > build/dm_cyclic_test.scm
+	@if ULISP_LOADER_TARGET=build/dm_cyclic_test.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm > build/dm_cyclic_out.txt 2>&1; then \
+		echo "FAIL: cyclic macro should have failed"; exit 1; \
+	fi
+	@grep -q "CWE-400" build/dm_cyclic_out.txt || { echo "FAIL: expected CWE-400 diagnostic"; cat build/dm_cyclic_out.txt; exit 1; }
+	@echo "  [PASS] Cyclic macro halted with CWE-400 guard"
+	@echo "=== [4/5] Verifying Fail-Closed Behavior on Missing Input File ==="
+	@if ULISP_LOADER_TARGET=/nonexistent/ulisp_no_such_file.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm >/dev/null 2>&1; then \
+		echo "FAIL: missing file should fail closed"; exit 1; \
+	fi
+	@echo "  [PASS] Missing input file failed closed"
+	@echo "=== [5/5] Testing R7RS sys-* Compat Shims Across All 4 Interpreter Modes (#1069) ==="
+	@if [ -f tests/test_r7rs_sys_compat_shim.scm ]; then \
+		mkdir -p build; \
+		for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
+			out=$$(ULISP_LOADER_COMPAT=1 ULISP_COMPAT_TEST_VAR=compat-ok ULISP_LOADER_TARGET=tests/test_r7rs_sys_compat_shim.scm $$cmd tools/r7rs_define_macro_loader.scm | tail -n 1); \
+			test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
+			echo "  [PASS] $$cmd (sys-* compat) -> PASS"; \
+		done; \
+	else \
+		echo "  [SKIP] tests/test_r7rs_sys_compat_shim.scm not present (tracked under #1069)"; \
+	fi
 
 run_jit: bin/ulisp-jit
 	@echo "=== [1/2] Verifying ulisp-jit JIT Loop Execution ==="
