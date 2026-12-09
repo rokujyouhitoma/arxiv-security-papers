@@ -13,6 +13,7 @@
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1069** | `compiler/driver.scm` の `sys-*` 低レベルプリミティブに対する R7RS 標準互換シム整備（`sys-getenv` 委譲・`file-readable?` フォールバック・`-o` フェイルクローズ・二次例外保護クリーンアップ・4 モード PASS） | Feature | 2026-12-09 | [1069-add-sys-primitive-compat-shim-for-r7rs-bootstrap.md](closed/1069-add-sys-primitive-compat-shim-for-r7rs-bootstrap.md) |
 | **1068** | ULisp インタプリタ群のブートストラップ向けリソース上限（VM fuel/stack・CNG スラブ・GC プロファイル）拡張（`--max-stack` / `--fuel unlimited` / `ULISP_VM_*` / `ULISP_CNG_PROFILE=bootstrap` / `ULISP_CNG_MAX_*` ハードキャップ・CWE-400 デフォルト防衛維持） | Feature | 2026-12-09 | [1068-tune-ulisp-interpreter-resource-limits-for-bootstrap.md](closed/1068-tune-ulisp-interpreter-resource-limits-for-bootstrap.md) |
 | **1067** | R7RS-small 標準 (`read` + `eval`) による `define-macro` 前処理ローダ実装 ＆ ULisp インタプリタ群ブートストラップ対応（`r7rs_define_macro_loader.scm`・`cond-expand`/`define-values`/`let-values`/`guard`/`let-syntax` 保護・`ULISP_LOADER_DUMP=1` 単体実行・CWE-400 ガード・全 4 モード PASS） | Feature | 2026-12-09 | [1067-implement-r7rs-define-macro-loader-for-ulisp-bootstrap.md](closed/1067-implement-r7rs-define-macro-loader-for-ulisp-bootstrap.md) |
 | **1065** | `bin/ulisp-vm` における R7RS §4.2.1 `cond-expand` 構文サポート ＆ 全インタプリタ共通回帰テスト追加（`eval.scm`/`bytecode_compiler.scm` 共有展開器、`%eval-sequence` 連携・CWE-400 深度制限・フェイルクローズ検証、4 モード + 純粋 AOT 全 PASS） | Feature | 2026-12-09 | [1065-implement-r7rs-cond-expand-in-ulisp-vm.md](closed/1065-implement-r7rs-cond-expand-in-ulisp-vm.md) |

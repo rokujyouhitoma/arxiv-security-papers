@@ -861,9 +861,10 @@
           (set-car! *cli-active-output-file* #f)
           (cond
             ((and (procedure? sys-unlink) (not (null? sys-unlink)))
-             (sys-unlink out))
-            ((and (procedure? delete-file) (not (null? delete-file)))
-             (delete-file out))
+             (guard (ex (else #f)) (sys-unlink out)))
+            ((and (procedure? delete-file) (not (null? delete-file))
+                  (procedure? file-exists?) (file-exists? out))
+             (guard (ex (else #f)) (delete-file out)))
             (else #f)))))
   (exit code))
 
@@ -2293,7 +2294,9 @@
   #f)
 
 (define (sys-getenv name)
-  #f)
+  (if (procedure? get-environment-variable)
+      (get-environment-variable name)
+      #f))
 
 
 (define (current-jiffy)

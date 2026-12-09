@@ -963,17 +963,21 @@
 ;;; -----------------------------------------------------------------------
 (define (open-and-redirect-output-file! cli-out-file)
   (if (and cli-out-file (not (string=? cli-out-file "-")) (not (car *cli-active-output-file*)))
-      (begin
-        (set-car! *cli-active-output-file* cli-out-file)
-        (let* ((initial-mode 420) ; Open initially as 0644 non-executable
-               (out-fd (sys-open cli-out-file 577 initial-mode)))
-          (if (< out-fd 0)
-              (begin
-                (display-stderr (string-append "ulisp: error: cannot open output file: " cli-out-file "\n"))
-                (compiler-abort-and-cleanup! 1))
-              (begin
-                (sys-dup2 out-fd 1)
-                (sys-close out-fd)))))))
+      (if (not (and (procedure? sys-open) (procedure? sys-dup2) (procedure? sys-close)))
+          (begin
+            (display-stderr (string-append "ulisp: error: -o output file redirection requires POSIX sys-open/sys-dup2 (use stdout redirection instead): " cli-out-file "\n"))
+            (compiler-abort-and-cleanup! 1))
+          (begin
+            (set-car! *cli-active-output-file* cli-out-file)
+            (let* ((initial-mode 420) ; Open initially as 0644 non-executable
+                   (out-fd (sys-open cli-out-file 577 initial-mode)))
+              (if (< out-fd 0)
+                  (begin
+                    (display-stderr (string-append "ulisp: error: cannot open output file: " cli-out-file "\n"))
+                    (compiler-abort-and-cleanup! 1))
+                  (begin
+                    (sys-dup2 out-fd 1)
+                    (sys-close out-fd))))))))
 
 ;;; -----------------------------------------------------------------------
 ;;; Standard Library & 1-Step Executable Link Pipeline Helpers (Issue #786)
@@ -981,12 +985,22 @@
 (define (file-readable? path)
   (if (not (string? path))
       #f
-      (let ((fd (sys-open path 0 0)))
-        (if (>= fd 0)
-            (begin
-              (sys-close fd)
-              #t)
-            #f))))
+      (if (and (procedure? sys-open) (procedure? sys-close))
+          (let ((fd (sys-open path 0 0)))
+            (if (>= fd 0)
+                (begin
+                  (sys-close fd)
+                  #t)
+                #f))
+          (guard (ex (else #f))
+            (if (and (procedure? file-exists?) (file-exists? path))
+                (let ((p (open-input-file path)))
+                  (if p
+                      (begin
+                        (close-input-port p)
+                        #t)
+                      #f))
+                #f)))))
 
 (define (extract-dirname path)
   (if (not (string? path))
