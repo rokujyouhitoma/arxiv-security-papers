@@ -8,11 +8,16 @@
 | :---: | --- | :--- | :---: | :---: |
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
+| **1066** | R6RS `syntax-case` / 手続き的マクロ基盤の実装 ＆ 処理系標準構文としての `define-macro` サポート | Feature | New | [1066-implement-r6rs-syntax-case-and-native-define-macro.md](1066-implement-r6rs-syntax-case-and-native-define-macro.md) |
+| **1072** | `bootstrap.sh` / `Makefile` への ULisp インタプリタ群ブートストラップ経路（`--with-ulisp-vm` / `--with-ulisp-jit` / `--with-ulisp-cng`）追加 | Feature | New | [1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md](1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md) |
+| **1074** | Gauche/Chibi 互換 CLI オプション (`-l` / 複数 `-e` / `-I` / `-A` / `-F`) ＆ 本体側 `(command-line)` 自動シフト実装 | Feature | In Progress | [1074-add-gauche-compat-cli-options-and-auto-command-line-shift.md](1074-add-gauche-compat-cli-options-and-auto-command-line-shift.md) |
+| **1075** | ULisp インタプリタ群の標準出力モード整理（サイレント既定・`-p`/`--print-result`・`--stats` stderr 化・`-q` 移行） | Feature | In Progress | [1075-standardize-ulisp-interpreter-default-output-and-stats-modes.md](1075-standardize-ulisp-interpreter-default-output-and-stats-modes.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1073** | ULisp インタプリタ群の共通 CLI パーサ統合 ＆ 基本オプション仕様統一（`driver/cli_common.scm` 新設・`vm_main.scm`/`jit.scm` 統合・`-h`/`-V`/未知 `-*` 拒否/`--fuel 0` 統一・4 モード＋923 R7RS＋Pure-AOT 全 PASS） | Feature | 2026-12-09 | [1073-unify-ulisp-interpreter-cli-parser-and-core-options.md](closed/1073-unify-ulisp-interpreter-cli-parser-and-core-options.md) |
 | **1071** | ULisp インタプリタ群の stdout アセンブリ混入防止 ＆ `(exit 0)` プロセス終了保証（`posix.scm` R7RS §6.14 `exit` 正規化、`--script` / `ULISP_LOADER_SILENT=1`、ホストエラー stderr 分離・4 モード PASS） | Feature | 2026-12-09 | [1071-ensure-clean-stdout-and-exit-in-ulisp-interpreters.md](closed/1071-ensure-clean-stdout-and-exit-in-ulisp-interpreters.md) |
 | **1070** | 前処理ローダ経由起動時の `(command-line)` 引数シフト整合 ＆ `driver.scm` CLI 互換性確保（`vm_main.scm`/`jit.scm` ホスト引数境界 `--`/位置停止、`r7rs_define_macro_loader.scm` Modes A/B/C シフト・孤立 `--` フェイルクローズ・4 モード PASS） | Feature | 2026-12-09 | [1070-align-command-line-args-for-loader-based-bootstrap.md](closed/1070-align-command-line-args-for-loader-based-bootstrap.md) |
 | **1069** | `compiler/driver.scm` の `sys-*` 低レベルプリミティブに対する R7RS 標準互換シム整備（`sys-getenv` 委譲・`file-readable?` フォールバック・`-o` フェイルクローズ・二次例外保護クリーンアップ・4 モード PASS） | Feature | 2026-12-09 | [1069-add-sys-primitive-compat-shim-for-r7rs-bootstrap.md](closed/1069-add-sys-primitive-compat-shim-for-r7rs-bootstrap.md) |
