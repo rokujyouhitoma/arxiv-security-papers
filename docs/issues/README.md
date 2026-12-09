@@ -9,7 +9,8 @@
 | **1005** | Lua 5.4.7 全 7 ワークロードにおける GCC 13.3 `-O2` 全面撃破 (`< 1.000x`) | Feature | New | [1005-beat-gcc-o2-across-all-lua-547-workloads.md](1005-beat-gcc-o2-across-all-lua-547-workloads.md) |
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
 | **1066** | R6RS `syntax-case` / 手続き的マクロ基盤の実装 ＆ 処理系標準構文としての `define-macro` サポート | Feature | New | [1066-implement-r6rs-syntax-case-and-native-define-macro.md](1066-implement-r6rs-syntax-case-and-native-define-macro.md) |
-| **1072** | `bootstrap.sh` / `Makefile` への ULisp インタプリタ群ブートストラップ経路（`--with-ulisp-vm` / `--with-ulisp-jit` / `--with-ulisp-cng`）追加 | Feature | New | [1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md](1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md) |
+| **1072** | `bootstrap.sh` / `Makefile` への ULisp インタプリタ群ブートストラップ経路（`--with-ulisp-vm` / `--with-ulisp-jit` / `--with-ulisp-cng`）追加（`--with-ulisp-*`・`test_bootstrap_diagnostics` 16/16・`compiler_driver_in.scm` 完走、フル Stage 1 は #1076 待ち） | Feature | Blocked (#1076) | [1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md](1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md) |
+| **1076** | `bin/ulisp-vm` セルフホスト Stage 1 完走に向けたインライン GC 回収・ライトバリア整備 ＆ VM 省メモリ化 | Bug / Perf | New | [1076-enable-gc-reclamation-for-ulisp-vm-full-stage1-bootstrap.md](1076-enable-gc-reclamation-for-ulisp-vm-full-stage1-bootstrap.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 

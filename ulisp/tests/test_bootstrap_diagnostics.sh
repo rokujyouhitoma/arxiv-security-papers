@@ -132,6 +132,64 @@ OUT5="$TEST_TMP/out5.log"
 has_fallback_attempt=$(grep -E -q "Executing Secondary Diagnostic Fallback Trace" "$OUT5" && echo 1 || echo 0)
 assert_true "Secondary diagnostic fallback execution triggered" "$has_fallback_attempt"
 
+# --- Group 6: ULisp Interpreter Stage 1 Flags in --help (Issue #1072) ---
+echo "--- Group 6: ULisp Interpreter Stage 1 Flags in --help (Issue #1072) ---"
+
+HELP_OUT="$TEST_TMP/help.log"
+bash "$ULISP_DIR/bootstrap.sh" --help > "$HELP_OUT" 2>&1
+for flag in --with-ulisp-vm --with-ulisp-jit --with-ulisp-no-jit --with-ulisp-cng; do
+    has_flag=$(grep -q -- "$flag" "$HELP_OUT" && echo 1 || echo 0)
+    assert_true "bootstrap.sh --help lists $flag" "$has_flag"
+done
+
+# --- Group 7: Mutually Exclusive Stage 1 Host Interpreter Validation (Issue #1072) ---
+echo "--- Group 7: Mutually Exclusive Stage 1 Host Interpreter Validation (Issue #1072) ---"
+
+check_mutex_conflict() {
+    local desc="$1"
+    shift
+    local err_file="$TEST_TMP/mutex_$(echo "$desc" | tr ' /-' '___').log"
+    local rc=0
+    bash "$ULISP_DIR/bootstrap.sh" "$@" > "$err_file" 2>&1 || rc=$?
+    local failed_cleanly=0
+    if [ "$rc" -ne 0 ] && grep -qiE "mutually exclusive|conflict" "$err_file"; then
+        failed_cleanly=1
+    fi
+    assert_true "Mutually exclusive flags fail closed ($desc)" "$failed_cleanly"
+}
+
+check_mutex_conflict "vm+gosh" --with-ulisp-vm --with-gosh
+check_mutex_conflict "vm+jit" --with-ulisp-vm --with-ulisp-jit
+check_mutex_conflict "jit+no-jit" --with-ulisp-jit --with-ulisp-no-jit
+check_mutex_conflict "cng+ilisp" --with-ulisp-cng --from-ilisp
+
+# --- Group 8: ULisp VM + R7RS Loader Smoke Compilation of 42 (Issue #1072) ---
+echo "--- Group 8: ULisp VM + R7RS Loader Smoke Compilation of 42 (Issue #1072) ---"
+
+if [ ! -x "$ULISP_DIR/bin/ulisp-vm" ]; then
+    make -C "$ULISP_DIR" bin/ulisp-vm > "$TEST_TMP/build_vm.log" 2>&1
+fi
+
+SMOKE_ASM="$TEST_TMP/smoke_42.s"
+SMOKE_OBJ="$TEST_TMP/smoke_42.o"
+SMOKE_BIN="$TEST_TMP/smoke_42"
+SMOKE_ERR="$TEST_TMP/smoke_42.err"
+SMOKE_OUT=""
+smoke_ok=0
+if printf '42\n' | env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited \
+    ULISP_LOADER_COMPAT=1 ULISP_LOADER_SILENT=1 ULISP_LOADER_TARGET="$ULISP_DIR/compiler.scm" \
+    "$ULISP_DIR/bin/ulisp-vm" --max-stack 131072 --fuel unlimited \
+    "$ULISP_DIR/tools/r7rs_define_macro_loader.scm" > "$SMOKE_ASM" 2> "$SMOKE_ERR"; then
+    if as --64 "$SMOKE_ASM" -o "$SMOKE_OBJ" && \
+       ld -m elf_x86_64 -static --gc-sections "$SMOKE_OBJ" -o "$SMOKE_BIN"; then
+        SMOKE_OUT="$(ULISP_PRINT_RESULT=1 "$SMOKE_BIN" 2>/dev/null || true)"
+        if [ "$SMOKE_OUT" = "42" ]; then
+            smoke_ok=1
+        fi
+    fi
+fi
+assert_true "bin/ulisp-vm + r7rs_define_macro_loader + compiler.scm compiles 42 -> 42" "$smoke_ok"
+
 # Cleanup temporary test files
 rm -rf "$TEST_TMP"
 

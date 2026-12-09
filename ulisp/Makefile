@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit test_interpreter_cli_common test_interpreter_gauche_compat_cli test_interpreter_output_modes
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit test_interpreter_cli_common test_interpreter_gauche_compat_cli test_interpreter_output_modes bootstrap_with_ulisp_vm bootstrap_with_ulisp_jit bootstrap_with_ulisp_no_jit bootstrap_with_ulisp_cng
 
 .DELETE_ON_ERROR:
 
@@ -2101,7 +2101,9 @@ bootstrap_verify_monolithic: stage2 stage3
 # 4. Bootstrap stages (stage2 -> stage1)
 # 5. External host Scheme (gosh -> python/ilisp)
 define COMPILE_SCM_TO_S
-	@if [ -x "$(ULISP_BOOT)" ] && [ "$(FULL_BOOTSTRAP)" != "1" ]; then \
+	@if [ -n "$(STAGE1_COMPILE_CMD)" ]; then \
+		$(STAGE1_COMPILE_CMD) < $(1) > $(2); \
+	elif [ -x "$(ULISP_BOOT)" ] && [ "$(FULL_BOOTSTRAP)" != "1" ]; then \
 		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) < $(1) > $(2); \
 	elif [ -x "build/ulisp-modular" ]; then \
 		env ULISP_GC_PROFILE=compiler ./build/ulisp-modular < $(1) > $(2); \
@@ -2605,6 +2607,18 @@ bootstrap_pure_elf:
 
 bootstrap_pure_tools:
 	./bootstrap.sh --pure-tools
+
+bootstrap_with_ulisp_vm:
+	./bootstrap.sh --with-ulisp-vm
+
+bootstrap_with_ulisp_jit:
+	./bootstrap.sh --with-ulisp-jit
+
+bootstrap_with_ulisp_no_jit:
+	./bootstrap.sh --with-ulisp-no-jit
+
+bootstrap_with_ulisp_cng:
+	./bootstrap.sh --with-ulisp-cng
 
 test_pure_bootstrap:
 	@bash tests/test_pure_bootstrap.sh

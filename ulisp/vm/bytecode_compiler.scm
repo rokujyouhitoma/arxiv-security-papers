@@ -580,6 +580,130 @@
           (%vm-tier1-expr-list? (cdr expr) bound-vars self-name))
          (else #f))))))
 
+(define *vm-active-loops* (cons '() '()))
+
+(define (%vm-expr-mentions? sym expr)
+  (cond
+    ((eq? expr sym) #t)
+    ((pair? expr)
+     (if (eq? (car expr) 'quote)
+         #f
+         (or (%vm-expr-mentions? sym (car expr))
+             (%vm-expr-mentions? sym (cdr expr)))))
+    (else #f)))
+
+(define (%vm-expr-list-mentions? sym lst)
+  (if (null? lst)
+      #f
+      (or (%vm-expr-mentions? sym (car lst))
+          (%vm-expr-list-mentions? sym (cdr lst)))))
+
+(define (%vm-expr-has-closure-form? expr)
+  (if (pair? expr)
+      (let ((h (car expr)))
+        (cond
+          ((eq? h 'quote) #f)
+          ((memq h '(lambda case-lambda letrec letrec* delay delay-force
+                     guard parameterize do define define-values
+                     let-values let*-values call/cc call-with-current-continuation))
+           #t)
+          ((and (eq? h 'let) (pair? (cdr expr)) (symbol? (cadr expr)))
+           #t)
+          (else
+           (or (%vm-expr-has-closure-form? h)
+               (%vm-expr-has-closure-form? (cdr expr))))))
+      #f))
+
+(define (%vm-expr-list-has-closure-form? lst)
+  (if (null? lst)
+      #f
+      (or (%vm-expr-has-closure-form? (car lst))
+          (%vm-expr-list-has-closure-form? (cdr lst)))))
+
+(define (%vm-named-let-tail-seq? lname exprs arity)
+  (cond
+    ((null? exprs) #t)
+    ((null? (cdr exprs))
+     (%vm-named-let-tail-expr? lname (car exprs) arity))
+    (else
+     (and (not (%vm-expr-mentions? lname (car exprs)))
+          (%vm-named-let-tail-seq? lname (cdr exprs) arity)))))
+
+(define (%vm-named-let-cond-clauses? lname clauses arity)
+  (if (null? clauses)
+      #t
+      (let ((cl (car clauses)))
+        (and (pair? cl)
+             (let ((test (car cl))
+                   (body (cdr cl)))
+               (cond
+                 ((null? body)
+                  (and (not (%vm-expr-mentions? lname test))
+                       (%vm-named-let-cond-clauses? lname (cdr clauses) arity)))
+                 ((and (pair? body) (eq? (car body) '=>))
+                  (and (not (%vm-expr-mentions? lname cl))
+                       (%vm-named-let-cond-clauses? lname (cdr clauses) arity)))
+                 (else
+                  (and (or (eq? test 'else)
+                           (not (%vm-expr-mentions? lname test)))
+                       (%vm-named-let-tail-seq? lname body arity)
+                       (%vm-named-let-cond-clauses? lname (cdr clauses) arity)))))))))
+
+(define (%vm-named-let-tail-expr? lname expr arity)
+  (cond
+    ((not (pair? expr))
+     (not (eq? expr lname)))
+    ((eq? (car expr) 'quote) #t)
+    ((eq? (car expr) lname)
+     (and (= (length (cdr expr)) arity)
+          (not (%vm-expr-list-mentions? lname (cdr expr)))))
+    ((eq? (car expr) 'begin)
+     (%vm-named-let-tail-seq? lname (cdr expr) arity))
+    ((eq? (car expr) 'if)
+     (and (pair? (cdr expr))
+          (pair? (cddr expr))
+          (not (%vm-expr-mentions? lname (cadr expr)))
+          (%vm-named-let-tail-expr? lname (caddr expr) arity)
+          (if (pair? (cdddr expr))
+              (%vm-named-let-tail-expr? lname (cadddr expr) arity)
+              #t)))
+    ((or (eq? (car expr) 'when) (eq? (car expr) 'unless))
+     (and (pair? (cdr expr))
+          (not (%vm-expr-mentions? lname (cadr expr)))
+          (%vm-named-let-tail-seq? lname (cddr expr) arity)))
+    ((eq? (car expr) 'cond)
+     (%vm-named-let-cond-clauses? lname (cdr expr) arity))
+    ((or (eq? (car expr) 'and) (eq? (car expr) 'or))
+     (%vm-named-let-tail-seq? lname (cdr expr) arity))
+    ((and (eq? (car expr) 'let)
+          (pair? (cdr expr))
+          (not (symbol? (cadr expr))))
+     (let loop ((bs (cadr expr)))
+       (if (null? bs)
+           (%vm-named-let-tail-seq? lname (cddr expr) arity)
+           (let ((b (car bs)))
+             (and (pair? b)
+                  (pair? (cdr b))
+                  (not (eq? (car b) lname))
+                  (not (%vm-expr-mentions? lname (cadr b)))
+                  (loop (cdr bs)))))))
+    ((and (eq? (car expr) 'let*)
+          (pair? (cdr expr)))
+     (let loop ((bs (cadr expr)))
+       (if (null? bs)
+           (%vm-named-let-tail-seq? lname (cddr expr) arity)
+           (let ((b (car bs)))
+             (and (pair? b)
+                  (pair? (cdr b))
+                  (not (eq? (car b) lname))
+                  (not (%vm-expr-mentions? lname (cadr b)))
+                  (loop (cdr bs)))))))
+    (else
+     (not (%vm-expr-mentions? lname expr)))))
+
+(define (%vm-named-let-tail-only? lname exprs arity)
+  (%vm-named-let-tail-seq? lname exprs arity))
+
 (define (%vm-compile-lambda formals body lex glob-env name)
   (let* ((parsed (%vm-parse-formals formals))
          (fixed (car parsed))
@@ -593,8 +717,11 @@
              (if (null? ps) acc
                  (loop (cdr ps) (+ i 1) (cons (cons (car ps) i) acc)))))
          (child-lex (cons init-scope lex))
-         (norm-body (%vm-normalize-body body glob-env)))
+         (norm-body (%vm-normalize-body body glob-env))
+         (saved-loops (car *vm-active-loops*)))
+    (set-car! *vm-active-loops* '())
     (%vm-compile-seq child-cs norm-body child-lex #t glob-env)
+    (set-car! *vm-active-loops* saved-loops)
     (%vm-cstate-emit! child-cs *vm-op-ret*)
     (let ((proto (%vm-cstate-finish name child-cs)))
       (if (and (not rest-sym)
@@ -707,16 +834,45 @@
          ;; (let ...) & named (let name ((v init) ...) body ...)
          ((eq? head 'let)
           (if (symbol? (cadr expr))
-              ;; Named let -> letrec
               (let* ((lname (cadr expr))
                      (bindings (caddr expr))
                      (body (cdddr expr))
                      (vars (map (lambda (b) (car b)) bindings))
                      (inits (map (lambda (b) (cadr b)) bindings))
-                     (l-form (list 'letrec
-                                   (list (list lname (cons 'lambda (cons vars body))))
-                                   (cons lname inits))))
-                (%vm-compile-expr cs l-form lex tail? glob-env))
+                     (norm-body (%vm-normalize-body body glob-env)))
+                (if (and (not (memq lname vars))
+                         (not (%vm-expr-list-has-closure-form? norm-body))
+                         (%vm-named-let-tail-only? lname norm-body (length vars)))
+                    (let ((slots
+                            (let loop ((bs bindings) (acc '()))
+                              (if (null? bs) (reverse acc)
+                                  (loop (cdr bs) (cons (%vm-cstate-alloc-slot! cs) acc))))))
+                      (let ev-loop ((es inits))
+                        (if (pair? es)
+                            (begin
+                              (%vm-compile-expr cs (car es) lex #f glob-env)
+                              (ev-loop (cdr es)))))
+                      (let st-loop ((rs (reverse slots)))
+                        (if (pair? rs)
+                            (begin
+                              (%vm-emit-lset! cs 0 (car rs))
+                              (%vm-cstate-emit! cs *vm-op-pop*)
+                              (st-loop (cdr rs)))))
+                      (let* ((loop-pc (%vm-cstate-pc cs))
+                             (new-pairs
+                               (let mk ((vs vars) (ss slots) (acc '()))
+                                 (if (null? vs) acc
+                                     (mk (cdr vs) (cdr ss) (cons (cons (car vs) (car ss)) acc)))))
+                             (new-top (if (null? lex) new-pairs (append new-pairs (car lex))))
+                             (new-lex (cons new-top (if (null? lex) '() (cdr lex))))
+                             (saved-loops (car *vm-active-loops*)))
+                        (set-car! *vm-active-loops* (cons (cons lname (cons loop-pc slots)) saved-loops))
+                        (%vm-compile-seq cs norm-body new-lex tail? glob-env)
+                        (set-car! *vm-active-loops* saved-loops)))
+                    (let ((l-form (list 'letrec
+                                        (list (list lname (cons 'lambda (cons vars body))))
+                                        (cons lname inits))))
+                      (%vm-compile-expr cs l-form lex tail? glob-env))))
               ;; Standard let: evaluate inits in outer lex, bind in new slots
               (let* ((bindings (cadr expr))
                      (body (cddr expr))
@@ -912,53 +1068,73 @@
                 (%r7rs-env-define-macro! glob-env name trans)))
           (%vm-emit-const! cs (if #f #f)))
 
-         ;; Check user/stdlib macro before general call
+         ;; Check active direct-loop tail call, user/stdlib macro, or general call
          (else
-          (let ((macro-trans (if (and (symbol? head) glob-env (not (%vm-lex-lookup head lex)))
-                                 (%r7rs-env-find-macro glob-env head)
-                                 #f)))
-            (if macro-trans
-                (%eval-with-macro-depth
-                 head
-                 (lambda ()
-                   (%vm-compile-expr cs (macro-trans expr) lex tail? glob-env)))
-                (let* ((args (cdr expr))
-                       (argc (length args))
-                       (spec-op (if (symbol? head)
-                                    (%vm-specialized-op head argc lex glob-env)
-                                    #f)))
-                  (if spec-op
-                      (begin
-                        (let loop ((as args))
-                          (if (pair? as)
-                              (begin
-                                (%vm-compile-expr cs (car as) lex #f glob-env)
-                                (loop (cdr as)))))
-                        (%vm-cstate-emit! cs spec-op))
-                      (let ((prim-id (if (and (symbol? head)
-                                              (not (%vm-lex-lookup head lex))
-                                              (<= argc 4))
-                                         (vm-lookup-prim-id head)
-                                         #f)))
-                        (if prim-id
+          (let ((loop-entry (if (symbol? head)
+                                (assq head (car *vm-active-loops*))
+                                #f)))
+            (if loop-entry
+                (let ((loop-pc (cadr loop-entry))
+                      (slots (cddr loop-entry))
+                      (args (cdr expr)))
+                  (let ev-loop ((as args))
+                    (if (pair? as)
+                        (begin
+                          (%vm-compile-expr cs (car as) lex #f glob-env)
+                          (ev-loop (cdr as)))))
+                  (let st-loop ((rs (reverse slots)))
+                    (if (pair? rs)
+                        (begin
+                          (%vm-emit-lset! cs 0 (car rs))
+                          (%vm-cstate-emit! cs *vm-op-pop*)
+                          (st-loop (cdr rs)))))
+                  (%vm-cstate-emit! cs *vm-op-jmp*)
+                  (%vm-cstate-emit! cs loop-pc))
+                (let ((macro-trans (if (and (symbol? head) glob-env (not (%vm-lex-lookup head lex)))
+                                       (%r7rs-env-find-macro glob-env head)
+                                       #f)))
+                  (if macro-trans
+                      (%eval-with-macro-depth
+                       head
+                       (lambda ()
+                         (%vm-compile-expr cs (macro-trans expr) lex tail? glob-env)))
+                      (let* ((args (cdr expr))
+                             (argc (length args))
+                             (spec-op (if (symbol? head)
+                                          (%vm-specialized-op head argc lex glob-env)
+                                          #f)))
+                        (if spec-op
                             (begin
                               (let loop ((as args))
                                 (if (pair? as)
                                     (begin
                                       (%vm-compile-expr cs (car as) lex #f glob-env)
                                       (loop (cdr as)))))
-                              (%vm-cstate-emit! cs *vm-op-prim*)
-                              (%vm-cstate-emit! cs prim-id)
-                              (%vm-cstate-emit! cs argc))
-                            (begin
-                              (%vm-compile-expr cs head lex #f glob-env)
-                              (let loop ((as args))
-                                (if (pair? as)
-                                    (begin
-                                      (%vm-compile-expr cs (car as) lex #f glob-env)
-                                      (loop (cdr as)))))
-                              (%vm-cstate-emit! cs (if tail? *vm-op-tailcall* *vm-op-call*))
-                              (%vm-cstate-emit! cs argc))))))))))))
+                              (%vm-cstate-emit! cs spec-op))
+                            (let ((prim-id (if (and (symbol? head)
+                                                    (not (%vm-lex-lookup head lex))
+                                                    (<= argc 4))
+                                               (vm-lookup-prim-id head)
+                                               #f)))
+                              (if prim-id
+                                  (begin
+                                    (let loop ((as args))
+                                      (if (pair? as)
+                                          (begin
+                                            (%vm-compile-expr cs (car as) lex #f glob-env)
+                                            (loop (cdr as)))))
+                                    (%vm-cstate-emit! cs *vm-op-prim*)
+                                    (%vm-cstate-emit! cs prim-id)
+                                    (%vm-cstate-emit! cs argc))
+                                  (begin
+                                    (%vm-compile-expr cs head lex #f glob-env)
+                                    (let loop ((as args))
+                                      (if (pair? as)
+                                          (begin
+                                            (%vm-compile-expr cs (car as) lex #f glob-env)
+                                            (loop (cdr as)))))
+                                    (%vm-cstate-emit! cs (if tail? *vm-op-tailcall* *vm-op-call*))
+                                    (%vm-cstate-emit! cs argc))))))))))))))
     (else
      (error "ulisp-vm: unsupported expression" expr))))
 

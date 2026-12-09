@@ -11,9 +11,37 @@
 ;; Representation: #(ulisp-env-tag <bindings-box> <macros-box> <parent> <mutable?> <name>)
 ;; -----------------------------------------------------------------------
 
+(define *r7rs-env-buckets* 1024)
+
+(define (%r7rs-sym-bucket sym)
+  (if (symbol? sym)
+      (let* ((s (symbol->string sym))
+             (len (string-length s)))
+        (if (= len 0)
+            0
+            (let* ((c0 (char->integer (string-ref s 0)))
+                   (cm (char->integer (string-ref s (quotient len 2))))
+                   (cl (char->integer (string-ref s (- len 1))))
+                   (h (+ (* c0 131) (* cm 37) (* cl 17) (* len 7))))
+              (modulo h *r7rs-env-buckets*))))
+      0))
+
+(define (%r7rs-alist->bucket-vec alist)
+  (let ((vec (make-vector *r7rs-env-buckets* '())))
+    (let loop ((cur alist))
+      (if (null? cur)
+          vec
+          (let* ((entry (car cur))
+                 (sym (car entry))
+                 (idx (%r7rs-sym-bucket sym))
+                 (bucket (vector-ref vec idx)))
+            (if (not (assq sym bucket))
+                (vector-set! vec idx (cons (cons sym (cdr entry)) bucket)))
+            (loop (cdr cur)))))))
+
 (define (%make-r7rs-env bindings macros parent mutable? name)
   (let ((vec (make-vector 6 #f))
-        (b-box (make-vector 1 bindings))
+        (b-box (make-vector 1 (%r7rs-alist->bucket-vec bindings)))
         (m-box (make-vector 1 macros)))
     (vector-set! vec 0 'ulisp-env-tag)
     (vector-set! vec 1 b-box)
@@ -41,13 +69,14 @@
   (vector-ref (%r7rs-env-macros-box env) 0))
 
 (define (%r7rs-env-find-cell env sym)
-  (let loop ((cur env))
-    (if (not cur)
-        #f
-        (let ((cell (assq sym (%r7rs-env-bindings cur))))
-          (if cell
-              cell
-              (loop (%r7rs-env-parent cur)))))))
+  (let ((idx (%r7rs-sym-bucket sym)))
+    (let loop ((cur env))
+      (if (not cur)
+          #f
+          (let ((cell (assq sym (vector-ref (%r7rs-env-bindings cur) idx))))
+            (if cell
+                cell
+                (loop (%r7rs-env-parent cur))))))))
 
 (define (%r7rs-env-bound? env sym)
   (if (not (environment? env))
@@ -69,28 +98,31 @@
       (error "define: expected environment specifier" env)
       (if (not (%r7rs-env-mutable? env))
           (error "define: cannot define in immutable environment" sym)
-          (let* ((box (%r7rs-env-bindings-box env))
-                 (alist (vector-ref box 0))
-                 (cell (assq sym alist)))
+          (let* ((vec (%r7rs-env-bindings env))
+                 (idx (%r7rs-sym-bucket sym))
+                 (bucket (vector-ref vec idx))
+                 (cell (assq sym bucket)))
             (if cell
                 (set-cdr! cell val)
-                (vector-set! box 0 (cons (cons sym val) alist)))
+                (vector-set! vec idx (cons (cons sym val) bucket)))
             val))))
 
 (define (%r7rs-env-set! env sym val)
   (if (not (environment? env))
       (error "set!: expected environment specifier" env)
-      (let loop ((cur env))
-        (if (not cur)
-            (error "set!: unbound variable" sym)
-            (let ((cell (assq sym (%r7rs-env-bindings cur))))
-              (if cell
-                  (if (not (%r7rs-env-mutable? cur))
-                      (error "set!: cannot mutate binding in immutable environment" sym)
-                      (begin
-                        (set-cdr! cell val)
-                        val))
-                  (loop (%r7rs-env-parent cur))))))))
+      (let ((idx (%r7rs-sym-bucket sym)))
+        (let loop ((cur env))
+          (if (not cur)
+              (error "set!: unbound variable" sym)
+              (let* ((vec (%r7rs-env-bindings cur))
+                     (cell (assq sym (vector-ref vec idx))))
+                (if cell
+                    (if (not (%r7rs-env-mutable? cur))
+                        (error "set!: cannot mutate binding in immutable environment" sym)
+                        (begin
+                          (set-cdr! cell val)
+                          val))
+                    (loop (%r7rs-env-parent cur)))))))))
 
 (define (%r7rs-env-find-macro env sym)
   (let loop ((cur env))
@@ -116,55 +148,89 @@
 ;; First-Class Wrappers for Standard Procedures & Primitives
 ;; -----------------------------------------------------------------------
 
-(define %eval-plus
+(define *eval-apply-sentinel* (cons '%eval-apply-sentinel '()))
+
+(define (%eval-wrap-callable invoke)
   (case-lambda
-    (() 0)
-    ((a) (num+ 0 a))
-    ((a b) (num+ a b))
-    ((a b . rest)
-     (let loop ((acc (num+ a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (num+ acc (car rs)) (cdr rs)))))))
+    (() (invoke '()))
+    ((a0) (invoke (cons a0 '())))
+    ((a0 a1)
+     (if (eq? a0 *eval-apply-sentinel*)
+         (invoke a1)
+         (invoke (cons a0 (cons a1 '())))))
+    ((a0 a1 a2) (invoke (cons a0 (cons a1 (cons a2 '())))))
+    ((a0 a1 a2 a3) (invoke (cons a0 (cons a1 (cons a2 (cons a3 '()))))))
+    ((a0 a1 a2 a3 a4) (invoke (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 '())))))))
+    ((a0 a1 a2 a3 a4 a5) (invoke (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 (cons a5 '()))))))))
+    (args (invoke args))))
+
+(define *eval-wrapped-code-ptr*
+  (%raw-load (%eval-wrap-callable (lambda (a) a)) -1))
+
+(define (%eval-wrapped-proc? proc)
+  (and (procedure? proc)
+       (eq? (%raw-load proc -1) *eval-wrapped-code-ptr*)))
+
+(%set-apply-custom-hook!
+ (lambda (proc vals)
+   (if (%eval-wrapped-proc? proc)
+       (cons 'ok (proc *eval-apply-sentinel* vals))
+       #f)))
+
+(define %eval-plus
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) 0)
+       ((null? (cdr args)) (num+ 0 (car args)))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (num+ acc (car rs)) (cdr rs)))))))))
 
 (define %eval-minus
-  (case-lambda
-    ((a) (num- a))
-    ((a b) (num- a b))
-    ((a b . rest)
-     (let loop ((acc (num- a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (num- acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) (error "-: expected at least 1 argument"))
+       ((null? (cdr args)) (num- (car args)))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (num- acc (car rs)) (cdr rs)))))))))
 
 (define %eval-mul
-  (case-lambda
-    (() 1)
-    ((a) (num* 1 a))
-    ((a b) (num* a b))
-    ((a b . rest)
-     (let loop ((acc (num* a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (num* acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) 1)
+       ((null? (cdr args)) (num* 1 (car args)))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (num* acc (car rs)) (cdr rs)))))))))
 
 (define %eval-div
-  (case-lambda
-    ((a) (num/ 1 a))
-    ((a b) (num/ a b))
-    ((a b . rest)
-     (let loop ((acc (num/ a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (num/ acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) (error "/: expected at least 1 argument"))
+       ((null? (cdr args)) (num/ 1 (car args)))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (num/ acc (car rs)) (cdr rs)))))))))
 
 (define (%eval-chain-cmp pred)
-  (case-lambda
-    ((a b) (pred a b))
-    ((a b . rest)
-     (if (not (pred a b))
-         #f
-         (let loop ((prev b) (rs rest))
+  (%eval-wrap-callable
+   (lambda (args)
+     (if (or (null? args) (null? (cdr args)))
+         #t
+         (let loop ((prev (car args)) (rs (cdr args)))
            (if (null? rs)
                #t
                (if (pred prev (car rs))
@@ -205,42 +271,44 @@
 (define %eval-symbol=?  (%eval-chain-cmp (lambda (a b) (symbol=? a b))))
 
 (define %eval-gcd
-  (case-lambda
-    (() 0)
-    ((a) (%math-abs a))
-    ((a b) (gcd-2 a b))
-    ((a b . rest)
-     (let loop ((acc (gcd-2 a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (gcd-2 acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) 0)
+       ((null? (cdr args)) (%math-abs (car args)))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (gcd-2 acc (car rs)) (cdr rs)))))))))
 
 (define %eval-lcm
-  (case-lambda
-    (() 1)
-    ((a) (%math-abs a))
-    ((a b) (lcm-2 a b))
-    ((a b . rest)
-     (let loop ((acc (lcm-2 a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (lcm-2 acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) 1)
+       ((null? (cdr args)) (%math-abs (car args)))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (lcm-2 acc (car rs)) (cdr rs)))))))))
 
 (define %eval-list
-  (case-lambda
-    (args args)))
+  (%eval-wrap-callable
+   (lambda (args) (list-copy args))))
 
 (define %eval-vector
-  (case-lambda
-    (args (list->vector args))))
+  (%eval-wrap-callable
+   (lambda (args) (list->vector args))))
 
 (define %eval-string
-  (case-lambda
-    (args (list->string args))))
+  (%eval-wrap-callable
+   (lambda (args) (list->string args))))
 
 (define %eval-bytevector
-  (case-lambda
-    (args
+  (%eval-wrap-callable
+   (lambda (args)
      (let* ((len (length args))
             (bv (make-bytevector len 0)))
        (let loop ((i 0) (as args))
@@ -251,26 +319,28 @@
                (loop (+ i 1) (cdr as)))))))))
 
 (define %eval-append
-  (case-lambda
-    (() '())
-    ((a) a)
-    ((a b) (append a b))
-    ((a b . rest)
-     (let loop ((acc (append a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (append acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) '())
+       ((null? (cdr args)) (car args))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (append acc (car rs)) (cdr rs)))))))))
 
 (define %eval-string-append
-  (case-lambda
-    (() "")
-    ((a) a)
-    ((a b) (string-append a b))
-    ((a b . rest)
-     (let loop ((acc (string-append a b)) (rs rest))
-       (if (null? rs)
-           acc
-           (loop (string-append acc (car rs)) (cdr rs)))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) "")
+       ((null? (cdr args)) (car args))
+       (else
+        (let loop ((acc (car args)) (rs (cdr args)))
+          (if (null? rs)
+              acc
+              (loop (string-append acc (car rs)) (cdr rs)))))))))
 
 (define %eval-values
   (case-lambda
@@ -282,9 +352,12 @@
     ((a b c d e) (values a b c d e))))
 
 (define %eval-error
-  (case-lambda
-    ((msg) (error msg))
-    ((msg . irritants) (raise-continuable (cons 'error-object (cons msg irritants))))))
+  (%eval-wrap-callable
+   (lambda (args)
+     (cond
+       ((null? args) (error "error: expected message"))
+       ((null? (cdr args)) (error (car args)))
+       (else (raise-continuable (cons 'error-object (cons (car args) (cdr args)))))))))
 
 (define (%eval-check-range name len start end)
   (if (or (< start 0) (< end start) (> end len))
@@ -1494,15 +1567,51 @@
         #f
         'scheme-report-environment)))
 
+(define (%build-ulisp-runtime-bindings)
+  (list
+    (cons 'bitwise-and
+          (%eval-wrap-callable
+           (lambda (args)
+             (let loop ((acc -1) (xs args))
+               (if (null? xs) acc (loop (bitwise-and acc (car xs)) (cdr xs)))))))
+    (cons 'bitwise-ior
+          (%eval-wrap-callable
+           (lambda (args)
+             (let loop ((acc 0) (xs args))
+               (if (null? xs) acc (loop (bitwise-ior acc (car xs)) (cdr xs)))))))
+    (cons 'bitwise-xor
+          (%eval-wrap-callable
+           (lambda (args)
+             (let loop ((acc 0) (xs args))
+               (if (null? xs) acc (loop (%bitwise-xor2 acc (car xs)) (cdr xs)))))))
+    (cons 'bitwise-eqv
+          (%eval-wrap-callable
+           (lambda (args)
+             (let loop ((acc -1) (xs args))
+               (if (null? xs) acc (loop (%bitwise-eqv2 acc (car xs)) (cdr xs)))))))
+    (cons 'bitwise-not (lambda (i) (bitwise-not i)))
+    (cons 'arithmetic-shift (lambda (i count) (arithmetic-shift i count)))
+    (cons 'bitwise-arithmetic-shift (lambda (i count) (arithmetic-shift i count)))
+    (cons 'ash (lambda (i count) (arithmetic-shift i count)))
+    (cons 'bit-count (lambda (i) (bit-count i)))
+    (cons 'integer-length (lambda (i) (integer-length i)))
+    (cons 'bitwise-if (lambda (m i j) (bitwise-if m i j)))
+    (cons 'bit-set? (lambda (idx i) (bit-set? idx i)))
+    (cons 'copy-bit (lambda (idx i b) (copy-bit idx i b)))
+    (cons 'call-with-port (lambda (p proc) (call-with-port p proc)))
+    (cons 'gc-current-heap-bytes (lambda () (gc-current-heap-bytes)))
+    (cons 'sys-clock-gettime-monotonic (lambda () (sys-clock-gettime-monotonic)))))
+
 (define *global-interaction-env-box* (make-vector 1 #f))
 
 (define (make-interaction-environment)
   (let* ((b1 (append *r7rs-core-syntax-markers* (%build-scheme-r5rs-bindings)))
          (b2 (append b1 (%build-scheme-process-context-bindings)))
          (b3 (append b2 (%build-scheme-time-bindings)))
-         (b4 (append b3 (%build-scheme-case-lambda-bindings))))
+         (b4 (append b3 (%build-scheme-case-lambda-bindings)))
+         (b5 (append b4 (%build-ulisp-runtime-bindings))))
     (%make-r7rs-env
-      b4
+      b5
       '()
       #f
       #t
@@ -1546,14 +1655,14 @@
     (else #f)))
 
 (define (%make-eval-lambda formals body lex-env dyn-env)
-  (case-lambda
-    (args
+  (%eval-wrap-callable
+   (lambda (args)
      (let ((extended-env (%eval-bind-formals formals args lex-env)))
        (%eval-body body extended-env dyn-env)))))
 
 (define (%make-eval-case-lambda clauses lex-env dyn-env)
-  (case-lambda
-    (args
+  (%eval-wrap-callable
+   (lambda (args)
      (let loop ((cs clauses))
        (if (null? cs)
            (error "eval: no matching clause in case-lambda for arguments" args)
@@ -1571,12 +1680,16 @@
   (set-car! *eval-foreign-apply-hook* fn))
 
 (define (%eval-apply-proc proc args)
-  (if (procedure? proc)
-      (apply proc args)
-      (let ((hook (car *eval-foreign-apply-hook*)))
-        (if hook
-            (hook proc args)
-            (error "eval: attempted to call non-procedure object" proc)))))
+  (cond
+    ((%eval-wrapped-proc? proc)
+     (proc *eval-apply-sentinel* args))
+    ((procedure? proc)
+     (apply proc args))
+    (else
+     (let ((hook (car *eval-foreign-apply-hook*)))
+       (if hook
+           (hook proc args)
+           (error "eval: attempted to call non-procedure object" proc))))))
 
 (define (%eval-sequence exprs lex-env dyn-env)
   (if (null? exprs)
@@ -1662,8 +1775,8 @@
                        pos)))
                ctor-args))
          (ctor-fn
-          (case-lambda
-            (vals
+          (%eval-wrap-callable
+           (lambda (vals)
              (if (not (= (length vals) (length arg-indices)))
                  (error "record-constructor: argument count mismatch" ctor-name)
                  (let ((v (make-vector vec-len (if #f #f))))
@@ -1848,8 +1961,8 @@
                            (prod (caddr cur)))
                        (call-with-values
                          (lambda () (%eval-core prod body-env dyn-env))
-                         (case-lambda
-                           (vals
+                         (%eval-wrap-callable
+                          (lambda (vals)
                             (let ((bound (%eval-bind-formals vars vals '())))
                               (let bloop ((bs bound))
                                 (if (pair? bs)
@@ -2053,8 +2166,8 @@
                  (prod (caddr expr)))
             (call-with-values
               (lambda () (%eval-core prod lex-env dyn-env))
-              (case-lambda
-                (vals
+              (%eval-wrap-callable
+               (lambda (vals)
                  (let loop ((vs vars) (vls vals))
                    (cond
                      ((null? vs)
@@ -2141,7 +2254,7 @@
                           (lambda (cur-vals)
                             (let ((extended-env (%eval-bind-formals vars cur-vals loop-lex-env)))
                               (%eval-body body extended-env dyn-env)))))
-                  (set-cdr! loop-cell (case-lambda (new-args (do-loop new-args))))
+                  (set-cdr! loop-cell (%eval-wrap-callable do-loop))
                   (do-loop init-vals)))
               ;; Standard let
               (let* ((bindings (cadr expr))
@@ -2190,8 +2303,8 @@
                          (prod-expr (cadr c)))
                     (call-with-values
                       (lambda () (%eval-core prod-expr lex-env dyn-env))
-                      (case-lambda
-                        (vals
+                      (%eval-wrap-callable
+                       (lambda (vals)
                          (let ((bound (%eval-bind-formals formals vals '())))
                            (loop-clauses (cdr cs) (append bound all-new-bindings)))))))))))
 
@@ -2207,8 +2320,8 @@
                          (prod-expr (cadr c)))
                     (call-with-values
                       (lambda () (%eval-core prod-expr cur-lex-env dyn-env))
-                      (case-lambda
-                        (vals
+                      (%eval-wrap-callable
+                       (lambda (vals)
                          (let ((bound (%eval-bind-formals formals vals '())))
                            (loop-clauses (cdr cs) (append bound cur-lex-env)))))))))))
 

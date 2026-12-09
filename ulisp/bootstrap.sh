@@ -14,6 +14,10 @@ BOOTSTRAP_FAST="${BOOTSTRAP_FAST:-0}"
 FULL_BOOTSTRAP="${FULL_BOOTSTRAP:-0}"
 BOOTSTRAP_FROM_ILISP="${BOOTSTRAP_FROM_ILISP:-0}"
 BOOTSTRAP_WITH_GOSH="${BOOTSTRAP_WITH_GOSH:-0}"
+BOOTSTRAP_WITH_ULISP_VM="${BOOTSTRAP_WITH_ULISP_VM:-0}"
+BOOTSTRAP_WITH_ULISP_JIT="${BOOTSTRAP_WITH_ULISP_JIT:-0}"
+BOOTSTRAP_WITH_ULISP_NO_JIT="${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}"
+BOOTSTRAP_WITH_ULISP_CNG="${BOOTSTRAP_WITH_ULISP_CNG:-0}"
 BOOTSTRAP_SPLIT_LINK="${BOOTSTRAP_SPLIT_LINK:-1}"
 BOOTSTRAP_MODULAR="${BOOTSTRAP_MODULAR:-auto}"
 BOOTSTRAP_EMIT_ELF="${BOOTSTRAP_EMIT_ELF:-0}"
@@ -78,6 +82,22 @@ while [ $# -gt 0 ]; do
             BOOTSTRAP_FROM_ILISP=1
             shift
             ;;
+        --with-ulisp-vm)
+            BOOTSTRAP_WITH_ULISP_VM=1
+            shift
+            ;;
+        --with-ulisp-jit)
+            BOOTSTRAP_WITH_ULISP_JIT=1
+            shift
+            ;;
+        --with-ulisp-no-jit)
+            BOOTSTRAP_WITH_ULISP_NO_JIT=1
+            shift
+            ;;
+        --with-ulisp-cng)
+            BOOTSTRAP_WITH_ULISP_CNG=1
+            shift
+            ;;
         --pure|--pure-self-host)
             BOOTSTRAP_PURE=1
             BOOTSTRAP_HOST_TOOLS=0
@@ -129,6 +149,10 @@ while [ $# -gt 0 ]; do
             echo "  --fast                      Reuse existing scheme-stage1 if newer than sources"
             echo "  --with-gosh                 Force using Gauche for Stage 1 compilation"
             echo "  --from-ilisp                Force using Python ILisp for Stage 1 compilation"
+            echo "  --with-ulisp-vm             Force using ULisp Bytecode VM (bin/ulisp-vm) + R7RS loader for Stage 1"
+            echo "  --with-ulisp-jit            Force using ULisp JIT (bin/ulisp-jit) + R7RS loader for Stage 1"
+            echo "  --with-ulisp-no-jit         Force using ULisp JIT with --no-jit + R7RS loader for Stage 1"
+            echo "  --with-ulisp-cng            Force using ULisp CNG (bin/ulisp-cng) + R7RS loader for Stage 1"
             echo "  --help, -h                  Show this help message"
             exit 0
             ;;
@@ -140,6 +164,21 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Validate mutual exclusion among explicit Stage 1 host interpreters (Issue #1072)
+_stage1_host_flags=""
+[ "${BOOTSTRAP_FROM_ILISP:-0}" = "1" ] && _stage1_host_flags="${_stage1_host_flags} --from-ilisp"
+[ "${BOOTSTRAP_WITH_GOSH:-0}" = "1" ] && _stage1_host_flags="${_stage1_host_flags} --with-gosh"
+[ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ] && _stage1_host_flags="${_stage1_host_flags} --with-ulisp-vm"
+[ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ] && _stage1_host_flags="${_stage1_host_flags} --with-ulisp-jit"
+[ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ] && _stage1_host_flags="${_stage1_host_flags} --with-ulisp-no-jit"
+[ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ] && _stage1_host_flags="${_stage1_host_flags} --with-ulisp-cng"
+set -- $_stage1_host_flags
+if [ $# -gt 1 ]; then
+    echo "[ERROR] Mutually exclusive Stage 1 host interpreter options specified:$_stage1_host_flags" >&2
+    echo "Choose at most one of: --with-ulisp-vm, --with-ulisp-jit, --with-ulisp-no-jit, --with-ulisp-cng, --with-gosh, --from-ilisp" >&2
+    exit 1
+fi
+
 # Auto-resolve bootstrap mode (Issue #869 & Issue #995 unified pure parallel)
 if [ "$BOOTSTRAP_MODULAR" = "auto" ]; then
     if [ "${BOOTSTRAP_PURE_ELF:-0}" = "1" ] || \
@@ -149,7 +188,7 @@ if [ "$BOOTSTRAP_MODULAR" = "auto" ]; then
         # Direct-to-ELF or monolithic or external-interpreter mode requires serial compilation
         BOOTSTRAP_MODULAR=0
     else
-        # Unified parallel modular bootstrap (used for both standard and --pure modes)
+        # Unified parallel modular bootstrap (used for standard, --pure, and --with-ulisp-* modes)
         BOOTSTRAP_MODULAR=1
     fi
 fi
@@ -333,6 +372,29 @@ check_asm_output() {
         diagnose_stage_failure "$stage_name" "$asm_file" 0 "Scheme runtime exception detected in output" "$in_file"
         rm -f "$asm_file"
         exit 1
+    fi
+}
+
+ensure_ulisp_interp_bin() {
+    local bin_path="$1"
+    local make_target="$2"
+    if [ ! -x "$bin_path" ]; then
+        echo "[1/3] Stage 1: Building missing ULisp interpreter ($make_target)..."
+        make -C "$ULISP_DIR" "$make_target"
+    fi
+}
+
+prepare_ulisp_expanded_compiler() {
+    local interp_bin="$1"
+    local expanded="$BUILD_DIR/compiler_r7rs_expanded.scm"
+    if [ ! -s "$expanded" ] || [ "$ULISP_DIR/compiler.scm" -nt "$expanded" ] || [ "$ULISP_DIR/tools/r7rs_define_macro_loader.scm" -nt "$expanded" ]; then
+        echo "[1/3] Stage 1: Expanding compiler.scm macros to R7RS via r7rs_define_macro_loader.scm..."
+        env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited \
+            ULISP_LOADER_COMPAT=1 ULISP_LOADER_DUMP=1 ULISP_LOADER_SILENT=1 \
+            ULISP_LOADER_TARGET="$ULISP_DIR/compiler.scm" \
+            "$interp_bin" --max-stack 131072 --fuel unlimited \
+            "$ULISP_DIR/tools/r7rs_define_macro_loader.scm" > "${expanded}.tmp"
+        mv -f "${expanded}.tmp" "$expanded"
     fi
 }
 
@@ -547,7 +609,14 @@ verify_and_promote() {
 
 if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     CPU_JOBS="$(nproc 2>/dev/null || echo 4)"
-    MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-2000}"
+    if [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ] || \
+       [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ] || \
+       [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ] || \
+       [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
+        MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-8000}"
+    else
+        MEM_PER_JOB_MB="${BOOTSTRAP_MEM_PER_JOB_MB:-2000}"
+    fi
     if [ -n "${BOOTSTRAP_JOBS:-}" ]; then
         JOBS="$BOOTSTRAP_JOBS"
     elif [ -r /proc/meminfo ]; then
@@ -575,8 +644,36 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     fi
     make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/meta/compiler_env.sbi build/stdlib_input.scm
 
-    echo "[1/3] Stage 1 (Modular): Parallel compiling stdlib + 5 compiler modules using native seed..."
-    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/stage1-modular
+    STAGE1_COMPILE_CMD=""
+    STAGE1_HOST_LABEL="native seed"
+    if [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ]; then
+        ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-vm" "bin/ulisp-vm"
+        prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-vm"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-vm --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_HOST_LABEL="ULisp VM"
+    elif [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ]; then
+        ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
+        prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_HOST_LABEL="ULisp JIT"
+    elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
+        ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
+        prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --no-jit --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_HOST_LABEL="ULisp JIT --no-jit"
+    elif [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
+        ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-cng" "bin/ulisp-cng"
+        prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-cng"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-cng --max-stack 131072 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_HOST_LABEL="ULisp CNG"
+    fi
+
+    if [ -n "$STAGE1_COMPILE_CMD" ]; then
+        rm -f "$BUILD_DIR"/stage1_*.s "$BUILD_DIR"/stage1_*.o "$BUILD_DIR"/stage1-modular
+    fi
+
+    echo "[1/3] Stage 1 (Modular): Parallel compiling stdlib + 8 compiler modules using ${STAGE1_HOST_LABEL}..."
+    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" STAGE1_COMPILE_CMD="$STAGE1_COMPILE_CMD" build/stage1-modular
 
     if [ "${BOOTSTRAP_QUICK:-0}" = "1" ]; then
         echo -e "\033[1;36m=== [QUICK MODULAR BOOTSTRAP] Stage 1 built successfully. Skipping Stage 2 & 3 ===\033[0m"
@@ -651,7 +748,14 @@ fi
 
 if [ "${BOOTSTRAP_FAST:-0}" = "1" ] && [ -x "$BUILD_DIR/scheme-stage1" ] && [ "$BUILD_DIR/scheme-stage1" -nt "$BOOTSTRAP_INPUT" ]; then
     echo "[1/3] Stage 1: Skipping compilation (BOOTSTRAP_FAST=1, reusing existing scheme-stage1)..."
-elif [ "${FULL_BOOTSTRAP:-0}" != "1" ] && [ "${BOOTSTRAP_FROM_ILISP:-0}" != "1" ] && [ "${BOOTSTRAP_WITH_GOSH:-0}" != "1" ] && [ -x "$BOOT_BIN" ]; then
+elif [ "${FULL_BOOTSTRAP:-0}" != "1" ] && \
+     [ "${BOOTSTRAP_FROM_ILISP:-0}" != "1" ] && \
+     [ "${BOOTSTRAP_WITH_GOSH:-0}" != "1" ] && \
+     [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" != "1" ] && \
+     [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" != "1" ] && \
+     [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" != "1" ] && \
+     [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" != "1" ] && \
+     [ -x "$BOOT_BIN" ]; then
     echo "[1/3] Stage 1: Fast compiling $BOOTSTRAP_TARGET_NAME using native seed ($BOOT_BIN)..."
     if run_stage_try "Stage 1 ($BOOT_BIN)" "$STAGE1_ASM" "$BOOT_BIN" "$BOOTSTRAP_INPUT" && compile_asm "Stage 1 ($BOOT_BIN)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"; then
         echo "  -> Stage 1 successfully compiled with native seed."
@@ -664,6 +768,30 @@ elif [ "${FULL_BOOTSTRAP:-0}" != "1" ] && [ "${BOOTSTRAP_FROM_ILISP:-0}" != "1" 
         run_stage "Stage 1 (ILisp)" "$STAGE1_ASM" env PYTHONPATH="$ROOT_DIR" "$PYTHON_BIN" -m ilisp "$ULISP_DIR/compiler.scm"
         compile_asm "Stage 1 (ILisp)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
     fi
+elif [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ]; then
+    ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-vm" "bin/ulisp-vm"
+    prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-vm"
+    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp VM ($ULISP_DIR/bin/ulisp-vm)..."
+    run_stage "Stage 1 (ULisp VM)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-vm" --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    compile_asm "Stage 1 (ULisp VM)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
+elif [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ]; then
+    ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
+    prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
+    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp JIT ($ULISP_DIR/bin/ulisp-jit)..."
+    run_stage "Stage 1 (ULisp JIT)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    compile_asm "Stage 1 (ULisp JIT)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
+elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
+    ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
+    prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
+    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp JIT --no-jit ($ULISP_DIR/bin/ulisp-jit --no-jit)..."
+    run_stage "Stage 1 (ULisp JIT --no-jit)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --no-jit --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    compile_asm "Stage 1 (ULisp JIT --no-jit)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
+elif [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
+    ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-cng" "bin/ulisp-cng"
+    prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-cng"
+    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp CNG ($ULISP_DIR/bin/ulisp-cng)..."
+    run_stage "Stage 1 (ULisp CNG)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=131072 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-cng" --max-stack 131072 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    compile_asm "Stage 1 (ULisp CNG)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_GOSH:-0}" = "1" ] && [ -n "$GOSH_BIN" ]; then
     echo "[1/3] Stage 1: Fast compiling $BOOTSTRAP_TARGET_NAME using Gauche ($GOSH_BIN)..."
     run_stage "Stage 1 (Gauche)" "$STAGE1_ASM" "$GOSH_BIN" "$ULISP_DIR/compiler.scm"
