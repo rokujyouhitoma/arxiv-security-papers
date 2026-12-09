@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits
 
 .DELETE_ON_ERROR:
 
@@ -2769,19 +2769,46 @@ vm: bin/ulisp-vm
 
 test_bytecode_vm: bin/ulisp-vm vm/bytecode_isa.scm tests/test_bytecode_vm.scm tests/test_bytecode_vm_verifier.scm
 	@mkdir -p build
-	@echo "=== [1/3] Static Bytecode Verifier Security Tests (CWE-125/787/829) ==="
+	@echo "=== [1/4] Static Bytecode Verifier Security Tests (CWE-125/787/829) ==="
 	cat vm/bytecode_isa.scm tests/test_bytecode_vm_verifier.scm > build/test_bytecode_vm_verifier_runner.scm
 	@$(RUN_SCHEME) build/test_bytecode_vm_verifier_runner.scm
-	@echo "=== [2/3] Standalone bin/ulisp-vm E2E R7RS Functional Suite ==="
+	@echo "=== [2/4] Standalone bin/ulisp-vm E2E R7RS Functional Suite ==="
 	@res="$$(./bin/ulisp-vm -q tests/test_bytecode_vm.scm)"; \
 	echo "bin/ulisp-vm result: $$res"; \
 	test "$$res" = "PASS"
-	@echo "=== [3/3] Fuel Limit Exhaustion Check (CWE-400) ==="
+	@echo "=== [3/4] Fuel Limit Exhaustion Check (CWE-400) ==="
 	@if ./bin/ulisp-vm --fuel 200 -q -e "(let loop () (loop))" >/dev/null 2>&1; then \
 		echo "ERROR: Expected --fuel 200 infinite loop to fail"; exit 1; \
 	else \
 		echo "PASS: Fuel limit cleanly halted infinite loop (CWE-400)"; \
 	fi
+	@echo "=== [4/4] Bounded VM Resource Limit Overrides & Fail-Closed Guards (#1068) ==="
+	@if ./bin/ulisp-vm --fuel -1 -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: --fuel -1 must fail closed"; exit 1; fi
+	@if ./bin/ulisp-vm --max-stack 0 -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: --max-stack 0 must fail closed"; exit 1; fi
+	@if ./bin/ulisp-vm --max-stack 99999999 -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: over-cap --max-stack must fail closed"; exit 1; fi
+	@if ULISP_VM_MAX_STACK=bad ./bin/ulisp-vm -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: invalid ULISP_VM_MAX_STACK must fail closed"; exit 1; fi
+	@if ./bin/ulisp-vm -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))" >/dev/null 2>&1; then \
+		echo "FAIL: default VM stack/call-depth limit must halt depth 5000"; exit 1; \
+	fi
+	@res_cli="$$(./bin/ulisp-vm --max-stack 65536 --fuel unlimited -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
+	test "$$res_cli" = "5000" || { echo "FAIL: --max-stack 65536 -> $$res_cli"; exit 1; }
+	@res_env="$$(ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-vm -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
+	test "$$res_env" = "5000" || { echo "FAIL: ULISP_VM_MAX_STACK=65536 -> $$res_env"; exit 1; }
+	@echo "  [PASS] VM bounded resource limit overrides & CWE-400 fail-closed checks passed"
+
+test_interpreter_resource_limits: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
+	@echo "=== Testing Interpreter Resource Limits & Bootstrap Profiles (#1068) ==="
+	@res_cng="$$(ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ./bin/ulisp-cng -q -e "(+ 20 22)")"; \
+	test "$$res_cng" = "42" || { echo "FAIL: CNG bootstrap profile -> $$res_cng"; exit 1; }
+	@if ULISP_CNG_PROFILE=invalid ./bin/ulisp-cng -q -e "(+ 1 1)" >/dev/null 2>&1; then \
+		echo "FAIL: invalid ULISP_CNG_PROFILE must fail closed"; exit 1; \
+	fi
+	@if ULISP_CNG_MAX_SLAB_BYTES=999999999999 ./bin/ulisp-cng -q -e "(+ 1 1)" >/dev/null 2>&1; then \
+		echo "FAIL: over-cap ULISP_CNG_MAX_SLAB_BYTES must fail closed"; exit 1; \
+	fi
+	@res_jit="$$(ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-jit --mode=tiered --tier1-threshold 999999 -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
+	test "$$res_jit" = "5000" || { echo "FAIL: ulisp-jit tiered deep recursion -> $$res_jit"; exit 1; }
+	@echo "  [PASS] Interpreter resource limits & bootstrap profile checks passed"
 
 test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
 	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm --include-no-jit --strict

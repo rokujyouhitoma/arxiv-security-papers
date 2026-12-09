@@ -10,6 +10,26 @@
 (define *vm-default-fuel* 50000000)
 (define *vm-max-call-depth* 4096)
 (define *vm-max-stack-size* 16384)
+(define *vm-hard-max-stack-size* 1048576)
+(define *vm-hard-max-call-depth* 262144)
+(define *vm-max-stack-size-box* (cons *vm-max-stack-size* '()))
+(define *vm-max-call-depth-box* (cons *vm-max-call-depth* '()))
+
+(define (vm-get-max-stack-size)
+  (car *vm-max-stack-size-box*))
+
+(define (vm-get-max-call-depth)
+  (car *vm-max-call-depth-box*))
+
+(define (vm-set-max-stack-size! n)
+  (if (not (and (integer? n) (exact? n) (>= n 512) (<= n *vm-hard-max-stack-size*)))
+      (error "ulisp-vm: invalid max-stack-size (expected 512..1048576)" n)
+      (begin
+        (set-car! *vm-max-stack-size-box* n)
+        (set-car! *vm-max-call-depth-box*
+                  (min *vm-hard-max-call-depth*
+                       (max *vm-max-call-depth* (quotient n 4))))
+        n)))
 
 (define *vm-frame-stride* 5)
 
@@ -252,14 +272,15 @@
   (vector-set! vstate 5 (car (vector-ref vstate 6))))
 
 (define (%vm-ensure-stack! stack need-sp)
-  (let ((cap (vector-length stack)))
+  (let ((cap (vector-length stack))
+        (max-stack (vm-get-max-stack-size)))
     (if (<= need-sp (- cap 16))
         stack
-        (if (> need-sp (- *vm-max-stack-size* 16))
-            (error "ulisp-vm: operand stack limit exceeded" *vm-max-stack-size*)
+        (if (> need-sp (- max-stack 16))
+            (error "ulisp-vm: operand stack limit exceeded" max-stack)
             (let ((next-cap (let dbl ((c cap))
-                              (if (>= c *vm-max-stack-size*)
-                                  *vm-max-stack-size*
+                              (if (>= c max-stack)
+                                  max-stack
                                   (if (> (+ need-sp 256) c)
                                       (dbl (* c 2))
                                       c)))))
@@ -281,7 +302,7 @@
                          init-frames
                          init-fuel
                          fuel-box)))
-    (if (<= init-fuel 0)
+    (if (and init-fuel (<= init-fuel 0))
         (error "ulisp-vm: fuel limit exceeded" *vm-default-fuel*))
     (let loop ((sp 0)
                (fp 0)
@@ -371,10 +392,12 @@
                       ((= op 9)
                        (let ((tgt (vector-ref code (+ pc 1))))
                          (if (<= tgt pc)
-                             (let ((f (- (vector-ref vstate 5) 1)))
-                               (if (<= f 0)
-                                   (%vm-fuel-exhausted! vstate)
-                                   (vector-set! vstate 5 f))))
+                             (let ((cur-f (vector-ref vstate 5)))
+                               (if cur-f
+                                   (let ((f (- cur-f 1)))
+                                     (if (<= f 0)
+                                         (%vm-fuel-exhausted! vstate)
+                                         (vector-set! vstate 5 f))))))
                          (loop sp fp stack code loc-base tgt)))
                       ;; 10: JMPF [target-pc]
                       ((= op 10)
@@ -383,10 +406,12 @@
                              (loop (- sp 1) fp stack code loc-base (+ pc 2))
                              (let ((tgt (vector-ref code (+ pc 1))))
                                (if (<= tgt pc)
-                                   (let ((f (- (vector-ref vstate 5) 1)))
-                                     (if (<= f 0)
-                                         (%vm-fuel-exhausted! vstate)
-                                         (vector-set! vstate 5 f))))
+                                   (let ((cur-f (vector-ref vstate 5)))
+                                     (if cur-f
+                                         (let ((f (- cur-f 1)))
+                                           (if (<= f 0)
+                                               (%vm-fuel-exhausted! vstate)
+                                               (vector-set! vstate 5 f))))))
                                (loop (- sp 1) fp stack code loc-base tgt)))))
                       ;; 11: CLOSURE [const-idx]
                       (else
@@ -396,17 +421,20 @@
                     (cond
                       ;; 12: CALL [argc]
                       ((= op 12)
-                       (let ((f (- (vector-ref vstate 5) 1)))
-                         (if (<= f 0)
-                             (%vm-fuel-exhausted! vstate)
-                             (vector-set! vstate 5 f)))
+                       (let ((cur-f (vector-ref vstate 5)))
+                         (if cur-f
+                             (let ((f (- cur-f 1)))
+                               (if (<= f 0)
+                                   (%vm-fuel-exhausted! vstate)
+                                   (vector-set! vstate 5 f)))))
                        (let* ((argc (vector-ref code (+ pc 1)))
                               (arg-base (- sp argc))
                               (callee (vector-ref stack (- arg-base 1))))
                          (cond
                            ((vm-closure? callee)
-                            (if (>= fp *vm-max-call-depth*)
-                                (error "ulisp-vm: call stack depth limit exceeded" *vm-max-call-depth*))
+                            (let ((max-cd (vm-get-max-call-depth)))
+                              (if (>= fp max-cd)
+                                  (error "ulisp-vm: call stack depth limit exceeded" max-cd)))
                             (let ((cproto (vm-closure-proto callee)))
                               (if (and (not (vm-proto-escapes? cproto))
                                        (not (vm-proto-rest? cproto)))
@@ -502,10 +530,12 @@
                             (error "ulisp-vm: attempt to call non-procedure" callee)))))
                       ;; 13: TAILCALL [argc]
                       ((= op 13)
-                       (let ((f (- (vector-ref vstate 5) 1)))
-                         (if (<= f 0)
-                             (%vm-fuel-exhausted! vstate)
-                             (vector-set! vstate 5 f)))
+                       (let ((cur-f (vector-ref vstate 5)))
+                         (if cur-f
+                             (let ((f (- cur-f 1)))
+                               (if (<= f 0)
+                                   (%vm-fuel-exhausted! vstate)
+                                   (vector-set! vstate 5 f)))))
                        (let* ((argc (vector-ref code (+ pc 1)))
                               (arg-base (- sp argc))
                               (callee (vector-ref stack (- arg-base 1))))

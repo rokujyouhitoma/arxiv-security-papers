@@ -17,6 +17,61 @@
 (define *cng-max-native-cache-entries* 256)
 (define *cng-max-code-bytes* 1048576)
 (define *cng-max-slab-bytes* 33554432)
+(define *cng-hard-max-cache-entries* 16384)
+(define *cng-hard-max-native-cache-entries* 8192)
+(define *cng-hard-max-code-bytes* 33554432)
+(define *cng-hard-max-slab-bytes* 268435456)
+(define *cng-max-cache-entries-box* (cons *cng-max-cache-entries* '()))
+(define *cng-max-native-cache-entries-box* (cons *cng-max-native-cache-entries* '()))
+(define *cng-max-code-bytes-box* (cons *cng-max-code-bytes* '()))
+(define *cng-max-slab-bytes-box* (cons *cng-max-slab-bytes* '()))
+
+(define (cng-max-cache-entries) (car *cng-max-cache-entries-box*))
+(define (cng-max-native-cache-entries) (car *cng-max-native-cache-entries-box*))
+(define (cng-max-code-bytes) (car *cng-max-code-bytes-box*))
+(define (cng-max-slab-bytes) (car *cng-max-slab-bytes-box*))
+
+(define (%cng-parse-bounded-env name hard-cap default-val)
+  (let ((s (get-environment-variable name)))
+    (if (not (and (string? s) (> (string-length s) 0)))
+        default-val
+        (let ((n (string->number s)))
+          (if (and n (integer? n) (exact? n) (> n 0) (<= n hard-cap))
+              n
+              (error "ulisp-cng: invalid resource limit env var" (list name s hard-cap)))))))
+
+(define (cng-apply-env-limits!)
+  (let ((prof (get-environment-variable "ULISP_CNG_PROFILE")))
+    (cond
+      ((or (not (string? prof)) (string=? prof "") (string=? prof "default"))
+       (set-car! *cng-max-cache-entries-box* *cng-max-cache-entries*)
+       (set-car! *cng-max-native-cache-entries-box* *cng-max-native-cache-entries*)
+       (set-car! *cng-max-code-bytes-box* *cng-max-code-bytes*)
+       (set-car! *cng-max-slab-bytes-box* *cng-max-slab-bytes*))
+      ((string=? prof "bootstrap")
+       (set-car! *cng-max-cache-entries-box* 4096)
+       (set-car! *cng-max-native-cache-entries-box* 4096)
+       (set-car! *cng-max-code-bytes-box* 16777216)
+       (set-car! *cng-max-slab-bytes-box* 134217728))
+      (else
+       (error "ulisp-cng: invalid ULISP_CNG_PROFILE (expected default|bootstrap)" prof))))
+  (set-car! *cng-max-cache-entries-box*
+            (%cng-parse-bounded-env "ULISP_CNG_MAX_CACHE_ENTRIES"
+                                    *cng-hard-max-cache-entries*
+                                    (car *cng-max-cache-entries-box*)))
+  (set-car! *cng-max-native-cache-entries-box*
+            (%cng-parse-bounded-env "ULISP_CNG_MAX_NATIVE_CACHE_ENTRIES"
+                                    *cng-hard-max-native-cache-entries*
+                                    (car *cng-max-native-cache-entries-box*)))
+  (set-car! *cng-max-code-bytes-box*
+            (%cng-parse-bounded-env "ULISP_CNG_MAX_CODE_BYTES"
+                                    *cng-hard-max-code-bytes*
+                                    (car *cng-max-code-bytes-box*)))
+  (set-car! *cng-max-slab-bytes-box*
+            (%cng-parse-bounded-env "ULISP_CNG_MAX_SLAB_BYTES"
+                                    *cng-hard-max-slab-bytes*
+                                    (car *cng-max-slab-bytes-box*)))
+  #t)
 (define *cng-scratch-heap-bytes* 4194304)
 (define *cng-native-exec-enabled* (cons #f '()))
 (define *cng-pc-counter* (cons 0 '()))
@@ -104,6 +159,7 @@
 ;; Session record (tagged list with boxed mutable cells for ULisp AOT safety):
 ;; (%cng-session r7rs-env cache-box hits-box misses-box bytes-box heap-box fenv)
 (define (cng-make-session)
+  (cng-apply-env-limits!)
   (set-car! *cng-ssot-session-sticky* #f)
   (let ((renv (case-a-make-r7rs-env '() #t 'cng-repl))
         (fenv (make-frontend-env 'dynamic-incremental)))
@@ -185,8 +241,8 @@
   (let* ((box (%cng-session-cache-box session))
          (cur (car box))
          (max-entries (if (and (pair? payload) (eq? (car payload) '%cng-native-compiled))
-                          *cng-max-native-cache-entries*
-                          *cng-max-cache-entries*))
+                          (cng-max-native-cache-entries)
+                          (cng-max-cache-entries)))
          (trimmed (if (>= (length cur) max-entries)
                       (%cng-trim-list-to-limit cur (- max-entries 1))
                       cur)))
@@ -570,8 +626,8 @@
                     (asm-lines (cadr comp))
                     (alloc-cb
                      (lambda (rx-len rw-len total-len)
-                       (if (or (<= rx-len 0) (> rx-len *cng-max-code-bytes*)
-                               (<= total-len 0) (> total-len *cng-max-slab-bytes*))
+                       (if (or (<= rx-len 0) (> rx-len (cng-max-code-bytes))
+                               (<= total-len 0) (> total-len (cng-max-slab-bytes)))
                            (list '%cng-error
                                  (make-case-a-error 'cng-code-limit
                                                     "CWE-400: Compile-and-Go slab size exceeds bound"
@@ -985,8 +1041,8 @@
         'tier1-disabled
         (let ((cur-cache (car (%cng-session-cache-box session)))
               (cur-bytes (car (%cng-session-bytes-box session))))
-          (if (or (>= (length cur-cache) *cng-max-native-cache-entries*)
-                  (>= cur-bytes *cng-max-code-bytes*))
+          (if (or (>= (length cur-cache) (cng-max-native-cache-entries))
+                  (>= cur-bytes (cng-max-code-bytes)))
               'tier1-disabled
               (let ((arg-buf-ptr (%cng-ensure-tier1-arg-buf!)))
                 (if (not arg-buf-ptr)
