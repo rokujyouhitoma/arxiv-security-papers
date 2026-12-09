@@ -4,8 +4,6 @@
 ;;; Pure ULisp R7RS Scheme (No JIT/Compiler-Pass Payload -> Tiny Fast CLI)
 ;;; =======================================================================
 
-(define *vm-no-print-result* (cons #f '()))
-
 (define (%vm-read-all-from-port p)
   (let loop ((acc '()))
     (let ((form (read p)))
@@ -80,13 +78,12 @@
   (let* ((parsed (cli-parse-interpreter-args (command-line) 'vm 'vm))
          (mode (cli-opts-input-mode parsed))
          (target (cli-opts-target parsed))
-         (quiet? (cli-opts-quiet? parsed))
-         (no-print? (cli-opts-no-print? parsed))
+         (print-result? (cli-opts-print-result? parsed))
+         (show-stats? (cli-opts-show-stats? parsed))
          (fuel-opt (cli-opts-fuel-limit parsed))
          (fuel (if (eq? fuel-opt 'default) *vm-default-fuel* fuel-opt))
          (verify-only? (cli-opts-verify-only? parsed))
          (max-stack (cli-opts-max-stack parsed)))
-    (set-car! *vm-no-print-result* no-print?)
     (cond
       ((eq? mode 'help)
        (cli-print-vm-help))
@@ -118,20 +115,19 @@
               (forms (append action-forms main-forms)))
          (if (null? forms)
              (begin
-               (if (not quiet?)
-                   (display "ulisp-vm: No input expressions provided.\n"))
+               (if show-stats?
+                   (cli-stderr-line "ulisp-vm: No input expressions provided."))
                0)
              (let* ((glob-env (%vm-make-global-env))
                     (res (%vm-eval-forms-incremental forms glob-env fuel verify-only?)))
-               (if (not quiet?)
+               (if print-result?
                    (begin
-                     (display "=> Result: ")
                      (write res)
-                     (newline))
-                   (if (not (car *vm-no-print-result*))
-                       (begin
-                         (write res)
-                         (newline))))
+                     (newline)))
+               (if show-stats?
+                   (let ((ep (current-error-port)))
+                     (display " [VM Stats] mode=bytecode\n" ep)
+                     (flush-output-port ep)))
                (flush-output-port)
                0)))))))
 

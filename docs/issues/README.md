@@ -10,12 +10,12 @@
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
 | **1066** | R6RS `syntax-case` / 手続き的マクロ基盤の実装 ＆ 処理系標準構文としての `define-macro` サポート | Feature | New | [1066-implement-r6rs-syntax-case-and-native-define-macro.md](1066-implement-r6rs-syntax-case-and-native-define-macro.md) |
 | **1072** | `bootstrap.sh` / `Makefile` への ULisp インタプリタ群ブートストラップ経路（`--with-ulisp-vm` / `--with-ulisp-jit` / `--with-ulisp-cng`）追加 | Feature | New | [1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md](1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md) |
-| **1075** | ULisp インタプリタ群の標準出力モード整理（サイレント既定・`-p`/`--print-result`・`--stats` stderr 化・`-q` 移行） | Feature | In Progress | [1075-standardize-ulisp-interpreter-default-output-and-stats-modes.md](1075-standardize-ulisp-interpreter-default-output-and-stats-modes.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1075** | ULisp インタプリタ群の標準出力モード整理（サイレント既定・`-p`/`--print-result`・`--stats` stderr 化・`-q` 移行、全 66 箇所移行・4 モード＋923 R7RS＋Pure-AOT 全 PASS） | Feature | 2026-12-09 | [1075-standardize-ulisp-interpreter-default-output-and-stats-modes.md](closed/1075-standardize-ulisp-interpreter-default-output-and-stats-modes.md) |
 | **1074** | Gauche/Chibi 互換 CLI オプション (`-l` / 複数 `-e` / `-I` / `-A` / `-F`) ＆ 本体側 `(command-line)` 自動シフト実装（動的 `features`/`-I`/`-A`/`-l`/複数 `-e` 出現順評価・`(command-line)` 自動シフト・CNG `include` 展開・全 4 モード＋923 R7RS＋Pure-AOT 全 PASS） | Feature | 2026-12-09 | [1074-add-gauche-compat-cli-options-and-auto-command-line-shift.md](closed/1074-add-gauche-compat-cli-options-and-auto-command-line-shift.md) |
 | **1073** | ULisp インタプリタ群の共通 CLI パーサ統合 ＆ 基本オプション仕様統一（`driver/cli_common.scm` 新設・`vm_main.scm`/`jit.scm` 統合・`-h`/`-V`/未知 `-*` 拒否/`--fuel 0` 統一・4 モード＋923 R7RS＋Pure-AOT 全 PASS） | Feature | 2026-12-09 | [1073-unify-ulisp-interpreter-cli-parser-and-core-options.md](closed/1073-unify-ulisp-interpreter-cli-parser-and-core-options.md) |
 | **1071** | ULisp インタプリタ群の stdout アセンブリ混入防止 ＆ `(exit 0)` プロセス終了保証（`posix.scm` R7RS §6.14 `exit` 正規化、`--script` / `ULISP_LOADER_SILENT=1`、ホストエラー stderr 分離・4 モード PASS） | Feature | 2026-12-09 | [1071-ensure-clean-stdout-and-exit-in-ulisp-interpreters.md](closed/1071-ensure-clean-stdout-and-exit-in-ulisp-interpreters.md) |

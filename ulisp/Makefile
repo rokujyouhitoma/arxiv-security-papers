@@ -4,7 +4,7 @@
         test_workbench_dwarf test_workbench_cti_ql_e2e \
         test_peg test_peg_runtime test_peg_compiler test_peg_self_hosting test_peg_emit_scheme test_peg_self_hosting_aot test_peg_cpython_e2e test_peg_grammars test_c99_peg_grammar test_c99_lexer test_c99_preprocessor test_c99_parser test_c99_gnu_ext test_c99_int_lowering test_c99_struct_union_layout test_c99_pointers_and_escape test_c99_funcptr_and_switch_cfg test_c99_stdarg test_c99_setjmp_longjmp test_c99_bounds_sanitizer test_c99_lir_vm_checked test_c99_floating_point test_sse2_xmm_abi test_fuzz_xmm_float test_c99_e2e test_c99_stdlib_headers test_c99_lua_idioms test_c99_pch_opt test_c_ddc_unit test_c_ddc test_elf_static_linker test_emi_csmith_diff test_post_pass_checkers test_axiom_audit test_axiom_trace_refinement test_sysv_abi_fuzz test_sh_sysv_abi_fuzz compile_musl compile_lua test_lua_e2e profile_lua ulisp-cc test_ulisp_cc_native \
         bootstrap_pure bootstrap_pure_elf bootstrap_pure_tools test_pure_bootstrap \
-        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit test_interpreter_cli_common test_interpreter_gauche_compat_cli
+        bootstrap_verify_modular bootstrap_verify_monolithic generate_spec_lir test_self_sast self_sast test_proof_dsl proof_check stage0_gate test_self_dast_smoke fuzz_self_dast_deep cng test_r7rs_jit_cng test_r7rs_aot test_r7rs_define_macro_loader test_interpreter_resource_limits test_interpreter_stdout_exit test_interpreter_cli_common test_interpreter_gauche_compat_cli test_interpreter_output_modes
 
 .DELETE_ON_ERROR:
 
@@ -2773,42 +2773,71 @@ test_bytecode_vm: bin/ulisp-vm vm/bytecode_isa.scm tests/test_bytecode_vm.scm te
 	cat vm/bytecode_isa.scm tests/test_bytecode_vm_verifier.scm > build/test_bytecode_vm_verifier_runner.scm
 	@$(RUN_SCHEME) build/test_bytecode_vm_verifier_runner.scm
 	@echo "=== [2/4] Standalone bin/ulisp-vm E2E R7RS Functional Suite ==="
-	@res="$$(./bin/ulisp-vm -q tests/test_bytecode_vm.scm)"; \
+	@res="$$(./bin/ulisp-vm -p tests/test_bytecode_vm.scm)"; \
 	echo "bin/ulisp-vm result: $$res"; \
 	test "$$res" = "PASS"
 	@echo "=== [3/4] Fuel Limit Exhaustion Check (CWE-400) ==="
-	@if ./bin/ulisp-vm --fuel 200 -q -e "(let loop () (loop))" >/dev/null 2>&1; then \
+	@if ./bin/ulisp-vm --fuel 200 -p -e "(let loop () (loop))" >/dev/null 2>&1; then \
 		echo "ERROR: Expected --fuel 200 infinite loop to fail"; exit 1; \
 	else \
 		echo "PASS: Fuel limit cleanly halted infinite loop (CWE-400)"; \
 	fi
 	@echo "=== [4/4] Bounded VM Resource Limit Overrides & Fail-Closed Guards (#1068) ==="
-	@if ./bin/ulisp-vm --fuel -1 -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: --fuel -1 must fail closed"; exit 1; fi
-	@if ./bin/ulisp-vm --max-stack 0 -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: --max-stack 0 must fail closed"; exit 1; fi
-	@if ./bin/ulisp-vm --max-stack 99999999 -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: over-cap --max-stack must fail closed"; exit 1; fi
-	@if ULISP_VM_MAX_STACK=bad ./bin/ulisp-vm -q -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: invalid ULISP_VM_MAX_STACK must fail closed"; exit 1; fi
-	@if ./bin/ulisp-vm -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))" >/dev/null 2>&1; then \
+	@if ./bin/ulisp-vm --fuel -1 -p -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: --fuel -1 must fail closed"; exit 1; fi
+	@if ./bin/ulisp-vm --max-stack 0 -p -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: --max-stack 0 must fail closed"; exit 1; fi
+	@if ./bin/ulisp-vm --max-stack 99999999 -p -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: over-cap --max-stack must fail closed"; exit 1; fi
+	@if ULISP_VM_MAX_STACK=bad ./bin/ulisp-vm -p -e "(+ 1 1)" >/dev/null 2>&1; then echo "FAIL: invalid ULISP_VM_MAX_STACK must fail closed"; exit 1; fi
+	@if ./bin/ulisp-vm -p -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))" >/dev/null 2>&1; then \
 		echo "FAIL: default VM stack/call-depth limit must halt depth 5000"; exit 1; \
 	fi
-	@res_cli="$$(./bin/ulisp-vm --max-stack 65536 --fuel unlimited -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
+	@res_cli="$$(./bin/ulisp-vm --max-stack 65536 --fuel unlimited -p -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
 	test "$$res_cli" = "5000" || { echo "FAIL: --max-stack 65536 -> $$res_cli"; exit 1; }
-	@res_env="$$(ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-vm -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
+	@res_env="$$(ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-vm -p -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
 	test "$$res_env" = "5000" || { echo "FAIL: ULISP_VM_MAX_STACK=65536 -> $$res_env"; exit 1; }
 	@echo "  [PASS] VM bounded resource limit overrides & CWE-400 fail-closed checks passed"
 
 test_interpreter_resource_limits: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
 	@echo "=== Testing Interpreter Resource Limits & Bootstrap Profiles (#1068) ==="
-	@res_cng="$$(ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ./bin/ulisp-cng -q -e "(+ 20 22)")"; \
+	@res_cng="$$(ULISP_GC_PROFILE=compiler ULISP_CNG_PROFILE=bootstrap ./bin/ulisp-cng -p -e "(+ 20 22)")"; \
 	test "$$res_cng" = "42" || { echo "FAIL: CNG bootstrap profile -> $$res_cng"; exit 1; }
-	@if ULISP_CNG_PROFILE=invalid ./bin/ulisp-cng -q -e "(+ 1 1)" >/dev/null 2>&1; then \
+	@if ULISP_CNG_PROFILE=invalid ./bin/ulisp-cng -p -e "(+ 1 1)" >/dev/null 2>&1; then \
 		echo "FAIL: invalid ULISP_CNG_PROFILE must fail closed"; exit 1; \
 	fi
-	@if ULISP_CNG_MAX_SLAB_BYTES=999999999999 ./bin/ulisp-cng -q -e "(+ 1 1)" >/dev/null 2>&1; then \
+	@if ULISP_CNG_MAX_SLAB_BYTES=999999999999 ./bin/ulisp-cng -p -e "(+ 1 1)" >/dev/null 2>&1; then \
 		echo "FAIL: over-cap ULISP_CNG_MAX_SLAB_BYTES must fail closed"; exit 1; \
 	fi
-	@res_jit="$$(ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-jit --mode=tiered --tier1-threshold 999999 -q -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
+	@res_jit="$$(ULISP_GC_PROFILE=compiler ULISP_VM_MAX_STACK=65536 ULISP_VM_FUEL=unlimited ./bin/ulisp-jit --mode=tiered --tier1-threshold 999999 -p -e "(letrec ((f (lambda (n) (if (= n 0) 0 (+ 1 (f (- n 1))))))) (f 5000))")"; \
 	test "$$res_jit" = "5000" || { echo "FAIL: ulisp-jit tiered deep recursion -> $$res_jit"; exit 1; }
 	@echo "  [PASS] Interpreter resource limits & bootstrap profile checks passed"
+
+test_interpreter_output_modes: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
+	@echo "=== Testing Silent Default, -p/--print-result & --stats/-v Stderr Across All 4 Modes (#1075) ==="
+	@mkdir -p build/cli1075
+	@printf '(define x 42)\n(+ x 1)\n' > build/cli1075/probe.scm
+	@for cmd in "./bin/ulisp-vm" "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
+		$$cmd build/cli1075/probe.scm >build/cli1075/out.txt 2>build/cli1075/err.txt || { echo "FAIL: $$cmd default file"; exit 1; }; \
+		test ! -s build/cli1075/out.txt && test ! -s build/cli1075/err.txt || { echo "FAIL: $$cmd default file not silent"; cat build/cli1075/out.txt build/cli1075/err.txt; exit 1; }; \
+		$$cmd -e '(define x 42) (+ x 1)' >build/cli1075/out.txt 2>build/cli1075/err.txt || { echo "FAIL: $$cmd default -e"; exit 1; }; \
+		test ! -s build/cli1075/out.txt && test ! -s build/cli1075/err.txt || { echo "FAIL: $$cmd default -e not silent"; exit 1; }; \
+		rp=$$($$cmd -p build/cli1075/probe.scm 2>build/cli1075/err.txt); \
+		test "$$rp" = "43" && test ! -s build/cli1075/err.txt || { echo "FAIL: $$cmd -p -> [$$rp]"; exit 1; }; \
+		rpl=$$($$cmd --print-result -e '(define x 42) (+ x 1)' 2>build/cli1075/err.txt); \
+		test "$$rpl" = "43" && test ! -s build/cli1075/err.txt || { echo "FAIL: $$cmd --print-result -> [$$rpl]"; exit 1; }; \
+		$$cmd --stats build/cli1075/probe.scm >build/cli1075/out.txt 2>build/cli1075/err.txt || { echo "FAIL: $$cmd --stats"; exit 1; }; \
+		test ! -s build/cli1075/out.txt || { echo "FAIL: $$cmd --stats polluted stdout"; cat build/cli1075/out.txt; exit 1; }; \
+		grep -q "Stats" build/cli1075/err.txt || { echo "FAIL: $$cmd --stats missing stderr Stats"; cat build/cli1075/err.txt; exit 1; }; \
+		$$cmd -v build/cli1075/probe.scm >build/cli1075/out.txt 2>build/cli1075/err.txt || { echo "FAIL: $$cmd -v"; exit 1; }; \
+		test ! -s build/cli1075/out.txt && grep -q "Stats" build/cli1075/err.txt || { echo "FAIL: $$cmd -v bad stdio"; exit 1; }; \
+		rps=$$($$cmd -p --stats build/cli1075/probe.scm 2>build/cli1075/err.txt); \
+		test "$$rps" = "43" && grep -q "Stats" build/cli1075/err.txt || { echo "FAIL: $$cmd -p --stats -> [$$rps]"; exit 1; }; \
+		$$cmd -q build/cli1075/probe.scm >build/cli1075/out.txt 2>build/cli1075/err.txt || { echo "FAIL: $$cmd -q"; exit 1; }; \
+		test ! -s build/cli1075/out.txt && test ! -s build/cli1075/err.txt || { echo "FAIL: $$cmd -q must be silent"; exit 1; }; \
+		$$cmd --script build/cli1075/probe.scm >build/cli1075/out.txt 2>build/cli1075/err.txt || { echo "FAIL: $$cmd --script"; exit 1; }; \
+		test ! -s build/cli1075/out.txt && test ! -s build/cli1075/err.txt || { echo "FAIL: $$cmd --script must be silent"; exit 1; }; \
+		rex=$$($$cmd -p -e '(begin (display "hello\n") (exit 0))'); \
+		test "$$rex" = "hello" || { echo "FAIL: $$cmd -p + exit 0 -> [$$rex]"; exit 1; }; \
+		echo "  [PASS] $$cmd (silent default/-p/--stats/-v/-q/--script/(exit 0)) -> PASS"; \
+	done
 
 test_interpreter_gauche_compat_cli: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng tools/r7rs_define_macro_loader.scm
 	@echo "=== Testing Gauche/Chibi Compat CLI Options (-l/-e/-I/-A/-F) & Auto (command-line) Shift Across All 4 Modes (#1074) ==="
@@ -2823,21 +2852,21 @@ test_interpreter_gauche_compat_cli: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng too
 	@printf '(begin (write (command-line)) (newline))\n' > build/cli1074/loader_target.scm
 	@for cmd in "./bin/ulisp-vm" "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
 		rm -f build/cli1074/err.txt; \
-		r1=$$($$cmd -q -l build/cli1074/preload.scm -e '(set! x (+ x 10))' -e 'x'); \
+		r1=$$($$cmd -p -l build/cli1074/preload.scm -e '(set! x (+ x 10))' -e 'x'); \
 		test "$$r1" = "52" || { echo "FAIL: $$cmd -l/-e/-e -> $$r1"; exit 1; }; \
-		r2=$$($$cmd -q -e '(define y 10)' -e '(set! y (* y 3))' -l build/cli1074/preload.scm -e '(+ y x)'); \
+		r2=$$($$cmd -p -e '(define y 10)' -e '(set! y (* y 3))' -l build/cli1074/preload.scm -e '(+ y x)'); \
 		test "$$r2" = "72" || { echo "FAIL: $$cmd interleaved -e/-e/-l/-e -> $$r2"; exit 1; }; \
-		r3=$$($$cmd -q -I build/cli1074/dir_a -A build/cli1074/dir_b -l lib_probe_1074.scm -e 'lib-origin'); \
+		r3=$$($$cmd -p -I build/cli1074/dir_a -A build/cli1074/dir_b -l lib_probe_1074.scm -e 'lib-origin'); \
 		test "$$r3" = "from-a" || { echo "FAIL: $$cmd -I vs -A load -> $$r3"; exit 1; }; \
-		r4=$$($$cmd -q -A build/cli1074/dir_b -l only_b_1074.scm -e 'only-b-val'); \
+		r4=$$($$cmd -p -A build/cli1074/dir_b -l only_b_1074.scm -e 'only-b-val'); \
 		test "$$r4" = "77" || { echo "FAIL: $$cmd -A load -> $$r4"; exit 1; }; \
-		r5=$$($$cmd -q -F my-custom-1074 -e '(list (and (memq (quote my-custom-1074) (features)) #t) (cond-expand (my-custom-1074 (quote yes)) (else (quote no))))'); \
+		r5=$$($$cmd -p -F my-custom-1074 -e '(list (and (memq (quote my-custom-1074) (features)) #t) (cond-expand (my-custom-1074 (quote yes)) (else (quote no))))'); \
 		test "$$r5" = "(#t yes)" || { echo "FAIL: $$cmd -F add -> $$r5"; exit 1; }; \
-		r6=$$($$cmd -q -F -r7rs -e '(list (and (memq (quote r7rs) (features)) #t) (cond-expand (r7rs (quote has)) (else (quote gone))))'); \
+		r6=$$($$cmd -p -F -r7rs -e '(list (and (memq (quote r7rs) (features)) #t) (cond-expand (r7rs (quote has)) (else (quote gone))))'); \
 		test "$$r6" = "(#f gone)" || { echo "FAIL: $$cmd -F remove -> $$r6"; exit 1; }; \
-		r7=$$($$cmd -q -I build/cli1074/dir_a build/cli1074/main_args.scm -o out.s --foo bar); \
+		r7=$$($$cmd -p -I build/cli1074/dir_a build/cli1074/main_args.scm -o out.s --foo bar); \
 		test "$$r7" = '("build/cli1074/main_args.scm" "-o" "out.s" "--foo" "bar")' || { echo "FAIL: $$cmd (command-line) shift -> $$r7"; exit 1; }; \
-		r8=$$(ULISP_LOADER_SILENT=1 $$cmd -q -I build/cli1074/dir_a -F my-custom-1074 tools/r7rs_define_macro_loader.scm build/cli1074/loader_target.scm --flag arg1); \
+		r8=$$(ULISP_LOADER_SILENT=1 $$cmd -p -I build/cli1074/dir_a -F my-custom-1074 tools/r7rs_define_macro_loader.scm build/cli1074/loader_target.scm --flag arg1); \
 		echo "$$r8" | grep -q '("build/cli1074/loader_target.scm" "--flag" "arg1")' || { echo "FAIL: $$cmd loader (command-line) -> $$r8"; exit 1; }; \
 		if $$cmd -l /nonexistent/missing_1074.scm -e '1' >build/cli1074/out.txt 2>build/cli1074/err.txt; then echo "FAIL: $$cmd missing -l must fail"; exit 1; fi; \
 		test ! -s build/cli1074/out.txt && test -s build/cli1074/err.txt || { echo "FAIL: $$cmd missing -l polluted stdout or empty stderr"; exit 1; }; \
@@ -2852,7 +2881,7 @@ test_interpreter_gauche_compat_cli: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng too
 		echo "  [PASS] $$cmd (-l/multi -e/-I/-A/-F/(command-line)/loader/neg-guards) -> PASS"; \
 	done
 	@for cmd in "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
-		ri=$$($$cmd -q -I build/cli1074/dir_a -A build/cli1074/dir_b -e '(include "inc_probe_1074.scm")' -e 'inc-origin'); \
+		ri=$$($$cmd -p -I build/cli1074/dir_a -A build/cli1074/dir_b -e '(include "inc_probe_1074.scm")' -e 'inc-origin'); \
 		test "$$ri" = "inc-from-a" || { echo "FAIL: $$cmd -I include -> $$ri"; exit 1; }; \
 		echo "  [PASS] $$cmd (-I include search path) -> PASS"; \
 	done
@@ -2873,13 +2902,13 @@ test_interpreter_cli_common: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng
 		if $$cmd --unknown-opt-1073 >build/out_1073.txt 2>build/err_1073.txt; then echo "FAIL: $$cmd unknown opt must fail"; exit 1; fi; \
 		test ! -s build/out_1073.txt || { echo "FAIL: $$cmd unknown opt polluted stdout"; exit 1; }; \
 		test -s build/err_1073.txt || { echo "FAIL: $$cmd unknown opt empty stderr"; exit 1; }; \
-		r0=$$($$cmd --fuel 0 -q -e "(+ 20 22)"); test "$$r0" = "42" || { echo "FAIL: $$cmd --fuel 0 -> $$r0"; exit 1; }; \
-		ru=$$($$cmd --fuel unlimited -q -e "(+ 20 22)"); test "$$ru" = "42" || { echo "FAIL: $$cmd --fuel unlimited -> $$ru"; exit 1; }; \
-		if $$cmd --fuel -1 -q -e "(+ 1 1)" >build/out_1073.txt 2>build/err_1073.txt; then echo "FAIL: $$cmd --fuel -1 must fail"; exit 1; fi; \
+		r0=$$($$cmd --fuel 0 -p -e "(+ 20 22)"); test "$$r0" = "42" || { echo "FAIL: $$cmd --fuel 0 -> $$r0"; exit 1; }; \
+		ru=$$($$cmd --fuel unlimited -p -e "(+ 20 22)"); test "$$ru" = "42" || { echo "FAIL: $$cmd --fuel unlimited -> $$ru"; exit 1; }; \
+		if $$cmd --fuel -1 -p -e "(+ 1 1)" >build/out_1073.txt 2>build/err_1073.txt; then echo "FAIL: $$cmd --fuel -1 must fail"; exit 1; fi; \
 		test ! -s build/out_1073.txt && test -s build/err_1073.txt || { echo "FAIL: $$cmd --fuel -1 bad stdio"; exit 1; }; \
-		if $$cmd --max-stack 100 -q -e "(+ 1 1)" >build/out_1073.txt 2>build/err_1073.txt; then echo "FAIL: $$cmd --max-stack 100 must fail"; exit 1; fi; \
+		if $$cmd --max-stack 100 -p -e "(+ 1 1)" >build/out_1073.txt 2>build/err_1073.txt; then echo "FAIL: $$cmd --max-stack 100 must fail"; exit 1; fi; \
 		test ! -s build/out_1073.txt && test -s build/err_1073.txt || { echo "FAIL: $$cmd --max-stack 100 bad stdio"; exit 1; }; \
-		rb=$$($$cmd -q build/cli_1073_probe.scm --unknown-script-flag); test "$$rb" = "42" || { echo "FAIL: $$cmd script boundary -> $$rb"; exit 1; }; \
+		rb=$$($$cmd -p build/cli_1073_probe.scm --unknown-script-flag); test "$$rb" = "42" || { echo "FAIL: $$cmd script boundary -> $$rb"; exit 1; }; \
 		echo "  [PASS] $$cmd (-h/-V/unknown-opt/--fuel 0|--fuel -1/--max-stack 100/script-boundary) -> PASS"; \
 	done
 
@@ -2888,19 +2917,19 @@ test_interpreter_stdout_exit: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng tools/r7r
 	@mkdir -p build
 	@printf '(display ".text\\n")\n' > build/dm_silent_probe.scm
 	@for cmd in "./bin/ulisp-vm" "./bin/ulisp-jit" "./bin/ulisp-jit --no-jit" "./bin/ulisp-cng"; do \
-		$$cmd -q -e "(exit)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit)"; exit 1; }; \
-		$$cmd -q -e "(exit #t)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit #t)"; exit 1; }; \
-		$$cmd -q -e "(exit 0)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit 0)"; exit 1; }; \
-		if $$cmd -q -e "(exit #f)" >/dev/null 2>&1; then echo "FAIL: $$cmd (exit #f) must exit 1"; exit 1; fi; \
-		if $$cmd -q -e "(exit 1)" >/dev/null 2>&1; then echo "FAIL: $$cmd (exit 1) must exit 1"; exit 1; fi; \
-		$$cmd -q -e "(eval '(exit) (interaction-environment))" >/dev/null 2>&1 || { echo "FAIL: $$cmd eval (exit)"; exit 1; }; \
-		$$cmd -q -e "(eval '(exit #t) (interaction-environment))" >/dev/null 2>&1 || { echo "FAIL: $$cmd eval (exit #t)"; exit 1; }; \
-		if $$cmd -q -e "(eval '(exit #f) (interaction-environment))" >/dev/null 2>&1; then echo "FAIL: $$cmd eval (exit #f) must exit 1"; exit 1; fi; \
+		$$cmd -e "(exit)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit)"; exit 1; }; \
+		$$cmd -e "(exit #t)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit #t)"; exit 1; }; \
+		$$cmd -e "(exit 0)" >/dev/null 2>&1 || { echo "FAIL: $$cmd (exit 0)"; exit 1; }; \
+		if $$cmd -e "(exit #f)" >/dev/null 2>&1; then echo "FAIL: $$cmd (exit #f) must exit 1"; exit 1; fi; \
+		if $$cmd -e "(exit 1)" >/dev/null 2>&1; then echo "FAIL: $$cmd (exit 1) must exit 1"; exit 1; fi; \
+		$$cmd -e "(eval '(exit) (interaction-environment))" >/dev/null 2>&1 || { echo "FAIL: $$cmd eval (exit)"; exit 1; }; \
+		$$cmd -e "(eval '(exit #t) (interaction-environment))" >/dev/null 2>&1 || { echo "FAIL: $$cmd eval (exit #t)"; exit 1; }; \
+		if $$cmd -e "(eval '(exit #f) (interaction-environment))" >/dev/null 2>&1; then echo "FAIL: $$cmd eval (exit #f) must exit 1"; exit 1; fi; \
 		out_scr=$$($$cmd --script -e '(display ".text\n")'); \
 		test "$$out_scr" = ".text" || { echo "FAIL: $$cmd --script stdout -> [$$out_scr]"; exit 1; }; \
-		out_sil=$$(ULISP_LOADER_SILENT=1 ULISP_LOADER_TARGET=build/dm_silent_probe.scm $$cmd -q tools/r7rs_define_macro_loader.scm); \
+		out_sil=$$(ULISP_LOADER_SILENT=1 ULISP_LOADER_TARGET=build/dm_silent_probe.scm $$cmd tools/r7rs_define_macro_loader.scm); \
 		test "$$out_sil" = ".text" || { echo "FAIL: $$cmd ULISP_LOADER_SILENT=1 stdout -> [$$out_sil]"; exit 1; }; \
-		if $$cmd -q /nonexistent/ulisp_missing_1071.scm >build/out_1071.txt 2>build/err_1071.txt; then \
+		if $$cmd /nonexistent/ulisp_missing_1071.scm >build/out_1071.txt 2>build/err_1071.txt; then \
 			echo "FAIL: $$cmd missing file must fail"; exit 1; \
 		fi; \
 		test ! -s build/out_1071.txt || { echo "FAIL: $$cmd missing file polluted stdout"; cat build/out_1071.txt; exit 1; }; \
@@ -2911,7 +2940,7 @@ test_interpreter_stdout_exit: bin/ulisp-vm bin/ulisp-jit bin/ulisp-cng tools/r7r
 test_r7rs_jit_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
 	$(PYTHON) tests/run_r7rs_jit_cng.py --include-vm --include-no-jit --strict
 	@echo "=== Running Issue #1063 Regression Suite Across All 4 Interpreter Modes ==="
-	@for cmd in "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q" "./bin/ulisp-vm -q"; do \
+	@for cmd in "./bin/ulisp-jit -p" "./bin/ulisp-jit --no-jit -p" "./bin/ulisp-cng -p" "./bin/ulisp-vm -p"; do \
 		out=$$($$cmd tests/test_r7rs_conformance_regressions.scm | tail -n 1); \
 		test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
 		echo "  [PASS] $$cmd -> PASS"; \
@@ -2923,41 +2952,41 @@ test_r7rs_vm_cng: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm
 test_r7rs_aot: bin/ulisp-jit bin/ulisp-cng
 	$(PYTHON) tests/run_r7rs_jit_cng.py --only-pure-aot --strict
 	@echo "=== Running Issue #1064 Pure-AOT Regression Suite ==="
-	@out=$$(./bin/ulisp-cng --pure-aot -q tests/test_r7rs_aot_regressions.scm | tail -n 1); \
+	@out=$$(./bin/ulisp-cng --pure-aot -p tests/test_r7rs_aot_regressions.scm | tail -n 1); \
 	test "$$out" = "PASS" || { echo "FAIL: ulisp-cng --pure-aot -> $$out"; exit 1; }; \
-	echo "  [PASS] ./bin/ulisp-cng --pure-aot -q -> PASS"
+	echo "  [PASS] ./bin/ulisp-cng --pure-aot -p -> PASS"
 
 test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7rs_define_macro_loader.scm tests/test_r7rs_define_macro_loader.scm
 	@echo "=== [1/6] Testing R7RS define-macro Loader Across All 4 Interpreter Modes (#1067) ==="
-	@for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
+	@for cmd in "./bin/ulisp-vm -p" "./bin/ulisp-jit -p" "./bin/ulisp-jit --no-jit -p" "./bin/ulisp-cng -p"; do \
 		out=$$(ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm $$cmd tools/r7rs_define_macro_loader.scm | tail -n 1); \
 		test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
 		echo "  [PASS] $$cmd (loader) -> PASS"; \
 	done
 	@echo "=== [2/6] Verifying Dump Mode (ULISP_LOADER_DUMP=1) ==="
 	@mkdir -p build
-	@ULISP_LOADER_DUMP=1 ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm > build/dm_loader_dump.scm
+	@ULISP_LOADER_DUMP=1 ULISP_LOADER_TARGET=tests/test_r7rs_define_macro_loader.scm ./bin/ulisp-vm tools/r7rs_define_macro_loader.scm > build/dm_loader_dump.scm
 	@test -s build/dm_loader_dump.scm || { echo "FAIL: empty dump output"; exit 1; }
 	@if grep -q "^(define-macro " build/dm_loader_dump.scm; then echo "FAIL: unexpanded top-level define-macro in dump"; exit 1; fi
-	@dump_res=$$(./bin/ulisp-vm -q build/dm_loader_dump.scm | tail -n 1); \
+	@dump_res=$$(./bin/ulisp-vm -p build/dm_loader_dump.scm | tail -n 1); \
 	test "$$dump_res" = "PASS" || { echo "FAIL: standalone dump execution -> $$dump_res"; exit 1; }; \
 	echo "  [PASS] Dump output non-empty, stripped of top-level define-macro, and standalone PASS"
 	@echo "=== [3/6] Verifying CWE-400 Cyclic Macro Depth Guard (> 256) ==="
 	@printf "(define-macro (dm-cyc x) (list 'dm-cyc x))\n(dm-cyc 1)\n" > build/dm_cyclic_test.scm
-	@if ULISP_LOADER_TARGET=build/dm_cyclic_test.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm > build/dm_cyclic_out.txt 2>&1; then \
+	@if ULISP_LOADER_TARGET=build/dm_cyclic_test.scm ./bin/ulisp-vm tools/r7rs_define_macro_loader.scm > build/dm_cyclic_out.txt 2>&1; then \
 		echo "FAIL: cyclic macro should have failed"; exit 1; \
 	fi
 	@grep -q "CWE-400" build/dm_cyclic_out.txt || { echo "FAIL: expected CWE-400 diagnostic"; cat build/dm_cyclic_out.txt; exit 1; }
 	@echo "  [PASS] Cyclic macro halted with CWE-400 guard"
 	@echo "=== [4/6] Verifying Fail-Closed Behavior on Missing Input File ==="
-	@if ULISP_LOADER_TARGET=/nonexistent/ulisp_no_such_file.scm ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm >/dev/null 2>&1; then \
+	@if ULISP_LOADER_TARGET=/nonexistent/ulisp_no_such_file.scm ./bin/ulisp-vm tools/r7rs_define_macro_loader.scm >/dev/null 2>&1; then \
 		echo "FAIL: missing file should fail closed"; exit 1; \
 	fi
 	@echo "  [PASS] Missing input file failed closed"
 	@echo "=== [5/6] Testing R7RS sys-* Compat Shims Across All 4 Interpreter Modes (#1069) ==="
 	@if [ -f tests/test_r7rs_sys_compat_shim.scm ]; then \
 		mkdir -p build; \
-		for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
+		for cmd in "./bin/ulisp-vm -p" "./bin/ulisp-jit -p" "./bin/ulisp-jit --no-jit -p" "./bin/ulisp-cng -p"; do \
 			out=$$(ULISP_LOADER_COMPAT=1 ULISP_COMPAT_TEST_VAR=compat-ok ULISP_LOADER_TARGET=tests/test_r7rs_sys_compat_shim.scm $$cmd tools/r7rs_define_macro_loader.scm | tail -n 1); \
 			test "$$out" = "PASS" || { echo "FAIL: $$cmd -> $$out"; exit 1; }; \
 			echo "  [PASS] $$cmd (sys-* compat) -> PASS"; \
@@ -2968,7 +2997,7 @@ test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7
 	@echo "=== [6/6] Testing Loader (command-line) Argument Shift Across All 4 Modes (#1070) ==="
 	@mkdir -p build
 	@printf "(command-line)\n" > build/dm_argv_probe.scm
-	@for cmd in "./bin/ulisp-vm -q" "./bin/ulisp-jit -q" "./bin/ulisp-jit --no-jit -q" "./bin/ulisp-cng -q"; do \
+	@for cmd in "./bin/ulisp-vm -p" "./bin/ulisp-jit -p" "./bin/ulisp-jit --no-jit -p" "./bin/ulisp-cng -p"; do \
 		out_a=$$(ULISP_LOADER_TARGET=build/dm_argv_probe.scm $$cmd tools/r7rs_define_macro_loader.scm -- -o out.s --target-elf -e x input.scm | tail -n 1); \
 		test "$$out_a" = '("build/dm_argv_probe.scm" "-o" "out.s" "--target-elf" "-e" "x" "input.scm")' || { echo "FAIL Mode A: $$cmd -> $$out_a"; exit 1; }; \
 		out_b=$$($$cmd tools/r7rs_define_macro_loader.scm build/dm_argv_probe.scm -o out.s --target-elf input.scm | tail -n 1); \
@@ -2977,7 +3006,7 @@ test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7
 		test "$$out_c" = '("build/dm_argv_probe.scm")' || { echo "FAIL Mode C: $$cmd -> $$out_c"; exit 1; }; \
 		echo "  [PASS] $$cmd (Modes A/B/C command-line shift) -> PASS"; \
 	done
-	@if ./bin/ulisp-vm -q tools/r7rs_define_macro_loader.scm -- >/dev/null 2>&1; then \
+	@if ./bin/ulisp-vm tools/r7rs_define_macro_loader.scm -- >/dev/null 2>&1; then \
 		echo "FAIL: isolated -- without target must fail closed"; exit 1; \
 	fi
 	@echo "  [PASS] Isolated -- without target failed closed"
@@ -2985,7 +3014,7 @@ test_r7rs_define_macro_loader: bin/ulisp-jit bin/ulisp-cng bin/ulisp-vm tools/r7
 run_jit: bin/ulisp-jit
 	@echo "=== [1/2] Verifying ulisp-jit JIT Loop Execution ==="
 	@echo "(let loop ((i 0) (sum 0)) (if (< i 10) (loop (+ i 1) (+ sum i)) sum))" > build/test_jit_eval.scm
-	@./bin/ulisp-jit build/test_jit_eval.scm
+	@./bin/ulisp-jit -p --stats build/test_jit_eval.scm
 	@echo "=== [2/2] Verifying ulisp-jit AOT Compilation ==="
 	@printf "(!compile)\n(define (fact n) (if (<= n 1) 1 (* n (fact (- n 1)))))\n(fact 5)\n" > build/test_jit_aot.scm
 	@./bin/ulisp-jit build/test_jit_aot.scm > build/test_jit_aot.s
@@ -3001,39 +3030,40 @@ test_unified_jit_toggle: bin/ulisp-jit bin/ulisp-cng
 	@if ./bin/ulisp-jit --unknown-flag >/dev/null 2>&1; then exit 1; fi
 	@if ./bin/ulisp-jit --mode=invalid -e "1" >/dev/null 2>&1; then exit 1; fi
 	@EXPR="(let loop ((i 0) (s 0)) (if (< i 10) (loop (+ i 1) (+ s i)) s))"; \
-	for FLAGS in "--no-jit -q" "--jit=off -q" "--mode=eval -q" "--jit -q" "--jit=on -q" "--mode=trace -q" "--mode=cng -q" "--mode=tiered -q"; do \
+	for FLAGS in "--no-jit -p" "--jit=off -p" "--mode=eval -p" "--jit -p" "--jit=on -p" "--mode=trace -p" "--mode=cng -p" "--mode=tiered -p"; do \
 		RES="$$(./bin/ulisp-jit $$FLAGS -e "$$EXPR")"; \
 		test "$$RES" = "45" || { echo "FAIL: $$FLAGS returned $$RES"; exit 1; }; \
 	done; \
-	RES_CNG="$$(./bin/ulisp-cng -q -e "$$EXPR")"; \
+	RES_CNG="$$(./bin/ulisp-cng -p -e "$$EXPR")"; \
 	test "$$RES_CNG" = "45" || { echo "FAIL: ulisp-cng returned $$RES_CNG"; exit 1; }; \
-	OUT_NOJIT="$$(./bin/ulisp-jit --no-jit -e "$$EXPR")"; \
-	echo "$$OUT_NOJIT" | grep -q "\[No-JIT Stats\]" || { echo "FAIL: missing No-JIT Stats"; exit 1; }; \
-	if echo "$$OUT_NOJIT" | grep -q "Dispatched Native JIT Loops"; then echo "FAIL: trace stats leaked into --no-jit"; exit 1; fi; \
-	OUT_TRACE="$$(./bin/ulisp-jit --mode=trace -e "$$EXPR")"; \
-	echo "$$OUT_TRACE" | grep -q "Dispatched Native JIT Loops:" || { echo "FAIL: missing trace stats"; exit 1; }; \
-	OUT_CNG="$$(./bin/ulisp-jit --mode=cng -e "$$EXPR")"; \
-	echo "$$OUT_CNG" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG stats"; exit 1; }; \
-	OUT_CNG_ALIAS="$$(./bin/ulisp-cng -e "$$EXPR")"; \
-	echo "$$OUT_CNG_ALIAS" | grep -q "\[CNG Native Stats\]" || { echo "FAIL: missing CNG alias stats"; exit 1; }; \
-	OUT_TIERED_STARTUP="$$(./bin/ulisp-jit --mode=tiered -e "42")"; \
-	echo "$$OUT_TIERED_STARTUP" | grep -q "=> Result: 42" || { echo "FAIL: tiered startup did not return 42: $$OUT_TIERED_STARTUP"; exit 1; }; \
-	echo "$$OUT_TIERED_STARTUP" | grep -q "\[Tiered JIT Stats\]" || { echo "FAIL: missing Tiered JIT Stats on startup"; exit 1; }; \
-	echo "$$OUT_TIERED_STARTUP" | grep -q "promotions=0" || { echo "FAIL: expected promotions=0 on startup: $$OUT_TIERED_STARTUP"; exit 1; }; \
-	echo "$$OUT_TIERED_STARTUP" | grep -q "code-bytes=0" || { echo "FAIL: expected code-bytes=0 on startup: $$OUT_TIERED_STARTUP"; exit 1; }; \
-	OUT_TIERED_HOT="$$(./bin/ulisp-jit --mode=tiered --tier1-threshold=8 -e "(letrec ((f (lambda (n) (if (< n 2) n (+ (f (- n 1)) (f (- n 2))))))) (f 20))")"; \
-	echo "$$OUT_TIERED_HOT" | grep -q "=> Result: 6765" || { echo "FAIL: tiered hot fib(20) did not return 6765: $$OUT_TIERED_HOT"; exit 1; }; \
-	echo "$$OUT_TIERED_HOT" | grep -q "\[Tiered JIT Stats\]" || { echo "FAIL: missing Tiered JIT Stats on hot path"; exit 1; }; \
-	echo "$$OUT_TIERED_HOT" | grep -q "promotions=1" || { echo "FAIL: expected promotions=1 on hot fib(20): $$OUT_TIERED_HOT"; exit 1; }; \
+	OUT_NOJIT="$$(./bin/ulisp-jit --no-jit -p --stats -e "$$EXPR" 2>build/err_nojit.txt)"; \
+	test "$$OUT_NOJIT" = "45" || { echo "FAIL: --no-jit stdout -> $$OUT_NOJIT"; exit 1; }; \
+	grep -q "\[No-JIT Stats\]" build/err_nojit.txt || { echo "FAIL: missing No-JIT Stats on stderr"; exit 1; }; \
+	if grep -q "Dispatched Native JIT Loops" build/err_nojit.txt; then echo "FAIL: trace stats leaked into --no-jit"; exit 1; fi; \
+	OUT_TRACE="$$(./bin/ulisp-jit --mode=trace -p --stats -e "$$EXPR" 2>build/err_trace.txt)"; \
+	test "$$OUT_TRACE" = "45" && grep -q "Dispatched Native JIT Loops:" build/err_trace.txt || { echo "FAIL: missing trace stats on stderr"; exit 1; }; \
+	OUT_CNG="$$(./bin/ulisp-jit --mode=cng -p --stats -e "$$EXPR" 2>build/err_cng.txt)"; \
+	test "$$OUT_CNG" = "45" && grep -q "\[CNG Native Stats\]" build/err_cng.txt || { echo "FAIL: missing CNG stats on stderr"; exit 1; }; \
+	OUT_CNG_ALIAS="$$(./bin/ulisp-cng -p --stats -e "$$EXPR" 2>build/err_cnga.txt)"; \
+	test "$$OUT_CNG_ALIAS" = "45" && grep -q "\[CNG Native Stats\]" build/err_cnga.txt || { echo "FAIL: missing CNG alias stats on stderr"; exit 1; }; \
+	OUT_TIERED_STARTUP="$$(./bin/ulisp-jit --mode=tiered -p --stats -e "42" 2>build/err_ts.txt)"; \
+	test "$$OUT_TIERED_STARTUP" = "42" || { echo "FAIL: tiered startup did not return 42: $$OUT_TIERED_STARTUP"; exit 1; }; \
+	grep -q "\[Tiered JIT Stats\]" build/err_ts.txt || { echo "FAIL: missing Tiered JIT Stats on startup"; exit 1; }; \
+	grep -q "promotions=0" build/err_ts.txt || { echo "FAIL: expected promotions=0 on startup"; exit 1; }; \
+	grep -q "code-bytes=0" build/err_ts.txt || { echo "FAIL: expected code-bytes=0 on startup"; exit 1; }; \
+	OUT_TIERED_HOT="$$(./bin/ulisp-jit --mode=tiered --tier1-threshold=8 -p --stats -e "(letrec ((f (lambda (n) (if (< n 2) n (+ (f (- n 1)) (f (- n 2))))))) (f 20))" 2>build/err_th.txt)"; \
+	test "$$OUT_TIERED_HOT" = "6765" || { echo "FAIL: tiered hot fib(20) did not return 6765: $$OUT_TIERED_HOT"; exit 1; }; \
+	grep -q "\[Tiered JIT Stats\]" build/err_th.txt || { echo "FAIL: missing Tiered JIT Stats on hot path"; exit 1; }; \
+	grep -q "promotions=1" build/err_th.txt || { echo "FAIL: expected promotions=1 on hot fib(20)"; exit 1; }; \
 	LOOP100K="(let loop ((i 0) (acc 0)) (if (= i 100000) acc (loop (+ i 1) (+ acc i))))"; \
-	RES_L100K_NJ="$$(./bin/ulisp-jit --no-jit -q -e "$$LOOP100K")"; \
+	RES_L100K_NJ="$$(./bin/ulisp-jit --no-jit -p -e "$$LOOP100K")"; \
 	test "$$RES_L100K_NJ" = "4999950000" || { echo "FAIL: --no-jit loop_100k returned $$RES_L100K_NJ"; exit 1; }; \
-	RES_L100K_TR="$$(./bin/ulisp-jit --mode=trace -q -e "$$LOOP100K")"; \
+	RES_L100K_TR="$$(./bin/ulisp-jit --mode=trace -p -e "$$LOOP100K")"; \
 	test "$$RES_L100K_TR" = "4999950000" || { echo "FAIL: --mode=trace loop_100k returned $$RES_L100K_TR"; exit 1; }; \
-	RES_L100K_TIERED="$$(./bin/ulisp-jit --mode=tiered -q -e "$$LOOP100K")"; \
+	RES_L100K_TIERED="$$(./bin/ulisp-jit --mode=tiered -p -e "$$LOOP100K")"; \
 	test "$$RES_L100K_TIERED" = "4999950000" || { echo "FAIL: --mode=tiered loop_100k returned $$RES_L100K_TIERED"; exit 1; }; \
 	CAP_EXPR="(let loop ((i 0) (fns (quote ()))) (if (= i 5) (map (lambda (f) (f)) fns) (loop (+ i 1) (cons (lambda () i) fns))))"; \
-	RES_CAP_NJ="$$(./bin/ulisp-jit --no-jit -q -e "$$CAP_EXPR")"; \
+	RES_CAP_NJ="$$(./bin/ulisp-jit --no-jit -p -e "$$CAP_EXPR")"; \
 	test "$$RES_CAP_NJ" = "(4 3 2 1 0)" || { echo "FAIL: --no-jit closure capture returned $$RES_CAP_NJ"; exit 1; }; \
 	if ./bin/ulisp-jit --no-jit --fuel 200 -e "(let loop ((n 0)) (loop (+ n 1)))" >/dev/null 2>&1; then echo "FAIL: --fuel 200 did not stop"; exit 1; fi
 	@echo "PASS: All unified JIT toggle & alias checks passed!"

@@ -13,8 +13,6 @@
 ;;; 1. Standard Pure Scheme Helpers
 ;;; -----------------------------------------------------------------------
 
-(define *unified-no-print-result* (cons #f '()))
-
 (define (display-string s) (display s))
 ;; NOTE: Standard equal?, list?, list-ref, cddddr, caadr, cdadr are provided by lib/*.scm.
 (define (equal? a b) (%eval-equal? a b))
@@ -521,7 +519,7 @@
 ;;; 7. JIT Merge Point Hook & Core ANF SSOT Integration (#1027 — mini-eval retired)
 ;;; -----------------------------------------------------------------------
 
-(define *jit-quiet-mode* (cons #f '()))
+(define *jit-quiet-mode* (cons #t '()))
 
 (define (jit-merge-point-hook tag state-vals)
   (let ((compiled (lookup-compiled-trace tag)))
@@ -532,10 +530,11 @@
               (cond
                 ((= (car *tracer-state*) 0)
                  (if (not (car *jit-quiet-mode*))
-                     (begin
-                       (display-string "[JIT] Hot loop detected! Recording trace: ")
-                       (display tag)
-                       (newline)))
+                     (let ((ep (current-error-port)))
+                       (display "[JIT] Hot loop detected! Recording trace: " ep)
+                       (display tag ep)
+                       (newline ep)
+                       (flush-output-port ep)))
                  (start-recording! tag))
 
                 ((and (= (car *tracer-state*) 1)
@@ -545,10 +544,11 @@
                         (lir-prog (trace->lir-program opt-trace)))
                    (install-jit-code! tag lir-prog)
                    (if (not (car *jit-quiet-mode*))
-                       (begin
-                         (display-string "[JIT] Compiled and installed native trace for loop: ")
-                         (display tag)
-                         (newline)))
+                       (let ((ep (current-error-port)))
+                         (display "[JIT] Compiled and installed native trace for loop: " ep)
+                         (display tag ep)
+                         (newline ep)
+                         (flush-output-port ep)))
                    (dispatch-jit-loop tag state-vals))))
               #f)))))
 
@@ -915,7 +915,7 @@
               #t
               (loop (cdr xs)))))))
 
-(define (run-cng-execute-opts forms quiet? pure-aot?)
+(define (run-cng-execute-opts forms print-result? show-stats? pure-aot?)
   (if (eq? *cng-pc-counter* 'never-prune-stdlib)
       (list (interaction-environment)
             (scheme-report-environment 5)
@@ -990,22 +990,20 @@
            (stats (cng-session-stats sess)))
       (set-car! *cng-ssot-session-sticky* #f)
       (cng-set-ssot-fallback-hook! #f)
-      (if (not quiet?)
+      (if print-result?
           (begin
-            (display "=> Result: ")
             (write res)
-            (newline)
-            (display " [CNG Native Stats] hits=")
-            (display (cdr (assq 'cache-hits stats)))
-            (display " misses=")
-            (display (cdr (assq 'cache-misses stats)))
-            (display " code-bytes=")
-            (display (cdr (assq 'total-code-bytes stats)))
-            (newline))
-          (if (not (car *unified-no-print-result*))
-              (begin
-                (write res)
-                (newline))))
+            (newline)))
+      (if show-stats?
+          (let ((ep (current-error-port)))
+            (display " [CNG Native Stats] hits=" ep)
+            (display (cdr (assq 'cache-hits stats)) ep)
+            (display " misses=" ep)
+            (display (cdr (assq 'cache-misses stats)) ep)
+            (display " code-bytes=" ep)
+            (display (cdr (assq 'total-code-bytes stats)) ep)
+            (newline ep)
+            (flush-output-port ep)))
       (flush-output-port)
       (cng-close-session! sess)
       (if err?
@@ -1080,18 +1078,19 @@
                (let ((v (eval (car fs) r7rs-env)))
                  (loop (cdr fs) v)))))))))
 
-(define (run-cng-execute forms quiet?)
-  (run-cng-execute-opts forms quiet? #f))
+(define (run-cng-execute forms print-result? show-stats?)
+  (run-cng-execute-opts forms print-result? show-stats? #f))
 
-(define (run-trace-jit-execute forms quiet? fuel-limit)
+(define (run-trace-jit-execute forms print-result? show-stats? fuel-limit)
   (set-car! *cng-native-exec-enabled* #f)
-  (set-car! *jit-quiet-mode* quiet?)
-  (if (not quiet?)
-      (begin
-        (display-string "==================================================================\n")
-        (display-string "       ULisp-JIT: Standalone Scheme VM with Automatic JIT         \n")
-        (display-string "        Powered by Shared Frontend & Core ANF SSOT (#1028)        \n")
-        (display-string "==================================================================\n")))
+  (set-car! *jit-quiet-mode* (not show-stats?))
+  (if show-stats?
+      (let ((ep (current-error-port)))
+        (display "==================================================================\n" ep)
+        (display "       ULisp-JIT: Standalone Scheme VM with Automatic JIT         \n" ep)
+        (display "        Powered by Shared Frontend & Core ANF SSOT (#1028)        \n" ep)
+        (display "==================================================================\n" ep)
+        (flush-output-port ep)))
   (tracer-reset!)
   (set-hot-threshold! 3)
   (jit-runtime-reset!)
@@ -1110,24 +1109,22 @@
             (flush-output-port ep))
           (exit 1))
         (begin
-          (if quiet?
-              (if (not (car *unified-no-print-result*))
-                  (begin
-                    (write last-res)
-                    (newline)))
+          (if print-result?
               (begin
-                (display-string "\n=> Result: ")
                 (write last-res)
-                (newline)
-                (display-string "==================================================================\n")
-                (display-string " [JIT Stats] Dispatched Native JIT Loops: ")
-                (display (car *jit-stats-executed*))
-                (newline)
-                (display-string "==================================================================\n")))
+                (newline)))
+          (if show-stats?
+              (let ((ep (current-error-port)))
+                (display "==================================================================\n" ep)
+                (display " [JIT Stats] Dispatched Native JIT Loops: " ep)
+                (display (car *jit-stats-executed*) ep)
+                (newline ep)
+                (display "==================================================================\n" ep)
+                (flush-output-port ep)))
           (flush-output-port)
           0))))
 
-(define (run-eval-no-jit-execute forms quiet? fuel-limit)
+(define (run-eval-no-jit-execute forms print-result? show-stats? fuel-limit)
   (set-car! *cng-native-exec-enabled* #f)
   (set-car! *vm-tier1-promoter* #f)
   (register-core-anf-trace-hook! #f)
@@ -1144,16 +1141,14 @@
             (flush-output-port ep))
           (exit 1))
         (begin
-          (if quiet?
-              (if (not (car *unified-no-print-result*))
-                  (begin
-                    (write last-res)
-                    (newline)))
+          (if print-result?
               (begin
-                (display-string "=> Result: ")
                 (write last-res)
-                (newline)
-                (display-string " [No-JIT Stats] Pure Core ANF Interpreter (JIT disabled, mmap=0)\n")))
+                (newline)))
+          (if show-stats?
+              (let ((ep (current-error-port)))
+                (display " [No-JIT Stats] Pure Core ANF Interpreter (JIT disabled, mmap=0)\n" ep)
+                (flush-output-port ep)))
           (flush-output-port)
           0))))
 
@@ -1166,7 +1161,7 @@
               (loop (append (cdr f) (cdr fs)) acc)
               (loop (cdr fs) (cons f acc)))))))
 
-(define (run-tiered-jit-execute forms quiet? fuel-limit tier1-threshold)
+(define (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold)
   (set-car! *cng-native-exec-enabled* #t)
   (register-core-anf-trace-hook! #f)
   (vm-tier1-reset-stats!)
@@ -1221,22 +1216,20 @@
              (code-bytes (if stats (cdr (assq 'total-code-bytes stats)) 0)))
         (if sess (cng-close-session! sess))
         (cng-free-tier1-arg-buf!)
-        (if quiet?
-            (if (not (car *unified-no-print-result*))
-                (begin
-                  (write eval-res)
-                  (newline)))
+        (if print-result?
             (begin
-              (display-string "=> Result: ")
               (write eval-res)
-              (newline)
-              (display-string " [Tiered JIT Stats] promotions=")
-              (display (car *vm-tier1-promotions*))
-              (display-string " dispatches=")
-              (display (car *vm-tier1-dispatches*))
-              (display-string " code-bytes=")
-              (display code-bytes)
               (newline)))
+        (if show-stats?
+            (let ((ep (current-error-port)))
+              (display " [Tiered JIT Stats] promotions=" ep)
+              (display (car *vm-tier1-promotions*) ep)
+              (display " dispatches=" ep)
+              (display (car *vm-tier1-dispatches*) ep)
+              (display " code-bytes=" ep)
+              (display code-bytes ep)
+              (newline ep)
+              (flush-output-port ep)))
         (flush-output-port)
         0))))
 
@@ -1245,14 +1238,13 @@
          (parsed (cli-parse-interpreter-args argv 'unified (cli-default-unified-mode argv)))
          (input-mode (cli-opts-input-mode parsed))
          (target (cli-opts-target parsed))
-         (quiet? (cli-opts-quiet? parsed))
-         (no-print? (cli-opts-no-print? parsed))
+         (print-result? (cli-opts-print-result? parsed))
+         (show-stats? (cli-opts-show-stats? parsed))
          (exec-mode (cli-opts-exec-mode parsed))
          (fuel-limit (cli-opts-fuel-limit parsed))
          (tier1-threshold (cli-opts-tier1-threshold parsed))
          (max-stack (cli-opts-max-stack parsed))
          (ssot-fuel (if (eq? fuel-limit 'default) #f fuel-limit)))
-    (set-car! *unified-no-print-result* no-print?)
     (cond
       ((eq? input-mode 'help)
        (cli-print-unified-help))
@@ -1286,17 +1278,17 @@
               (forms (append action-forms main-forms)))
          (if (null? forms)
              (begin
-               (if (not quiet?)
-                   (display-string "ulisp-jit: No input expressions provided.\n"))
+               (if show-stats?
+                   (cli-stderr-line "ulisp-jit: No input expressions provided."))
                0)
              (if (is-compile-request? forms)
                  (run-aot-compile forms)
                  (cond
-                   ((eq? exec-mode 'cng) (run-cng-execute forms quiet?))
-                   ((eq? exec-mode 'cng-pure) (run-cng-execute-opts forms quiet? #t))
-                   ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms quiet? ssot-fuel))
-                   ((eq? exec-mode 'tiered) (run-tiered-jit-execute forms quiet? fuel-limit tier1-threshold))
-                   (else (run-trace-jit-execute forms quiet? ssot-fuel))))))))))
+                   ((eq? exec-mode 'cng) (run-cng-execute forms print-result? show-stats?))
+                   ((eq? exec-mode 'cng-pure) (run-cng-execute-opts forms print-result? show-stats? #t))
+                   ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms print-result? show-stats? ssot-fuel))
+                   ((eq? exec-mode 'tiered) (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold))
+                   (else (run-trace-jit-execute forms print-result? show-stats? ssot-fuel))))))))))
 
 (main)
 

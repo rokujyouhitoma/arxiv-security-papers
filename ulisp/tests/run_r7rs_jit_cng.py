@@ -236,34 +236,25 @@ def rewrite_test_item(item: SExprItem, prev_expr: str | None = None) -> str | No
     return None
 
 
-def run_engine_expr(binary: str, context_defs: list[str], expr_raw: str, timeout_s: float) -> tuple[str, str]:
+def run_engine_expr(binary: str | tuple[str, list[str]], context_defs: list[str], expr_raw: str, timeout_s: float) -> tuple[str, str]:
     if isinstance(binary, tuple):
         bin_path, extra_flags = binary
-        label_bin = bin_path
-        uses_quiet_cli = "-q" in extra_flags or "--quiet" in extra_flags
     else:
         bin_path, extra_flags = binary, []
-        label_bin = binary
-        uses_quiet_cli = label_bin.endswith("ulisp-cng") or label_bin.endswith("ulisp-vm")
     script = ("\n".join(context_defs) + "\n" if context_defs else "") + expr_raw + "\n"
     with tempfile.NamedTemporaryFile("w", suffix=".scm", delete=False) as tf:
         tf.write(script)
         path = tf.name
     try:
-        cmd = [bin_path] + extra_flags + (["-q"] if (uses_quiet_cli and "-q" not in extra_flags and "--quiet" not in extra_flags) else []) + [path]
+        has_print = "-p" in extra_flags or "--print-result" in extra_flags
+        cmd = [bin_path] + extra_flags + ([] if has_print else ["-p"]) + [path]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
         out = proc.stdout + "\n" + proc.stderr
         if proc.returncode != 0 or "*** ERROR" in out or "%case-a-error" in out or "ERROR:" in out:
             first_err = next((l.strip() for l in out.splitlines() if "ERROR" in l or "error" in l), out.strip()[:120])
             return "ERROR", first_err
-        if uses_quiet_cli:
-            lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
-            res = lines[-1] if lines else ""
-        else:
-            res = ""
-            for l in proc.stdout.splitlines():
-                if l.startswith("=> Result:"):
-                    res = l[len("=> Result:") :].strip()
+        lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
+        res = lines[-1] if lines else ""
         if res in ("PASS", "#t"):
             return "PASS", ""
         if res in ("FAIL", "#f"):
@@ -402,7 +393,7 @@ def main() -> int:
 
     results: list[dict] = []
     if args.only_pure_aot:
-        pure_aot_res = evaluate_engine("cng --pure-aot", (CNG_BIN, ["--pure-aot", "-q"]), items, per_test_timeout=3.0)
+        pure_aot_res = evaluate_engine("cng --pure-aot", (CNG_BIN, ["--pure-aot", "-p"]), items, per_test_timeout=3.0)
         results.append(pure_aot_res)
         jit_res = None
         cng_res = None
@@ -415,13 +406,13 @@ def main() -> int:
         nojit_res = None
         vm_res = None
         if args.include_no_jit:
-            nojit_res = evaluate_engine("ulisp-jit --no-jit", (JIT_BIN, ["--no-jit", "-q"]), items, per_test_timeout=1.5)
+            nojit_res = evaluate_engine("ulisp-jit --no-jit", (JIT_BIN, ["--no-jit", "-p"]), items, per_test_timeout=1.5)
             results.append(nojit_res)
         if args.include_vm:
             vm_res = evaluate_engine("bin/ulisp-vm", VM_BIN, items, per_test_timeout=1.5)
             results.append(vm_res)
         if args.include_pure_aot:
-            pure_aot_res = evaluate_engine("cng --pure-aot", (CNG_BIN, ["--pure-aot", "-q"]), items, per_test_timeout=3.0)
+            pure_aot_res = evaluate_engine("cng --pure-aot", (CNG_BIN, ["--pure-aot", "-p"]), items, per_test_timeout=3.0)
             results.append(pure_aot_res)
 
     header = "Pure-AOT" if args.only_pure_aot else ("Multi-Engine" if (args.include_vm or args.include_no_jit or args.include_pure_aot) else "Dual-Engine")
