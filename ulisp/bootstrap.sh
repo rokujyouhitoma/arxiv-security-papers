@@ -664,8 +664,8 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     elif [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-cng" "bin/ulisp-cng"
         prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-cng"
-        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-cng --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
-        STAGE1_HOST_LABEL="ULisp CNG"
+        STAGE1_COMPILE_CMD="cng-batch"
+        STAGE1_HOST_LABEL="ULisp CNG (Whole-Module Batch)"
     fi
 
     if [ -n "$STAGE1_COMPILE_CMD" ]; then
@@ -673,7 +673,32 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     fi
 
     echo "[1/3] Stage 1 (Modular): Parallel compiling stdlib + 8 compiler modules using ${STAGE1_HOST_LABEL}..."
-    make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" STAGE1_COMPILE_CMD="$STAGE1_COMPILE_CMD" build/stage1-modular
+    if [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
+        make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" \
+            build/meta/compiler_env.sbi build/stdlib_input.scm \
+            build/compiler_base_in.scm build/frontend_passes_in.scm build/lir_passes_in.scm build/lir_ssa_passes_in.scm \
+            build/lir_peep_passes_in.scm build/lir_c99_opt_passes_in.scm build/backend_passes_in.scm build/compiler_driver_in.scm
+        cat <<EOF > "$BUILD_DIR/stage1_cng_batch.scm"
+("build/backend_passes_in.scm" "build/stage1_backend_passes.s")
+("build/stdlib_input.scm" "build/stage1_ulisp_stdlib.s")
+("build/lir_passes_in.scm" "build/stage1_lir_passes.s")
+("build/frontend_passes_in.scm" "build/stage1_frontend_passes.s")
+("build/lir_c99_opt_passes_in.scm" "build/stage1_lir_c99_opt_passes.s")
+("build/lir_ssa_passes_in.scm" "build/stage1_lir_ssa_passes.s")
+("build/lir_peep_passes_in.scm" "build/stage1_lir_peep_passes.s")
+("build/compiler_base_in.scm" "build/stage1_compiler_base.s")
+("build/compiler_driver_in.scm" "build/stage1_compiler_driver.s")
+EOF
+        cng_jobs="${ULISP_CNG_JOBS:-2}"
+        if [ "$cng_jobs" -gt 16 ]; then
+            cng_jobs=16
+        fi
+        (cd "$ULISP_DIR" && env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_CNG_PROFILE=bootstrap ULISP_CNG_WORKER_ARENA_MB="${ULISP_CNG_WORKER_ARENA_MB:-1536}" \
+            "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --cng-batch "$BUILD_DIR/stage1_cng_batch.scm" --cng-jobs "$cng_jobs" --stats "$BUILD_DIR/compiler_r7rs_expanded.scm")
+        make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" build/stage1-modular
+    else
+        make -C "$ULISP_DIR" -j"$JOBS" BOOTSTRAP_PURE="${BOOTSTRAP_PURE:-0}" USE_BUILTIN_TOOLS="${USE_BUILTIN_TOOLS:-0}" BOOTSTRAP_HOST_TOOLS="${BOOTSTRAP_HOST_TOOLS:-0}" STAGE1_COMPILE_CMD="$STAGE1_COMPILE_CMD" build/stage1-modular
+    fi
 
     if [ "${BOOTSTRAP_QUICK:-0}" = "1" ]; then
         echo -e "\033[1;36m=== [QUICK MODULAR BOOTSTRAP] Stage 1 built successfully. Skipping Stage 2 & 3 ===\033[0m"
@@ -789,8 +814,8 @@ elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
 elif [ "${BOOTSTRAP_WITH_ULISP_CNG:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-cng" "bin/ulisp-cng"
     prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-cng"
-    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp CNG ($ULISP_DIR/bin/ulisp-cng)..."
-    run_stage "Stage 1 (ULisp CNG)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp CNG --cng-whole-module ($ULISP_DIR/bin/ulisp-cng)..."
+    run_stage "Stage 1 (ULisp CNG)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_CNG_PROFILE=bootstrap ULISP_CNG_WORKER_ARENA_MB="${ULISP_CNG_WORKER_ARENA_MB:-1536}" ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
     compile_asm "Stage 1 (ULisp CNG)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_GOSH:-0}" = "1" ] && [ -n "$GOSH_BIN" ]; then
     echo "[1/3] Stage 1: Fast compiling $BOOTSTRAP_TARGET_NAME using Gauche ($GOSH_BIN)..."

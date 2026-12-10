@@ -260,7 +260,7 @@
 ;;; 2. In-Memory Scheme -> LIR -> x86-64 Machine Code Bytevector Pipeline
 ;;; -----------------------------------------------------------------------
 
-(define (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode fenv)
+(define (%cng-compile-forms-to-asm-lines-with-fenv forms gc-mode fenv)
   (let* ((prev-sm (car *emit-structured-mode*))
          (prev-ext (allow-extern-symbols?))
          (prev-slab (cng-jit-slab-mode?))
@@ -281,8 +281,8 @@
                 (set-car! *emit-structured-mode* prev-sm)
                 (raise ex)))
       (let* ((ast3 (if fast-t1?
-                       (anf-all (cp0-optimize (scope-resolve-all (desugar-all (rewrite-top-level (list wrapped-expr))))))
-                       (r7rs-frontend-compile-to-core-anf (list wrapped-expr) fenv)))
+                       (anf-all (cp0-optimize (scope-resolve-all (desugar-all (rewrite-top-level forms)))))
+                       (r7rs-frontend-compile-to-core-anf forms fenv)))
              (ast4 (closure-convert ast3))
              (scheme-lir (generate-lir ast4))
              (lines-box (vector '())))
@@ -297,6 +297,9 @@
         (set-car! *pipeline-disabled-passes* prev-dp)
         (set-car! *emit-structured-mode* prev-sm)
         (list scheme-lir (reverse (vector-ref lines-box 0)))))))
+
+(define (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode fenv)
+  (%cng-compile-forms-to-asm-lines-with-fenv (list wrapped-expr) gc-mode fenv))
 
 (define (%cng-compile-to-asm-lines wrapped-expr gc-mode)
   (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode #f))
@@ -618,23 +621,16 @@
                   (else
                    (loop (cdr bs) const-bs fn-bs)))))))))
 
-(define (%cng-compile-native-slab-with-fenv raw-expr env-alist fenv . opt-r7rs-env)
-  (let* ((r7rs-env (if (pair? opt-r7rs-env) (car opt-r7rs-env) #f))
-         (expr (%cng-normalize-literals raw-expr))
-         (filtered-env (%cng-filter-env-alist expr env-alist))
-         (wrapped (if (null? filtered-env)
-                      expr
-                      (%cng-wrap-env-bindings expr filtered-env r7rs-env)))
-         (needs-flush? (or (pair? filtered-env) (%cng-expr-may-output? wrapped)))
-         (flushed (if needs-flush?
-                      (list 'let (list (list '__cng_r wrapped))
-                            '(flush-output-port)
-                            '__cng_r)
-                      wrapped))
-         (slab-box (cons #f '()))
+(define (%cng-normalize-literals-list forms)
+  (let loop ((fs forms) (rev-out '()))
+    (if (null? fs)
+        (reverse rev-out)
+        (loop (cdr fs) (cons (%cng-normalize-literals (car fs)) rev-out)))))
+
+(define (%cng-build-native-slab-from-forms forms gc-mode fenv suppress?)
+  (let* ((slab-box (cons #f '()))
          (len-box (cons 0 '()))
-         (prev-sup (car *compiler-suppress-diagnostics*))
-         (suppress? (if (procedure? (car *cng-ssot-fallback-hook*)) #t prev-sup)))
+         (prev-sup (car *compiler-suppress-diagnostics*)))
     (set-car! *compiler-suppress-diagnostics* suppress?)
     (let ((compile-out
            (guard (ex (else
@@ -645,7 +641,7 @@
                              (make-case-a-error 'cng-compile-error
                                                 "Compile-and-Go native compilation failed"
                                                 ex))))
-             (let* ((comp (%cng-compile-to-asm-lines-with-fenv flushed 'none fenv))
+             (let* ((comp (%cng-compile-forms-to-asm-lines-with-fenv forms gc-mode fenv))
                     (asm-lines (cadr comp))
                     (alloc-cb
                      (lambda (rx-len rw-len total-len)
@@ -690,7 +686,9 @@
                           (entry-off (list-ref asm-res 4))
                           (rx-len (list-ref asm-res 5))
                           (heap-limit-off (list-ref asm-res 7))
-                          (final-r12-off (list-ref asm-res 8)))
+                          (final-r12-off (list-ref asm-res 8))
+                          (gstart-off (if (> (length asm-res) 10) (list-ref asm-res 10) #f))
+                          (gstop-off (if (> (length asm-res) 11) (list-ref asm-res 11) #f)))
                      (%cng-copy-bv-to-raw! slab-ptr 0 text-bv)
                      (%cng-copy-bv-to-raw! slab-ptr (asm-align-16 (bytevector-length text-bv)) rodata-bv)
                      (%cng-copy-bv-to-raw! slab-ptr rx-len data-bv)
@@ -708,9 +706,27 @@
                                  entry-off
                                  text-bv
                                  heap-limit-off
-                                 final-r12-off)))))))))
+                                 final-r12-off
+                                 gstart-off
+                                 gstop-off)))))))))
       (set-car! *compiler-suppress-diagnostics* prev-sup)
       compile-out)))
+
+(define (%cng-compile-native-slab-with-fenv raw-expr env-alist fenv . opt-r7rs-env)
+  (let* ((r7rs-env (if (pair? opt-r7rs-env) (car opt-r7rs-env) #f))
+         (expr (%cng-normalize-literals raw-expr))
+         (filtered-env (%cng-filter-env-alist expr env-alist))
+         (wrapped (if (null? filtered-env)
+                      expr
+                      (%cng-wrap-env-bindings expr filtered-env r7rs-env)))
+         (needs-flush? (or (pair? filtered-env) (%cng-expr-may-output? wrapped)))
+         (flushed (if needs-flush?
+                      (list 'let (list (list '__cng_r wrapped))
+                            '(flush-output-port)
+                            '__cng_r)
+                      wrapped))
+         (suppress? (if (procedure? (car *cng-ssot-fallback-hook*)) #t (car *compiler-suppress-diagnostics*))))
+    (%cng-build-native-slab-from-forms (list flushed) 'none fenv suppress?)))
 
 (define (%cng-compile-native-slab expr env-alist)
   (%cng-compile-native-slab-with-fenv expr env-alist #f))
@@ -1024,6 +1040,53 @@
             (if (case-a-error? v)
                 v
                 (loop (cdr fs) v)))))))
+
+(define (cng-compile-whole-module-slab session forms)
+  (let* ((norm-forms (%cng-normalize-literals-list forms))
+         (prev-dp (car *pipeline-disabled-passes*)))
+    (set-car! *pipeline-disabled-passes* (cons 'x86-peephole prev-dp))
+    (let ((compiled (guard (ex (else
+                                (set-car! *pipeline-disabled-passes* prev-dp)
+                                (raise ex)))
+                      (%cng-build-native-slab-from-forms norm-forms 'all (%cng-session-fenv session) #f))))
+      (set-car! *pipeline-disabled-passes* prev-dp)
+      (if (eq? (car compiled) '%cng-error)
+          compiled
+          (let* ((text-bv (list-ref compiled 4))
+                 (code-len (bytevector-length text-bv)))
+            (set-car! (%cng-session-misses-box session)
+                      (+ (car (%cng-session-misses-box session)) 1))
+            (set-car! (%cng-session-bytes-box session)
+                      (+ (car (%cng-session-bytes-box session)) code-len))
+            (%cng-cache-insert! session "__cng_whole_module__" compiled)
+            compiled)))))
+
+(define (cng-exec-whole-module-slab! session payload)
+  (let* ((ext-fn (car *cng-host-export-map*))
+         (start-e (and ext-fn (ext-fn "ulisp_cng_globals_start")))
+         (stop-e (and ext-fn (ext-fn "ulisp_cng_globals_stop")))
+         (gstart-off (if (> (length payload) 7) (list-ref payload 7) #f))
+         (gstop-off (if (> (length payload) 8) (list-ref payload 8) #f))
+         (has-globals? (and start-e stop-e (integer? gstart-off) (integer? gstop-off)))
+         (start-slot (if has-globals? (%ptr-add 0 (cdr start-e)) #f))
+         (stop-slot (if has-globals? (%ptr-add 0 (cdr stop-e)) #f))
+         (slab-ptr (list-ref payload 1)))
+    (if has-globals?
+        (begin
+          (%raw-store! start-slot 0 (%ptr-add slab-ptr gstart-off))
+          (%raw-store! stop-slot 0 (%ptr-add slab-ptr gstop-off))))
+    (let ((res (guard (ex (else
+                           (if has-globals?
+                               (begin
+                                 (%raw-store! start-slot 0 0)
+                                 (%raw-store! stop-slot 0 0)))
+                           (raise ex)))
+                 (%cng-exec-native-slab! session payload))))
+      (if has-globals?
+          (begin
+            (%raw-store! start-slot 0 0)
+            (%raw-store! stop-slot 0 0)))
+      res)))
 
 ;;; -----------------------------------------------------------------------
 ;;; 5. Tiered JIT Promotion Bridge: Bytecode VM -> Native W^X Slab (#1031)

@@ -401,8 +401,7 @@
 
 (define (x86-gc-inline-check-active?)
   (and (not (eq? (car *backend-gc-mode*) 'none))
-       (not (eq? (car *backend-gc-mode*) 'c-tu))
-       (not (cng-jit-slab-mode?))))
+       (not (eq? (car *backend-gc-mode*) 'c-tu))))
 
 (define (x86-match-lowered-bump-alloc rest)
   (and (x86-gc-inline-check-active?)

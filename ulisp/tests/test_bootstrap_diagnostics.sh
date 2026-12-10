@@ -403,6 +403,80 @@ if [ "$TIER1_GVAR_OUT" = "1314" ] && \
 fi
 assert_true "bin/ulisp-jit --mode=tiered promotes global reads + symbol->string with live updates" "$tier1_gvar_ok"
 
+# ---------------------------------------------------------
+# Group 12: Whole-Module CNG & CoW Batch Execution (Issue #1077)
+# ---------------------------------------------------------
+echo ""
+echo "[Group 12] Testing bin/ulisp-cng --cng-whole-module & --cng-batch (Issue #1077)..."
+
+CNG_WM_OUT="$(ULISP_GC_PROFILE=standard "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --stats -p -e '(define *g* (cons 0 (quote ()))) (let loop ((i 0)) (if (= i 100000) (car *g*) (begin (set-car! *g* (+ (car *g*) 1)) (let ((tmp (list i (+ i 1)))) (loop (+ i 1))))))' 2> "$TEST_TMP/cng_wm_err.log" || true)"
+cng_wm_ok=0
+if [ "$CNG_WM_OUT" = "100000" ] && grep -q "CNG Whole-Module Stats" "$TEST_TMP/cng_wm_err.log"; then
+    cng_wm_ok=1
+fi
+assert_true "bin/ulisp-cng --cng-whole-module executes with cooperative 4MB nursery GC" "$cng_wm_ok"
+
+CNG_BATCH_PROG="$TEST_TMP/cng_batch_prog.scm"
+cat <<'EOF' > "$CNG_BATCH_PROG"
+(define (sum-stream)
+  (let loop ((acc 0))
+    (let ((x (read)))
+      (if (eof-object? x)
+          (begin
+            (display acc)
+            (newline))
+          (loop (+ acc x))))))
+(sum-stream)
+EOF
+printf "10\n20\n12\n" > "$TEST_TMP/cng_in1.txt"
+printf "100\n23\n" > "$TEST_TMP/cng_in2.txt"
+cat <<EOF > "$TEST_TMP/cng_batch_manifest.scm"
+("$TEST_TMP/cng_in1.txt" "$TEST_TMP/cng_out1.txt")
+("$TEST_TMP/cng_in2.txt" "$TEST_TMP/cng_out2.txt")
+EOF
+cng_batch_ok=0
+if "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --cng-batch "$TEST_TMP/cng_batch_manifest.scm" --cng-jobs 2 --stats "$CNG_BATCH_PROG" 2> "$TEST_TMP/cng_batch_err.log"; then
+    out1="$(tr -d '\r\n' < "$TEST_TMP/cng_out1.txt")"
+    out2="$(tr -d '\r\n' < "$TEST_TMP/cng_out2.txt")"
+    if [ "$out1" = "42" ] && [ "$out2" = "123" ] && grep -q "jobs=2 workers=2" "$TEST_TMP/cng_batch_err.log"; then
+        cng_batch_ok=1
+    fi
+fi
+assert_true "bin/ulisp-cng --cng-batch --cng-jobs 2 runs CoW workers accurately" "$cng_batch_ok"
+
+cng_neg_jobs0=0
+if ! "$ULISP_DIR/bin/ulisp-cng" --cng-jobs 0 -p -e "(+ 1 1)" >/dev/null 2>&1; then
+    cng_neg_jobs0=1
+fi
+assert_true "bin/ulisp-cng --cng-jobs 0 fails closed" "$cng_neg_jobs0"
+
+cng_neg_jobs99=0
+if ! "$ULISP_DIR/bin/ulisp-cng" --cng-jobs 99 -p -e "(+ 1 1)" >/dev/null 2>&1; then
+    cng_neg_jobs99=1
+fi
+assert_true "bin/ulisp-cng --cng-jobs 99 fails closed" "$cng_neg_jobs99"
+
+cng_neg_arena=0
+if ! ULISP_CNG_WORKER_ARENA_MB=99999 "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module -p -e "(+ 1 1)" >/dev/null 2>&1; then
+    cng_neg_arena=1
+fi
+assert_true "ULISP_CNG_WORKER_ARENA_MB=99999 fails closed" "$cng_neg_arena"
+
+cng_neg_missing=0
+if ! "$ULISP_DIR/bin/ulisp-cng" --cng-batch "$TEST_TMP/no_such_manifest.scm" "$CNG_BATCH_PROG" >/dev/null 2>&1; then
+    cng_neg_missing=1
+fi
+assert_true "bin/ulisp-cng --cng-batch with missing manifest fails closed" "$cng_neg_missing"
+
+cat <<EOF > "$TEST_TMP/cng_fail_manifest.scm"
+("$TEST_TMP/no_such_input_file.txt" "$TEST_TMP/cng_fail_out.txt")
+EOF
+cng_neg_worker=0
+if ! "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --cng-batch "$TEST_TMP/cng_fail_manifest.scm" --cng-jobs 1 "$CNG_BATCH_PROG" >/dev/null 2>&1; then
+    cng_neg_worker=1
+fi
+assert_true "bin/ulisp-cng --cng-batch propagates worker failure exit code" "$cng_neg_worker"
+
 # Cleanup temporary test files
 rm -rf "$TEST_TMP"
 

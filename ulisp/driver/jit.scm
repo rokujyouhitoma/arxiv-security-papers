@@ -656,7 +656,7 @@
                 (loop (cdr fs) (append (reverse inner) acc)))
               (loop (cdr fs) (cons f acc)))))))
 
-(define *cng-r7rs-core-prelude*
+(define *cng-aot-stdlib-macros*
   '((define-syntax newline
       (syntax-rules ()
         ((newline) (port-newline *stdout-port*))
@@ -763,9 +763,6 @@
     (define-syntax eqv?
       (syntax-rules ()
         ((_ a b) (%eqv? a b))))
-    (define-syntax equal?
-      (syntax-rules ()
-        ((_ a b) (%eval-equal? a b))))
     (define-syntax number?
       (syntax-rules ()
         ((_ x) (%number? x))))
@@ -789,31 +786,38 @@
         ((_ x) (%inexact? x))))
     (define-syntax exact-integer?
       (syntax-rules ()
-        ((_ x) (%exact-integer? x))))
-    (define-syntax with-exception-handler
-      (syntax-rules ()
-        ((_ h t) (%r7rs-with-exception-handler h t))))
-    (define-syntax open-input-file
-      (syntax-rules ()
-        ((_ fn) (%r7rs-open-input-file fn))))
-    (define-syntax string-length
-      (syntax-rules ()
-        ((_ s) (%utf8-string-length s))))
-    (define-syntax string-ref
-      (syntax-rules ()
-        ((_ s i) (%utf8-string-ref s i))))
-    (define-syntax map
-      (syntax-rules ()
-        ((_ f l1) (%r7rs-map f l1))
-        ((_ f l1 l2) (%r7rs-map f l1 l2))
-        ((_ f l1 l2 l3 ...) (%r7rs-map f l1 l2 l3 ...))))
-    (define-syntax for-each
-      (syntax-rules ()
-        ((_ f l1) (%r7rs-for-each f l1))
-        ((_ f l1 l2) (%r7rs-for-each f l1 l2))
-        ((_ f l1 l2 l3 ...) (%r7rs-for-each f l1 l2 l3 ...))))
-    (define (test-begin . o) #t)
-    (define (test-end . o) #t)))
+        ((_ x) (%exact-integer? x))))))
+
+(define *cng-r7rs-core-prelude*
+  (append
+   *cng-aot-stdlib-macros*
+   '((define-syntax equal?
+       (syntax-rules ()
+         ((_ a b) (%eval-equal? a b))))
+     (define-syntax with-exception-handler
+       (syntax-rules ()
+         ((_ h t) (%r7rs-with-exception-handler h t))))
+     (define-syntax open-input-file
+       (syntax-rules ()
+         ((_ fn) (%r7rs-open-input-file fn))))
+     (define-syntax string-length
+       (syntax-rules ()
+         ((_ s) (%utf8-string-length s))))
+     (define-syntax string-ref
+       (syntax-rules ()
+         ((_ s i) (%utf8-string-ref s i))))
+     (define-syntax map
+       (syntax-rules ()
+         ((_ f l1) (%r7rs-map f l1))
+         ((_ f l1 l2) (%r7rs-map f l1 l2))
+         ((_ f l1 l2 l3 ...) (%r7rs-map f l1 l2 l3 ...))))
+     (define-syntax for-each
+       (syntax-rules ()
+         ((_ f l1) (%r7rs-for-each f l1))
+         ((_ f l1 l2) (%r7rs-for-each f l1 l2))
+         ((_ f l1 l2 l3 ...) (%r7rs-for-each f l1 l2 l3 ...))))
+     (define (test-begin . o) #t)
+     (define (test-end . o) #t))))
 
 (define (%cng-raw-cstr=? ptr str)
   (let ((n (string-length str)))
@@ -941,7 +945,17 @@
             member-with-pred assoc-with-pred %cng-env-ref %r7rs-map %r7rs-for-each
             %r7rs-with-exception-handler raise-continuable file-error? %r7rs-open-input-file
             exact-integer-sqrt digit-value nan? infinite? finite?
-            make-polar make-rectangular real-part imag-part magnitude angle rationalize square))
+            make-polar make-rectangular real-part imag-part magnitude angle rationalize square
+            port-display-string open-output-file open-binary-input-file open-binary-output-file
+            call-with-port close-port close-input-port close-output-port delete-file
+            vector->list list->vector list->string
+            caaaar caaadr caadar caaddr cadaar cadadr caddar
+            cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar
+            bitwise-not bitwise-eqv make-list sort sort!
+            string-copy string-fill! string->utf8 utf8->string
+            bytevector-copy bytevector-append vector-copy vector-append format
+            %r7rs-env-mutable? string bytevector-copy! vector-copy!
+            sys-open sys-close sys-dup2 sys-chmod sys-unlink))
   (set-car! *cng-native-exec-enabled* #t)
   (register-core-anf-trace-hook! #f)
   (cng-set-host-export-map! (cng-load-host-export-map!))
@@ -1078,6 +1092,279 @@
                res
                (let ((v (eval (car fs) r7rs-env)))
                  (loop (cdr fs) v)))))))))
+
+(define (%cng-realtime-us)
+  (let ((ts (sys-clock-gettime-realtime)))
+    (if (pair? ts)
+        (+ (* (car ts) 1000000) (quotient (cdr ts) 1000))
+        0)))
+
+(define (%cng-parse-worker-arena-bytes)
+  (let ((s (get-environment-variable "ULISP_CNG_WORKER_ARENA_MB")))
+    (if (not (and (string? s) (> (string-length s) 0)))
+        (* 1536 (* 1024 1024))
+        (let ((n (string->number s)))
+          (if (and n (integer? n) (exact? n) (>= n 64) (<= n 2048))
+              (* n (* 1024 1024))
+              (error "ulisp-cng: invalid ULISP_CNG_WORKER_ARENA_MB (expected 64..2048)" s))))))
+
+(define (%cng-install-host-heap-hooks!)
+  (cng-set-host-heap-hooks!
+   (list (lambda () (%get-heap-ptr))
+         (lambda (p) (%set-heap-ptr! p))
+         (lambda () (%raw-load (%get-heap-limit-ptr) 0)))))
+
+(define (%cng-prepare-whole-module-forms forms)
+  (let ((flat0 (cng-flatten-begins forms)))
+    (if (%cng-has-include-form? flat0)
+        (cng-flatten-begins (map ast-strip-span-all (expand-includes-in-forms flat0)))
+        flat0)))
+
+(define (%cng-init-whole-module-session forms)
+  (set-car! *cng-native-exec-enabled* #t)
+  (register-core-anf-trace-hook! #f)
+  (cng-set-host-export-map! (cng-load-host-export-map!))
+  (%cng-install-host-heap-hooks!)
+  (set-car! *cng-ssot-session-sticky* #f)
+  (cng-set-ssot-fallback-hook! #f)
+  (let* ((flat-forms (%cng-prepare-whole-module-forms forms))
+         (sess (cng-make-session))
+         (_seed (if (%cng-session-fenv sess)
+                    (frontend-env-seed-macros! (%cng-session-fenv sess) *cng-aot-stdlib-macros*)
+                    #f))
+         (t0 (%cng-realtime-us))
+         (compiled (guard (ex (else
+                               (cng-close-session! sess)
+                               (raise ex)))
+                     (cng-compile-whole-module-slab sess flat-forms)))
+         (t1 (%cng-realtime-us)))
+    (if (and (pair? compiled) (eq? (car compiled) '%cng-error))
+        (let* ((err (cadr compiled))
+               (msg (if (case-a-error? err) (caddr err) "compile error"))
+               (det (if (case-a-error? err) (case-a-error-detail err) err))
+               (ep (current-error-port)))
+          (cng-close-session! sess)
+          (display "ulisp-cng: whole-module compile failed: " ep)
+          (display msg ep)
+          (if det
+              (begin
+                (display " -> " ep)
+                (write det ep)))
+          (newline ep)
+          (flush-output-port ep)
+          (exit 1))
+        (list sess compiled (- t1 t0)))))
+
+(define (run-cng-whole-module-execute forms print-result? show-stats?)
+  (let* ((_arena (%cng-parse-worker-arena-bytes))
+         (prep (%cng-init-whole-module-session forms))
+         (sess (car prep))
+         (compiled (cadr prep))
+         (comp-us (caddr prep))
+         (text-bv (list-ref compiled 4))
+         (total-len (list-ref compiled 2)))
+    (let ((res (guard (ex (else
+                           (cng-close-session! sess)
+                           (raise ex)))
+                 (cng-exec-whole-module-slab! sess compiled))))
+      (let ((err? (case-a-error? res)))
+        (if print-result?
+            (begin
+              (write res)
+              (newline)))
+        (if show-stats?
+            (let ((ep (current-error-port)))
+              (display " [CNG Whole-Module Stats] compile-ms=" ep)
+              (display (quotient (if (< comp-us 0) 0 comp-us) 1000) ep)
+              (display " code-bytes=" ep)
+              (display (bytevector-length text-bv) ep)
+              (display " slab-bytes=" ep)
+              (display total-len ep)
+              (newline ep)
+              (flush-output-port ep)))
+        (flush-output-port)
+        (cng-close-session! sess)
+        (if err?
+            (exit 1)
+            0)))))
+
+(define (%cng-valid-batch-str-list? xs)
+  (let loop ((cur xs))
+    (if (null? cur)
+        #t
+        (if (cli-safe-path-str? (car cur))
+            (loop (cdr cur))
+            #f))))
+
+(define (%cng-load-batch-jobs manifest-path)
+  (if (not (file-exists? manifest-path))
+      (begin
+        (cli-stderr-line (string-append "ulisp-cng: batch manifest not found: " manifest-path))
+        (exit 1)))
+  (let ((p (open-input-file manifest-path)))
+    (if (not p)
+        (begin
+          (cli-stderr-line (string-append "ulisp-cng: failed to open batch manifest: " manifest-path))
+          (exit 1)))
+    (let ((jobs (read-all-forms-from-port p)))
+      (close-port p)
+      (cond
+        ((or (not (list? jobs)) (null? jobs))
+         (cli-stderr-line "ulisp-cng: batch manifest must contain at least one job")
+         (exit 1))
+        ((> (length jobs) 256)
+         (cli-stderr-line "ulisp-cng: batch job count exceeds limit (256)")
+         (exit 1))
+        (else
+         (let loop ((rem jobs))
+           (if (null? rem)
+               jobs
+               (let ((job (car rem)))
+                 (if (and (list? job)
+                          (>= (length job) 2)
+                          (%cng-valid-batch-str-list? job))
+                     (loop (cdr rem))
+                     (begin
+                       (cli-stderr-line "ulisp-cng: invalid batch job entry (expected (in-path out-path ...))")
+                       (exit 1)))))))))))
+
+(define (%cng-wait-any-child)
+  (let* ((st-cell (cons 0 0))
+         (st-ptr (%ptr-untag st-cell)))
+    (%raw-store! st-ptr 0 0)
+    (let loop ()
+      (let ((ret (sys-wait4 -1 st-ptr 0 0)))
+        (cond
+          ((= ret -4) (loop))
+          ((< ret 0) (cons ret 1))
+          (else
+           (let* ((lo (%raw-load-u8 st-ptr 0))
+                  (hi (%raw-load-u8 st-ptr 1))
+                  (termsig (bitwise-and lo 127))
+                  (status (if (= termsig 0) hi (+ 128 termsig))))
+             (cons ret status))))))))
+
+(define (%cng-remove-pid pids target)
+  (let loop ((xs pids) (rev-out '()))
+    (if (null? xs)
+        (reverse rev-out)
+        (if (= (car xs) target)
+            (append (reverse rev-out) (cdr xs))
+            (loop (cdr xs) (cons (car xs) rev-out))))))
+
+(define (%cng-run-batch-worker! sess compiled job arena-bytes prog-name)
+  (guard (ex (else
+              (let ((ep (current-error-port)))
+                (display "ulisp-cng: worker exception: " ep)
+                (write ex ep)
+                (newline ep)
+                (flush-output-port ep))
+              (sys-exit 1)))
+    (let* ((in-path (car job))
+           (out-path (cadr job))
+           (extra-args (cddr job))
+           (in-fd (sys-open in-path 0 0)))
+      (if (< in-fd 0)
+          (begin
+            (cli-stderr-line (string-append "ulisp-cng: failed to open batch input: " in-path))
+            (sys-exit 1)))
+      (if (not (= in-fd 0))
+          (begin
+            (if (< (sys-dup2 in-fd 0) 0)
+                (begin
+                  (sys-close in-fd)
+                  (cli-stderr-line (string-append "ulisp-cng: dup2 stdin failed: " in-path))
+                  (sys-exit 1)))
+            (sys-close in-fd)))
+      (let ((out-fd (sys-open out-path 577 420)))
+        (if (< out-fd 0)
+            (begin
+              (cli-stderr-line (string-append "ulisp-cng: failed to open batch output: " out-path))
+              (sys-exit 1)))
+        (if (not (= out-fd 1))
+            (begin
+              (if (< (sys-dup2 out-fd 1) 0)
+                  (begin
+                    (sys-close out-fd)
+                    (cli-stderr-line (string-append "ulisp-cng: dup2 stdout failed: " out-path))
+                    (sys-exit 1)))
+              (sys-close out-fd))))
+      (command-line (if (null? extra-args)
+                        (list prog-name)
+                        (cons prog-name extra-args)))
+      (let ((res (cng-exec-whole-module-slab! sess compiled)))
+        (flush-output-port)
+        (flush-output-port (current-error-port))
+        (if (case-a-error? res)
+            (sys-exit 1)
+            (sys-exit 0))))))
+
+(define (run-cng-batch-execute forms manifest-path max-jobs prog-name show-stats?)
+  (let* ((arena-bytes (%cng-parse-worker-arena-bytes))
+         (jobs (%cng-load-batch-jobs manifest-path))
+         (total-jobs (length jobs))
+         (prep (%cng-init-whole-module-session forms))
+         (sess (car prep))
+         (compiled (cadr prep))
+         (comp-us (caddr prep))
+         (text-bv (list-ref compiled 4))
+         (total-len (list-ref compiled 2))
+         (t-run0 (%cng-realtime-us))
+         (fail-box (cons #f '())))
+    (flush-output-port)
+    (flush-output-port (current-error-port))
+    (guard (ex (else
+                (cng-close-session! sess)
+                (raise ex)))
+      (let loop ((rem jobs) (active-pids '()))
+        (cond
+          ((and (null? rem) (null? active-pids))
+           #t)
+          ((or (null? rem) (>= (length active-pids) max-jobs))
+           (let* ((w (%cng-wait-any-child))
+                  (wpid (car w))
+                  (wstat (cdr w)))
+             (if (not (= wstat 0))
+                 (set-car! fail-box #t))
+             (loop rem (if (> wpid 0)
+                           (%cng-remove-pid active-pids wpid)
+                           '()))))
+          ((car fail-box)
+           ;; Stop launching new jobs after a worker error, drain active workers
+           (loop '() active-pids))
+          (else
+           (let ((pid (sys-fork)))
+             (cond
+               ((= pid 0)
+                (%cng-run-batch-worker! sess compiled (car rem) arena-bytes prog-name))
+               ((< pid 0)
+                (cli-stderr-line "ulisp-cng: sys-fork failed in batch worker launcher")
+                (set-car! fail-box #t)
+                (loop '() active-pids))
+               (else
+                (loop (cdr rem) (cons pid active-pids)))))))))
+    (let ((t-run1 (%cng-realtime-us)))
+      (if show-stats?
+          (let ((ep (current-error-port))
+                (run-us (let ((d (- t-run1 t-run0))) (if (< d 0) 0 d))))
+            (display " [CNG Batch Stats] jobs=" ep)
+            (display total-jobs ep)
+            (display " workers=" ep)
+            (display max-jobs ep)
+            (display " compile-ms=" ep)
+            (display (quotient (if (< comp-us 0) 0 comp-us) 1000) ep)
+            (display " exec-ms=" ep)
+            (display (quotient run-us 1000) ep)
+            (display " code-bytes=" ep)
+            (display (bytevector-length text-bv) ep)
+            (display " slab-bytes=" ep)
+            (display total-len ep)
+            (newline ep)
+            (flush-output-port ep)))
+      (cng-close-session! sess)
+      (if (car fail-box)
+          (exit 1)
+          0))))
 
 (define (run-cng-execute forms print-result? show-stats?)
   (run-cng-execute-opts forms print-result? show-stats? #f))
@@ -1296,6 +1583,9 @@
          (max-stack (cli-opts-max-stack parsed))
          (emit-ubc (cli-opts-emit-ubc parsed))
          (load-ubc (cli-opts-load-ubc parsed))
+         (cng-whole? (cli-opts-cng-whole-module? parsed))
+         (cng-batch (cli-opts-cng-batch parsed))
+         (cng-jobs (cli-opts-cng-jobs parsed))
          (ssot-fuel (if (eq? fuel-limit 'default) #f fuel-limit)))
     (cond
       ((eq? input-mode 'help)
@@ -1349,6 +1639,10 @@
             0)
            ((is-compile-request? forms)
             (run-aot-compile forms))
+           (cng-batch
+            (run-cng-batch-execute forms cng-batch cng-jobs (if (string? target) target "ulisp-cng") show-stats?))
+           (cng-whole?
+            (run-cng-whole-module-execute forms print-result? show-stats?))
            (else
             (cond
               ((eq? exec-mode 'cng) (run-cng-execute forms print-result? show-stats?))

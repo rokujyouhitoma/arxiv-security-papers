@@ -2699,7 +2699,9 @@
                           rx-len rw-len
                           (slab-offset-for "ulisp_heap_limit")
                           (slab-offset-for "ulisp_final_r12")
-                          eff-ptr)
+                          eff-ptr
+                          (slab-offset-for "ulisp_cng_slab_globals_start")
+                          (slab-offset-for "ulisp_cng_slab_globals_stop"))
                     (list text-bv rodata-bv data-bv bss-len (if (= entry-off -1) 0 entry-off)
                           (reverse (car file-table-box))
                           (reverse (car line-table-box))
