@@ -89,63 +89,70 @@ ULISP_STD_LIBS = lib/posix.scm lib/list.scm lib/predicates.scm lib/math.scm lib/
 
 ULISP_LARGE_LIBS = lib/set.scm lib/stream.scm lib/generator.scm lib/list-queue.scm lib/lseq.scm lib/charset.scm lib/mapping.scm lib/ilist.scm lib/ideque.scm lib/rlist.scm lib/text.scm lib/fixnum.scm lib/maybe.scm
 
-COMPILER_BASE = compiler/helpers.scm \
-                compiler/diagnostic.scm \
-                compiler/primitives.scm \
-                lir/lir_semantics.scm \
-                compiler/nanopass_meta.scm \
-                compiler/nanopass.scm \
-                compiler/verifier.scm \
-                compiler/sast.scm \
-                lib/ulisp/proof/diff_logic.scm \
-                lib/ulisp/proof/tactics.scm \
-                axiom/equiv/obs_spec.scm \
-                axiom/equiv/normalize.scm \
-                axiom/equiv/lrat_checker.scm \
-                axiom/equiv/bv_search.scm \
-                axiom/equiv/bv_solver.scm \
-                axiom/equiv/symexec.scm \
-                axiom/equiv/simulation.scm \
-                axiom/equiv/security_check.scm \
-                axiom/equiv/kernel.scm \
-                axiom/equiv/audit.scm \
-                axiom/equiv/patch_apply.scm \
-                axiom/typed_lir.scm \
-                compiler/proof_verifier.scm \
-                compiler/pass_manager.scm \
-                compiler/dataflow.scm \
-                compiler/binding.scm \
-                compiler/scope.scm \
-                compiler/eval_in_language.scm \
-                compiler/value_repr.scm \
-                workbench/frame.scm \
-                workbench/value_tagging.scm \
-                workbench/nan_boxing.scm \
-                workbench/cogen.scm \
-                compiler/calling_convention.scm \
-                compiler/sbi.scm
+COMPILER_BASE_CORE = compiler/helpers.scm \
+                     compiler/diagnostic.scm \
+                     compiler/primitives.scm \
+                     lir/lir_semantics.scm \
+                     compiler/nanopass_meta.scm \
+                     compiler/nanopass.scm \
+                     compiler/verifier.scm \
+                     compiler/sast.scm
 
-FRONTEND_PASSES = frontend/frontend_lang.scm \
-                  frontend/010_library.scm \
-                  frontend/015_dsl_expander.scm \
-                  frontend/020_macro_expander.scm \
-                  frontend/025_top_level.scm \
-                  frontend/026_desugar_constructors.scm \
-                  frontend/027_desugar_conditionals.scm \
-                  frontend/028_desugar_bindings.scm \
-                  frontend/029_desugar_dynamic.scm \
-                  frontend/030_desugar.scm \
-                  frontend/040_analysis.scm \
-                  lib/ulisp/concurrency/passes/pass_inject_safepoints.scm \
-                  frontend/050_cp0.scm \
-                  frontend/060_lvn.scm \
-                  frontend/070_anf.scm \
-                  frontend/072_r7rs_frontend_ssot.scm \
-                  frontend/080_annotator.scm \
-                  frontend/090_rtyper.scm \
-                  frontend/100_contify.scm \
-                  frontend/110_closure_convert.scm \
-                  frontend/120_alias_escape.scm
+COMPILER_BASE_PROOF = lib/ulisp/proof/diff_logic.scm \
+                      lib/ulisp/proof/tactics.scm \
+                      axiom/equiv/obs_spec.scm \
+                      axiom/equiv/normalize.scm \
+                      axiom/equiv/lrat_checker.scm \
+                      axiom/equiv/bv_search.scm \
+                      axiom/equiv/bv_solver.scm \
+                      axiom/equiv/symexec.scm \
+                      axiom/equiv/simulation.scm \
+                      axiom/equiv/security_check.scm \
+                      axiom/equiv/kernel.scm \
+                      axiom/equiv/audit.scm \
+                      axiom/equiv/patch_apply.scm \
+                      axiom/typed_lir.scm \
+                      compiler/proof_verifier.scm \
+                      compiler/pass_manager.scm
+
+COMPILER_BASE_RUNTIME = compiler/dataflow.scm \
+                        compiler/binding.scm \
+                        compiler/scope.scm \
+                        compiler/eval_in_language.scm \
+                        compiler/value_repr.scm \
+                        workbench/frame.scm \
+                        workbench/value_tagging.scm \
+                        workbench/nan_boxing.scm \
+                        workbench/cogen.scm \
+                        compiler/calling_convention.scm \
+                        compiler/sbi.scm
+
+COMPILER_BASE = $(COMPILER_BASE_CORE) $(COMPILER_BASE_PROOF) $(COMPILER_BASE_RUNTIME)
+
+FRONTEND_DESUGAR_PASSES = frontend/frontend_lang.scm \
+                          frontend/010_library.scm \
+                          frontend/015_dsl_expander.scm \
+                          frontend/020_macro_expander.scm \
+                          frontend/025_top_level.scm \
+                          frontend/026_desugar_constructors.scm \
+                          frontend/027_desugar_conditionals.scm \
+                          frontend/028_desugar_bindings.scm \
+                          frontend/029_desugar_dynamic.scm \
+                          frontend/030_desugar.scm \
+                          frontend/040_analysis.scm \
+                          lib/ulisp/concurrency/passes/pass_inject_safepoints.scm
+
+FRONTEND_OPT_PASSES = frontend/050_cp0.scm \
+                      frontend/060_lvn.scm \
+                      frontend/070_anf.scm \
+                      frontend/072_r7rs_frontend_ssot.scm \
+                      frontend/080_annotator.scm \
+                      frontend/090_rtyper.scm \
+                      frontend/100_contify.scm \
+                      frontend/110_closure_convert.scm \
+                      frontend/120_alias_escape.scm
+
+FRONTEND_PASSES = $(FRONTEND_DESUGAR_PASSES) $(FRONTEND_OPT_PASSES)
 
 LIR_CORE_PASSES = lir/lir_lang.scm \
                   lir/lir_verifier.scm \
@@ -175,26 +182,31 @@ LIR_C99_OPT_PASSES = lir/133d_lir_c99_opt.scm \
 
 LIR_PASSES = $(LIR_CORE_PASSES) $(LIR_SSA_PASSES) $(LIR_PEEP_PASSES) $(LIR_C99_OPT_PASSES)
 
-BACKEND_PASSES = backend/backend_lang.scm \
-                 backend/140a_x86_isel.scm \
-                 backend/140c_x86_layout.scm \
-                 backend/140d_x86_emit.scm \
-                 backend/140e_x86_runtime_stubs.scm \
-                 backend/140_backend_x86_64.scm \
-                 backend/141_backend_x86_gc.scm \
-                 backend/142_backend_x86_freestanding.scm \
-                 backend/143a_x86_peephole_rules.scm \
-                 backend/143b_x86_peephole_cf.scm \
-                 backend/143c_x86_peephole_reg_mem.scm \
-                 backend/143_backend_x86_peephole.scm \
-                 backend/elf64_builder.scm \
-                 backend/144a_x86_assembler.scm \
-                 backend/144_backend_x86_elf.scm \
-                 backend/150_backend_aarch64.scm \
-                 backend/160_backend_c.scm \
-                 tools/verify_text.scm \
-                 tools/analyze_diff.scm \
-                 tools/peephole_exhaustive_verifier.scm
+BACKEND_X86_CODEGEN_PASSES = backend/backend_lang.scm \
+                             backend/140a_x86_isel.scm \
+                             backend/140c_x86_layout.scm \
+                             backend/140d_x86_emit.scm \
+                             backend/140e_x86_runtime_stubs.scm \
+                             backend/140_backend_x86_64.scm \
+                             backend/141_backend_x86_gc.scm \
+                             backend/142_backend_x86_freestanding.scm
+
+BACKEND_X86_PEEPHOLE_PASSES = backend/143a_x86_peephole_rules.scm \
+                              backend/143b_x86_peephole_cf.scm \
+                              backend/143c_x86_peephole_reg_mem.scm \
+                              backend/143_backend_x86_peephole.scm
+
+BACKEND_X86_ELF_PASSES = backend/elf64_builder.scm \
+                         backend/144a_x86_assembler.scm \
+                         backend/144_backend_x86_elf.scm
+
+BACKEND_MULTI_TOOLS_PASSES = backend/150_backend_aarch64.scm \
+                             backend/160_backend_c.scm \
+                             tools/verify_text.scm \
+                             tools/analyze_diff.scm \
+                             tools/peephole_exhaustive_verifier.scm
+
+BACKEND_PASSES = $(BACKEND_X86_CODEGEN_PASSES) $(BACKEND_X86_PEEPHOLE_PASSES) $(BACKEND_X86_ELF_PASSES) $(BACKEND_MULTI_TOOLS_PASSES)
 
 PASSES_LIB = $(COMPILER_BASE) $(FRONTEND_PASSES) $(LIR_PASSES) $(BACKEND_PASSES)
 
@@ -2179,30 +2191,69 @@ build/meta/compiler_env.sbi: compiler/module_header.scm
 	@mkdir -p build/meta
 	cp $< $@
 
-build/compiler_base_in.scm: $(COMPILER_BASE) build/meta/compiler_env.sbi
+build/compiler_base_core_in.scm: $(COMPILER_BASE_CORE) build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo '(!gc none) (!module-name compiler_base) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
-	@cat $(COMPILER_BASE) >> $@
+	@echo '(!gc none) (!module-name compiler_base_core) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(COMPILER_BASE_CORE) >> $@
 
-build/compiler_base.s: build/compiler_base_in.scm build/meta/compiler_env.sbi
+build/compiler_base_core.s: build/compiler_base_core_in.scm build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo "=== Compiling Compiler Base Module ==="
-	$(call COMPILE_SCM_TO_S,build/compiler_base_in.scm,$@)
+	@echo "=== Compiling Compiler Base Core Module ==="
+	$(call COMPILE_SCM_TO_S,build/compiler_base_core_in.scm,$@)
 
-build/compiler_base.o: build/compiler_base.s
+build/compiler_base_core.o: build/compiler_base_core.s
 	$(AS) $(ASFLAGS) $< -o $@
 
-build/frontend_passes_in.scm: $(FRONTEND_PASSES) build/meta/compiler_env.sbi
+build/compiler_base_proof_in.scm: $(COMPILER_BASE_PROOF) build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo '(!gc none) (!module-name frontend_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
-	@cat $(FRONTEND_PASSES) >> $@
+	@echo '(!gc none) (!module-name compiler_base_proof) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(COMPILER_BASE_PROOF) >> $@
 
-build/frontend_passes.s: build/frontend_passes_in.scm build/meta/compiler_env.sbi
+build/compiler_base_proof.s: build/compiler_base_proof_in.scm build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo "=== Compiling Frontend Passes Module ==="
-	$(call COMPILE_SCM_TO_S,build/frontend_passes_in.scm,$@)
+	@echo "=== Compiling Compiler Base Proof & Axiom Module ==="
+	$(call COMPILE_SCM_TO_S,build/compiler_base_proof_in.scm,$@)
 
-build/frontend_passes.o: build/frontend_passes.s
+build/compiler_base_proof.o: build/compiler_base_proof.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/compiler_base_runtime_in.scm: $(COMPILER_BASE_RUNTIME) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name compiler_base_runtime) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(COMPILER_BASE_RUNTIME) >> $@
+
+build/compiler_base_runtime.s: build/compiler_base_runtime_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling Compiler Base Runtime & SBI Module ==="
+	$(call COMPILE_SCM_TO_S,build/compiler_base_runtime_in.scm,$@)
+
+build/compiler_base_runtime.o: build/compiler_base_runtime.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/frontend_desugar_passes_in.scm: $(FRONTEND_DESUGAR_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name frontend_desugar_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(FRONTEND_DESUGAR_PASSES) >> $@
+
+build/frontend_desugar_passes.s: build/frontend_desugar_passes_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling Frontend Desugar Passes Module ==="
+	$(call COMPILE_SCM_TO_S,build/frontend_desugar_passes_in.scm,$@)
+
+build/frontend_desugar_passes.o: build/frontend_desugar_passes.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/frontend_opt_passes_in.scm: $(FRONTEND_OPT_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name frontend_opt_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(FRONTEND_OPT_PASSES) >> $@
+
+build/frontend_opt_passes.s: build/frontend_opt_passes_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling Frontend Optimization & Closure Passes Module ==="
+	$(call COMPILE_SCM_TO_S,build/frontend_opt_passes_in.scm,$@)
+
+build/frontend_opt_passes.o: build/frontend_opt_passes.s
 	$(AS) $(ASFLAGS) $< -o $@
 
 build/lir_passes_in.scm: $(LIR_CORE_PASSES) build/meta/compiler_env.sbi
@@ -2257,17 +2308,56 @@ build/lir_c99_opt_passes.s: build/lir_c99_opt_passes_in.scm build/meta/compiler_
 build/lir_c99_opt_passes.o: build/lir_c99_opt_passes.s
 	$(AS) $(ASFLAGS) $< -o $@
 
-build/backend_passes_in.scm: $(BACKEND_PASSES) build/meta/compiler_env.sbi
+build/backend_x86_codegen_in.scm: $(BACKEND_X86_CODEGEN_PASSES) build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo '(!gc none) (!module-name backend_passes) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
-	@cat $(BACKEND_PASSES) >> $@
+	@echo '(!gc none) (!module-name backend_x86_codegen) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(BACKEND_X86_CODEGEN_PASSES) >> $@
 
-build/backend_passes.s: build/backend_passes_in.scm build/meta/compiler_env.sbi
+build/backend_x86_codegen.s: build/backend_x86_codegen_in.scm build/meta/compiler_env.sbi
 	@mkdir -p build
-	@echo "=== Compiling Backend Passes Module ==="
-	$(call COMPILE_SCM_TO_S,build/backend_passes_in.scm,$@)
+	@echo "=== Compiling Backend x86-64 Codegen Module ==="
+	$(call COMPILE_SCM_TO_S,build/backend_x86_codegen_in.scm,$@)
 
-build/backend_passes.o: build/backend_passes.s
+build/backend_x86_codegen.o: build/backend_x86_codegen.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/backend_x86_peephole_in.scm: $(BACKEND_X86_PEEPHOLE_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name backend_x86_peephole) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(BACKEND_X86_PEEPHOLE_PASSES) >> $@
+
+build/backend_x86_peephole.s: build/backend_x86_peephole_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling Backend x86-64 Peephole Module ==="
+	$(call COMPILE_SCM_TO_S,build/backend_x86_peephole_in.scm,$@)
+
+build/backend_x86_peephole.o: build/backend_x86_peephole.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/backend_x86_elf_in.scm: $(BACKEND_X86_ELF_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name backend_x86_elf) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(BACKEND_X86_ELF_PASSES) >> $@
+
+build/backend_x86_elf.s: build/backend_x86_elf_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling Backend x86-64 ELF Assembler Module ==="
+	$(call COMPILE_SCM_TO_S,build/backend_x86_elf_in.scm,$@)
+
+build/backend_x86_elf.o: build/backend_x86_elf.s
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/backend_multi_tools_in.scm: $(BACKEND_MULTI_TOOLS_PASSES) build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo '(!gc none) (!module-name backend_multi_tools) (!disable-pass pass-synapse-inject-safepoints) (!import-sbi "build/meta/compiler_env.sbi")' > $@
+	@cat $(BACKEND_MULTI_TOOLS_PASSES) >> $@
+
+build/backend_multi_tools.s: build/backend_multi_tools_in.scm build/meta/compiler_env.sbi
+	@mkdir -p build
+	@echo "=== Compiling Backend AArch64/C & Verification Tools Module ==="
+	$(call COMPILE_SCM_TO_S,build/backend_multi_tools_in.scm,$@)
+
+build/backend_multi_tools.o: build/backend_multi_tools.s
 	$(AS) $(ASFLAGS) $< -o $@
 
 build/compiler_driver_in.scm: compiler/driver.scm build/meta/compiler_env.sbi
@@ -2284,19 +2374,25 @@ build/compiler_driver.o: build/compiler_driver.s
 	$(AS) $(ASFLAGS) $< -o $@
 
 MODULAR_COMPILER_OBJS = build/ulisp_stdlib.o \
-                        build/compiler_base.o \
-                        build/frontend_passes.o \
+                        build/compiler_base_core.o \
+                        build/compiler_base_proof.o \
+                        build/compiler_base_runtime.o \
+                        build/frontend_desugar_passes.o \
+                        build/frontend_opt_passes.o \
                         build/lir_passes.o \
                         build/lir_ssa_passes.o \
                         build/lir_peep_passes.o \
                         build/lir_c99_opt_passes.o \
-                        build/backend_passes.o \
+                        build/backend_x86_codegen.o \
+                        build/backend_x86_peephole.o \
+                        build/backend_x86_elf.o \
+                        build/backend_multi_tools.o \
                         build/compiler_driver.o
 
 build/ulisp-modular: $(MODULAR_COMPILER_OBJS)
 	@mkdir -p build bin
 	@echo "=== Statically Linking Modular ULisp Binary ($@) ==="
-	$(LD) $(LDFLAGS) $^ -o $@
+	$(LD) $(LDFLAGS) $(MODULAR_COMPILER_OBJS) -o $@
 	cp -f $@ bin/ulisp-modular
 	$(call STRIP_WITH_DEBUG,bin/ulisp-modular)
 
@@ -2367,13 +2463,19 @@ build/c_driver_entry.o: build/c_driver_entry.s
 	$(AS) $(ASFLAGS) $< -o $@
 
 C_DRIVER_OBJS = build/ulisp_stdlib.o \
-                build/compiler_base.o \
-                build/frontend_passes.o \
+                build/compiler_base_core.o \
+                build/compiler_base_proof.o \
+                build/compiler_base_runtime.o \
+                build/frontend_desugar_passes.o \
+                build/frontend_opt_passes.o \
                 build/lir_passes.o \
                 build/lir_ssa_passes.o \
                 build/lir_peep_passes.o \
                 build/lir_c99_opt_passes.o \
-                build/backend_passes.o \
+                build/backend_x86_codegen.o \
+                build/backend_x86_peephole.o \
+                build/backend_x86_elf.o \
+                build/backend_multi_tools.o \
                 build/c99_vm.o \
                 build/c99_frontend.o \
                 build/c99_driver.o \
@@ -2393,17 +2495,33 @@ test_ulisp_cc_native: bin/ulisp-cc build/c_driver_runner.scm tests/test_ulisp_cc
 	@chmod +x tests/test_ulisp_cc_native.sh
 	@USE_GOSH="$(USE_GOSH)" bash tests/test_ulisp_cc_native.sh
 
-# --- Stage-Specific Modular Parallel Bootstrap Targets (Issue #778) ---
-MODULAR_MODULES = compiler_base frontend_passes lir_passes lir_ssa_passes lir_peep_passes lir_c99_opt_passes backend_passes compiler_driver
+# --- Stage-Specific Modular Parallel Bootstrap Targets (Issue #778 / #1080) ---
+# Topological .init_array link order MUST be preserved when passing inputs to linker.
+MODULAR_MODULES = compiler_base_core compiler_base_proof compiler_base_runtime \
+                  frontend_desugar_passes frontend_opt_passes \
+                  lir_passes lir_ssa_passes lir_peep_passes lir_c99_opt_passes \
+                  backend_x86_codegen backend_x86_peephole backend_x86_elf backend_multi_tools \
+                  compiler_driver
 
-STAGE1_MOD_ASM  = $(patsubst %,build/stage1_%.s,$(MODULAR_MODULES))
-STAGE1_MOD_OBJS = $(patsubst %,build/stage1_%.o,$(MODULAR_MODULES))
+# Longest-Processing-Time-first (LPT) Make scheduling order (Issue #1080)
+# Decoupled from link order so heaviest modules start immediately on parallel workers.
+MODULAR_MODULES_SCHED = compiler_base_core compiler_base_runtime compiler_base_proof \
+                        frontend_opt_passes backend_x86_codegen lir_passes \
+                        backend_x86_peephole backend_x86_elf backend_multi_tools \
+                        lir_ssa_passes frontend_desugar_passes lir_peep_passes \
+                        lir_c99_opt_passes compiler_driver
 
-STAGE2_MOD_ASM  = $(patsubst %,build/stage2_%.s,$(MODULAR_MODULES))
-STAGE2_MOD_OBJS = $(patsubst %,build/stage2_%.o,$(MODULAR_MODULES))
+STAGE1_MOD_ASM        = $(patsubst %,build/stage1_%.s,$(MODULAR_MODULES))
+STAGE1_MOD_OBJS       = $(patsubst %,build/stage1_%.o,$(MODULAR_MODULES))
+STAGE1_MOD_OBJS_SCHED = $(patsubst %,build/stage1_%.o,$(MODULAR_MODULES_SCHED))
 
-STAGE3_MOD_ASM  = $(patsubst %,build/stage3_%.s,$(MODULAR_MODULES))
-STAGE3_MOD_OBJS = $(patsubst %,build/stage3_%.o,$(MODULAR_MODULES))
+STAGE2_MOD_ASM        = $(patsubst %,build/stage2_%.s,$(MODULAR_MODULES))
+STAGE2_MOD_OBJS       = $(patsubst %,build/stage2_%.o,$(MODULAR_MODULES))
+STAGE2_MOD_OBJS_SCHED = $(patsubst %,build/stage2_%.o,$(MODULAR_MODULES_SCHED))
+
+STAGE3_MOD_ASM        = $(patsubst %,build/stage3_%.s,$(MODULAR_MODULES))
+STAGE3_MOD_OBJS       = $(patsubst %,build/stage3_%.o,$(MODULAR_MODULES))
+STAGE3_MOD_OBJS_SCHED = $(patsubst %,build/stage3_%.o,$(MODULAR_MODULES_SCHED))
 
 .SECONDARY: build/stage1_ulisp_stdlib.s build/stage1_ulisp_stdlib.o \
             build/stage2_ulisp_stdlib.s build/stage2_ulisp_stdlib.o \
@@ -2426,13 +2544,13 @@ build/stage1_%.s: build/%_in.scm build/meta/compiler_env.sbi
 build/stage1_%.o: build/stage1_%.s
 	$(call ASSEMBLE_S_TO_O,$<,$@)
 
-build/stage1-modular: build/stage1_ulisp_stdlib.o $(STAGE1_MOD_OBJS)
+build/stage1-modular: $(STAGE1_MOD_OBJS_SCHED) build/stage1_ulisp_stdlib.o
 	@mkdir -p build
 	@echo "=== [Stage 1 Modular] Linking $@ ==="
 	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; } && [ -x "$(ULISP_BOOT)" ]; then \
-		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) --ld $^ -o $@; \
+		env ULISP_GC_PROFILE=compiler ./$(ULISP_BOOT) --ld build/stage1_ulisp_stdlib.o $(STAGE1_MOD_OBJS) -o $@; \
 	else \
-		$(LD) $(LDFLAGS) $^ -o $@; \
+		$(LD) $(LDFLAGS) build/stage1_ulisp_stdlib.o $(STAGE1_MOD_OBJS) -o $@; \
 	fi
 
 ifeq ($(BOOTSTRAP_IN_MEMORY),1)
@@ -2471,13 +2589,13 @@ build/stage2_%.o: build/stage2_%.s build/stage1-modular
 	fi
 endif
 
-build/stage2-modular: build/stage2_ulisp_stdlib.o $(STAGE2_MOD_OBJS)
+build/stage2-modular: $(STAGE2_MOD_OBJS_SCHED) build/stage2_ulisp_stdlib.o
 	@mkdir -p build
 	@echo "=== [Stage 2 Modular] Linking $@ ==="
 	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
-		env ULISP_GC_PROFILE=compiler ./build/stage1-modular --ld $^ -o $@; \
+		env ULISP_GC_PROFILE=compiler ./build/stage1-modular --ld build/stage2_ulisp_stdlib.o $(STAGE2_MOD_OBJS) -o $@; \
 	else \
-		$(LD) $(LDFLAGS) $^ -o $@; \
+		$(LD) $(LDFLAGS) build/stage2_ulisp_stdlib.o $(STAGE2_MOD_OBJS) -o $@; \
 	fi
 
 ifeq ($(BOOTSTRAP_IN_MEMORY),1)
@@ -2516,13 +2634,13 @@ build/stage3_%.o: build/stage3_%.s build/stage2-modular
 	fi
 endif
 
-build/stage3-modular: build/stage3_ulisp_stdlib.o $(STAGE3_MOD_OBJS)
+build/stage3-modular: $(STAGE3_MOD_OBJS_SCHED) build/stage3_ulisp_stdlib.o
 	@mkdir -p build
 	@echo "=== [Stage 3 Modular] Linking $@ ==="
 	@if [ "$(BOOTSTRAP_HOST_TOOLS)" != "1" ] && { [ "$(USE_BUILTIN_TOOLS)" = "1" ] || [ "$(BOOTSTRAP_PURE)" = "1" ]; }; then \
-		env ULISP_GC_PROFILE=compiler ./build/stage2-modular --ld $^ -o $@; \
+		env ULISP_GC_PROFILE=compiler ./build/stage2-modular --ld build/stage3_ulisp_stdlib.o $(STAGE3_MOD_OBJS) -o $@; \
 	else \
-		$(LD) $(LDFLAGS) $^ -o $@; \
+		$(LD) $(LDFLAGS) build/stage3_ulisp_stdlib.o $(STAGE3_MOD_OBJS) -o $@; \
 	fi
 
 bootstrap_verify_modular:

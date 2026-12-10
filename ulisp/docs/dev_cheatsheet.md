@@ -25,19 +25,25 @@ PYTHONPATH=. python3 -m ilisp <script.scm>
 
 ## 2. モジュール別ビルド依存と所要時間マップ
 
-Issue #1000 の LIR 4 分割後の `MODULAR_MODULES`（[Makefile](../Makefile)）と主要成果物の対応表を示す。
+Issue #1080 による巨大モジュール分割後の `MODULAR_MODULES`（14 モジュール、[Makefile](../Makefile)）と主要成果物の対応表を示す。
 
 | モジュール / 成果物 | 主な対応ソース (`ulisp/`) | ビルド／検証コマンド | 所要時間目安 |
 | --- | --- | --- | --- |
 | `compiler.scm` | `$(PASSES)` 全連結 | `make -C ulisp compiler` | 〜1 秒 |
 | `build/c_driver_runner.scm` | `compiler_passes` + `lir_interpreter` + `C99_FRONTEND_SOURCES` + `driver/c_driver.scm` | `make -C ulisp build/c_driver_runner.scm` | 〜1 秒 |
-| `compiler_base` | `compiler/helpers.scm`, `pass_manager.scm`, `proof_verifier.scm` 等 | `make -C ulisp -j4 bin/ulisp-cc` | — |
-| `frontend_passes` | `frontend/010_*.scm` 〜 `frontend/120_*.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `compiler_base_core` | `compiler/helpers.scm`, `nanopass*.scm`, `sast.scm`, `lir_semantics.scm` 等 | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `compiler_base_proof` | `lib/ulisp/proof/*.scm`, `axiom/**/*.scm`, `proof_verifier.scm`, `pass_manager.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `compiler_base_runtime` | `dataflow.scm`, `eval_in_language.scm`, `workbench/*.scm`, `sbi.scm` 等 | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `frontend_desugar_passes` | `frontend/frontend_lang.scm` 〜 `040_analysis.scm`, `pass_inject_safepoints.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `frontend_opt_passes` | `frontend/050_cp0.scm` 〜 `frontend/120_alias_escape.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_passes` | `lir/lir_lang.scm` 〜 `lir/131_lir_safepoint.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_ssa_passes` | `lir/132a..c_*.scm`, `lir/132_lir_braun_ssa.scm`, `lir/133a_lir_window_dse.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_peep_passes` | `lir/133b_lir_liveness_forward.scm`, `lir/133c_lir_regalloc.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `lir_c99_opt_passes` | `lir/133d_lir_c99_opt.scm`, `lir/133_lir_peephole.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
-| `backend_passes` | `backend/*.scm` (`140a`〜`160`) | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `backend_x86_codegen` | `backend/backend_lang.scm`, `backend/140a`〜`142_backend_x86_freestanding.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `backend_x86_peephole` | `backend/143a`〜`143_backend_x86_peephole.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `backend_x86_elf` | `backend/elf64_builder.scm`, `144a_x86_assembler.scm`, `144_backend_x86_elf.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
+| `backend_multi_tools` | `backend/150_backend_aarch64.scm`, `160_backend_c.scm`, `tools/*.scm` | `make -C ulisp -j4 bin/ulisp-cc` | — |
 | `compiler_driver` | `compiler/driver.scm` | `make -C ulisp -j4 bootstrap_verify_modular` | — |
 | `bin/ulisp-cc` | `$(C_DRIVER_OBJS)`（上記 + `c99_vm` / `c99_frontend` / `c99_driver`） | `make -C ulisp -j4 ulisp-cc` | 数分〜（変更モジュールのみ再コンパイル） |
 | `bin/ulisp-boot` | 3-Stage モジュラー不動点検証済みネイティブバイナリ | `make -C ulisp -j4 bootstrap_verify_modular` | 全再ビルド時 〜20〜30 分（`stage2 == stage3` 検証含む） |

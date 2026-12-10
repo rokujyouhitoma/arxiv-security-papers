@@ -182,12 +182,24 @@
     ((r12b) 'r12) ((r13b) 'r13) ((r14b) 'r14) ((r15b) 'r15)
     (else #f)))
 
+(define (x86-reg8-str->canon64 s)
+  (cond
+    ((string=? s "al") 'rax) ((string=? s "bl") 'rbx)
+    ((string=? s "cl") 'rcx) ((string=? s "dl") 'rdx)
+    ((string=? s "sil") 'rsi) ((string=? s "dil") 'rdi)
+    ((string=? s "bpl") 'rbp) ((string=? s "spl") 'rsp)
+    ((string=? s "r8b") 'r8) ((string=? s "r9b") 'r9)
+    ((string=? s "r10b") 'r10) ((string=? s "r11b") 'r11)
+    ((string=? s "r12b") 'r12) ((string=? s "r13b") 'r13)
+    ((string=? s "r14b") 'r14) ((string=? s "r15b") 'r15)
+    (else #f)))
+
 (define (x86-parse-movzx-lo8 inst)
   (and (pair? inst) (eq? (car inst) '%raw-asm) (string? (cadr inst))
        (let ((p (x86-raw-asm-split-lhs-rhs (cadr inst) "    movzx ")))
          (and p
               (let ((d64 (x86-asm-reg-canon64 (string->symbol (car p))))
-                    (s64 (x86-reg8-canon64 (string->symbol (cdr p)))))
+                    (s64 (x86-reg8-str->canon64 (cdr p))))
                 (and d64 s64 (cons d64 s64)))))))
 
 (define (x86-match-mov-reg64 inst)
@@ -1974,15 +1986,16 @@
                             (and p1-mv
                                  (cond
                                    (p-msx
-                                    (let ((r64 (string->symbol (car p-msx)))
-                                          (rn (string->symbol (cdr p-msx))))
+                                    (let* ((r64 (string->symbol (car p-msx)))
+                                           (rn-str (cdr p-msx))
+                                           (rn (string->symbol rn-str)))
                                       (and (x86-asm-reg64? r64)
                                            (not (eq? r64 'rsp))
                                            (or (and (eq? (x86-reg16-canon64 rn) r64)
                                                     (string-starts-with? (car p1-mv) "word ptr "))
-                                               (and (eq? (x86-reg8-canon64 rn) r64)
+                                               (and (eq? (x86-reg8-str->canon64 rn-str) r64)
                                                     (string-starts-with? (car p1-mv) "byte ptr ")))
-                                           (eq? (string->symbol (cdr p1-mv)) rn)
+                                           (string=? (cdr p1-mv) rn-str)
                                            (not (x86-raw-asm-mentions-reg? (car p1-mv) r64))
                                            (or (x86-asm-reg-dead-next? r64 rest)
                                                (x86-reg-dead-all-paths? r64 '() rest lbl-tails))

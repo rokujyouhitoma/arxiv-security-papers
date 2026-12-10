@@ -162,15 +162,21 @@ rm -f "$ULISP_DIR/build"/stage{1,2,3}_* "$ULISP_DIR/build"/stage{1,2,3}-modular 
 cd "$ULISP_DIR"
 ./bootstrap.sh --pure
 
-# Verify bit-for-bit identical fixed point across ALL 13 outputs (.s, .o, ulisp_stdlib, ELF)
+# Verify bit-for-bit identical fixed point across ALL outputs (.s, .o, ulisp_stdlib, ELF)
 for art in ulisp_stdlib.s ulisp_stdlib.o \
-           compiler_base.s compiler_base.o \
-           frontend_passes.s frontend_passes.o \
+           compiler_base_core.s compiler_base_core.o \
+           compiler_base_proof.s compiler_base_proof.o \
+           compiler_base_runtime.s compiler_base_runtime.o \
+           frontend_desugar_passes.s frontend_desugar_passes.o \
+           frontend_opt_passes.s frontend_opt_passes.o \
            lir_passes.s lir_passes.o \
            lir_ssa_passes.s lir_ssa_passes.o \
            lir_peep_passes.s lir_peep_passes.o \
            lir_c99_opt_passes.s lir_c99_opt_passes.o \
-           backend_passes.s backend_passes.o \
+           backend_x86_codegen.s backend_x86_codegen.o \
+           backend_x86_peephole.s backend_x86_peephole.o \
+           backend_x86_elf.s backend_x86_elf.o \
+           backend_multi_tools.s backend_multi_tools.o \
            compiler_driver.s compiler_driver.o; do
     if ! cmp -s "$ULISP_DIR/build/stage2_${art}" "$ULISP_DIR/build/stage3_${art}"; then
         echo "  [FAIL] Stage 2 and Stage 3 ${art} are not bit-for-bit identical!"

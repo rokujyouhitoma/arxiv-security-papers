@@ -251,7 +251,11 @@ for cc_bin in gcc clang; do
 done
 
 if ls "$ULISP_DIR"/build/stage2_*.s >/dev/null 2>&1 && ls "$ULISP_DIR"/build/stage3_*.s >/dev/null 2>&1; then
-  for mod in compiler_base frontend_passes lir_passes lir_ssa_passes lir_peep_passes lir_c99_opt_passes backend_passes compiler_driver; do
+  for mod in compiler_base_core compiler_base_proof compiler_base_runtime \
+             frontend_desugar_passes frontend_opt_passes \
+             lir_passes lir_ssa_passes lir_peep_passes lir_c99_opt_passes \
+             backend_x86_codegen backend_x86_peephole backend_x86_elf backend_multi_tools \
+             compiler_driver; do
     if [ -f "$ULISP_DIR/build/stage2_${mod}.s" ] && [ -f "$ULISP_DIR/build/stage3_${mod}.s" ]; then
       assert_sha256_equal "Tier 2 ULisp bootstrap stage2 vs stage3 ($mod.s)" \
         "$ULISP_DIR/build/stage2_${mod}.s" "$ULISP_DIR/build/stage3_${mod}.s"
