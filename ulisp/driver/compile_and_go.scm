@@ -261,29 +261,42 @@
 ;;; -----------------------------------------------------------------------
 
 (define (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode fenv)
-  (let* ((ast3 (r7rs-frontend-compile-to-core-anf (list wrapped-expr) fenv))
-         (ast4 (closure-convert ast3))
-         (scheme-lir (generate-lir ast4))
-         (lines-box (vector '()))
-         (prev-sm (car *emit-structured-mode*))
+  (let* ((prev-sm (car *emit-structured-mode*))
          (prev-ext (allow-extern-symbols?))
          (prev-slab (cng-jit-slab-mode?))
+         (prev-dp (car *pipeline-disabled-passes*))
+         (fast-t1? (car *cng-tier1-fast-compile*))
          (use-host? (if (car *cng-host-export-map*) #t #f)))
     (set-car! *emit-structured-mode* #f)
+    (if fast-t1?
+        (set-car! *pipeline-disabled-passes* (cons 'x86-peephole prev-dp)))
     (if use-host?
         (begin
           (set-allow-extern-symbols! #t)
           (set-cng-jit-slab-mode! #t)))
-    (with-emit-line-sink
-      (lambda (line)
-        (if (string? line)
-            (vector-set! lines-box 0 (cons line (vector-ref lines-box 0)))))
-      (lambda ()
-        (emit-x86-64 scheme-lir gc-mode)))
-    (set-allow-extern-symbols! prev-ext)
-    (set-cng-jit-slab-mode! prev-slab)
-    (set-car! *emit-structured-mode* prev-sm)
-    (list scheme-lir (reverse (vector-ref lines-box 0)))))
+    (guard (ex (else
+                (set-allow-extern-symbols! prev-ext)
+                (set-cng-jit-slab-mode! prev-slab)
+                (set-car! *pipeline-disabled-passes* prev-dp)
+                (set-car! *emit-structured-mode* prev-sm)
+                (raise ex)))
+      (let* ((ast3 (if fast-t1?
+                       (anf-all (cp0-optimize (scope-resolve-all (desugar-all (rewrite-top-level (list wrapped-expr))))))
+                       (r7rs-frontend-compile-to-core-anf (list wrapped-expr) fenv)))
+             (ast4 (closure-convert ast3))
+             (scheme-lir (generate-lir ast4))
+             (lines-box (vector '())))
+        (with-emit-line-sink
+          (lambda (line)
+            (if (string? line)
+                (vector-set! lines-box 0 (cons line (vector-ref lines-box 0)))))
+          (lambda ()
+            (emit-x86-64 scheme-lir gc-mode)))
+        (set-allow-extern-symbols! prev-ext)
+        (set-cng-jit-slab-mode! prev-slab)
+        (set-car! *pipeline-disabled-passes* prev-dp)
+        (set-car! *emit-structured-mode* prev-sm)
+        (list scheme-lir (reverse (vector-ref lines-box 0)))))))
 
 (define (%cng-compile-to-asm-lines wrapped-expr gc-mode)
   (%cng-compile-to-asm-lines-with-fenv wrapped-expr gc-mode #f))
@@ -427,6 +440,16 @@
 
 (define (%cng-env-ref idx)
   (vector-ref (car *cng-live-env-vals*) idx))
+
+(define *cng-live-cell-cache* (cons '() '()))
+
+(define (%cng-register-live-cell! cell)
+  (let ((found (assq cell (car *cng-live-cell-cache*))))
+    (if found
+        (cdr found)
+        (let ((idx (%cng-register-live-val! cell)))
+          (set-car! *cng-live-cell-cache* (cons (cons cell idx) (car *cng-live-cell-cache*)))
+          idx))))
 
 (define (%cng-has-live-env-val? env-alist)
   (and (list? env-alist)
@@ -1007,6 +1030,7 @@
 ;;; -----------------------------------------------------------------------
 
 (define *cng-tier1-arg-buf* (cons #f '()))
+(define *cng-tier1-fast-compile* (cons #f '()))
 
 (define (%cng-ensure-tier1-arg-buf!)
   (or (car *cng-tier1-arg-buf*)
@@ -1028,7 +1052,115 @@
 (define (%cng-tier1-sym-append idx)
   (string->symbol (string-append "__t1_arg" (number->string idx))))
 
-(define (%cng-promote-vm-proto! session proto)
+(define (%cng-ast-size-bounded expr limit)
+  (let walk ((x expr) (cnt 0))
+    (cond
+      ((> cnt limit) cnt)
+      ((pair? x)
+       (let ((c1 (walk (car x) (+ cnt 1))))
+         (if (> c1 limit)
+             c1
+             (walk (cdr x) c1))))
+      (else cnt))))
+
+(define (%cng-merge-gvars dst extra)
+  (let loop ((xs extra) (acc dst))
+    (if (null? xs)
+        acc
+        (let ((g (car xs)))
+          (loop (cdr xs) (if (memq g acc) acc (cons g acc)))))))
+
+(define (%cng-build-gvar-binds gvar-syms glob-env)
+  (if (null? gvar-syms)
+      '()
+      (if (or (not glob-env) (> (length gvar-syms) 12))
+          #f
+          (let loop ((gs gvar-syms) (acc '()))
+            (if (null? gs)
+                acc
+                (let* ((g (car gs))
+                       (cell (%r7rs-env-find-cell glob-env g)))
+                  (if (not (pair? cell))
+                      #f
+                      (let ((idx (%cng-register-live-cell! cell)))
+                        (loop (cdr gs)
+                              (cons (list g (list 'cdr (list '%cng-env-ref idx)))
+                                    acc))))))))))
+
+(define (%cng-collect-tier1-closure fname params body callees allocs? has-loop? gvars glob-env)
+  (let ((max-nodes (if has-loop? 300 180))
+        (max-fns (if has-loop? 8 6)))
+    (if (null? callees)
+        (let ((sz (%cng-ast-size-bounded body max-nodes)))
+          (if (or (and (not has-loop?) (< sz 6)) (> sz max-nodes))
+              #f
+              (let ((gvar-binds (%cng-build-gvar-binds gvars glob-env)))
+                (if (not gvar-binds)
+                    #f
+                    (list allocs? (list (list fname (list 'lambda params body))) gvar-binds)))))
+        (if (not glob-env)
+            #f
+            (let ((init-nodes (%cng-ast-size-bounded body max-nodes)))
+              (if (> init-nodes max-nodes)
+                  #f
+                  (let bfs ((work callees)
+                            (seen (list fname))
+                            (bindings (list (list fname (list 'lambda params body))))
+                            (fn-count 1)
+                            (node-count init-nodes)
+                            (any-allocs? allocs?)
+                            (all-gvars gvars))
+                    (cond
+                      ((null? work)
+                       (let ((gvar-binds (%cng-build-gvar-binds all-gvars glob-env)))
+                         (if (not gvar-binds)
+                             #f
+                             (list any-allocs? bindings gvar-binds))))
+                      ((memq (car work) seen)
+                       (bfs (cdr work) seen bindings fn-count node-count any-allocs? all-gvars))
+                      ((>= fn-count max-fns) #f)
+                      (else
+                       (let* ((c (car work))
+                              (cell (%r7rs-env-find-cell glob-env c))
+                              (val (if (pair? cell) (cdr cell) #f)))
+                         (if (not (and (pair? cell)
+                                       (vm-closure? val)
+                                       (null? (vm-closure-env val))))
+                             #f
+                             (let* ((cproto (vm-closure-proto val))
+                                    (cmeta (vm-proto-tier1-meta cproto)))
+                               (if (not (and (pair? cmeta)
+                                             (pair? (cdr cmeta))
+                                             (pair? (cddr cmeta))
+                                             (pair? (cdddr cmeta))
+                                             (eq? (car cmeta) c)))
+                                   #f
+                                   (let* ((cparams (cadr cmeta))
+                                          (cbody (caddr cmeta))
+                                          (ccallees (cadddr cmeta))
+                                          (calloc? (if (pair? (cddddr cmeta)) (car (cddddr cmeta)) #f))
+                                          (cgvars (let ((t (if (pair? (cddddr cmeta)) (cddr (cddddr cmeta)) '())))
+                                                    (if (pair? t) (car t) '())))
+                                          (next-gvars (%cng-merge-gvars all-gvars cgvars))
+                                          (next-nodes (+ node-count (%cng-ast-size-bounded cbody (- max-nodes node-count)))))
+                                     (if (or (> next-nodes max-nodes) (> (length next-gvars) 12))
+                                         #f
+                                         (bfs (append ccallees (cdr work))
+                                              (cons c seen)
+                                              (cons (list c (list 'lambda cparams cbody)) bindings)
+                                              (+ fn-count 1)
+                                              next-nodes
+                                              (or any-allocs? calloc?)
+                                              next-gvars))))))))))))))))
+
+(define (%cng-finish-tier1-alloc! slab-r12-ptr hcur-addr hend-addr)
+  (let* ((nr12 (%raw-load slab-r12-ptr 0))
+         (nr12-addr (%to-fixnum nr12)))
+    (if (and (>= nr12-addr hcur-addr) (<= nr12-addr hend-addr))
+        (let ((rem (bitwise-and nr12-addr 7)))
+          (%set-heap-ptr! (if (= rem 0) nr12 (%ptr-add nr12 (- 8 rem))))))))
+
+(define (%cng-promote-vm-proto! session proto glob-env)
   (let ((meta (if (and (vector? proto)
                        (= (vector-length proto) 13)
                        (eq? (vector-ref proto 0) '%vm-proto))
@@ -1049,50 +1181,110 @@
                     'tier1-disabled
                     (let* ((fname (car meta))
                            (params (cadr meta))
+                           (arity (length params))
                            (body (caddr meta))
-                           (arg-buf-addr (%to-fixnum arg-buf-ptr))
-                           (tmp-syms
-                            (let loop ((ps params) (i 0) (acc '()))
-                              (if (null? ps)
-                                  (reverse acc)
-                                  (loop (cdr ps) (+ i 1) (cons (%cng-tier1-sym-append i) acc)))))
-                           (load-binds
-                            (let loop ((ts tmp-syms) (i 0) (acc '()))
-                              (if (null? ts)
-                                  (reverse acc)
-                                  (loop (cdr ts)
-                                        (+ i 1)
-                                        (cons (list (car ts)
-                                                    (list '%raw-load
-                                                          (list '%ptr-add 0 arg-buf-addr)
-                                                          (* i 8)))
-                                              acc)))))
-                           (core-expr
-                            (list 'letrec (list (list fname (list 'lambda params body)))
-                                  (cons fname tmp-syms)))
-                           (wrapped-expr
-                            (if (null? load-binds)
-                                core-expr
-                                (list 'let load-binds core-expr)))
-                           (compiled
-                            (guard (ex (else (list '%cng-error ex)))
-                              (%cng-compile-native-slab-with-fenv
-                               wrapped-expr
-                               '()
-                               (%cng-session-fenv session)))))
-                      (if (or (not (pair? compiled))
-                              (not (eq? (car compiled) '%cng-native-compiled)))
+                           (callees (if (pair? (cdddr meta)) (cadddr meta) '()))
+                           (allocs? (if (pair? (cddddr meta)) (car (cddddr meta)) #f))
+                           (has-loop? (if (and (pair? (cddddr meta))
+                                               (pair? (cdr (cddddr meta))))
+                                          (cadr (cddddr meta))
+                                          #f))
+                           (gvars (let ((t (if (pair? (cddddr meta)) (cddr (cddddr meta)) '())))
+                                    (if (pair? t) (car t) '())))
+                           (closure-res
+                            (if (and (>= arity 0) (<= arity 8))
+                                (%cng-collect-tier1-closure fname params body callees allocs? has-loop? gvars glob-env)
+                                #f)))
+                      (if (not closure-res)
                           'tier1-disabled
-                          (let ((code-len (bytevector-length (list-ref compiled 4))))
-                            (set-car! (%cng-session-misses-box session)
-                                      (+ (car (%cng-session-misses-box session)) 1))
-                            (set-car! (%cng-session-bytes-box session)
-                                      (+ (car (%cng-session-bytes-box session)) code-len))
-                            (%cng-cache-insert! session (list '%tier1-proto proto) compiled)
-                            (lambda (stack arg-base argc)
-                              (let copy ((i 0))
-                                (if (< i argc)
-                                    (begin
-                                      (%raw-store! arg-buf-ptr (* i 8) (vector-ref stack (+ arg-base i)))
-                                      (copy (+ i 1)))))
-                              (%cng-exec-native-slab! session compiled))))))))))))
+                          (let* ((any-allocs? (car closure-res))
+                                 (closure-bindings (cadr closure-res))
+                                 (gvar-binds (caddr closure-res))
+                                 (arg-buf-addr (%to-fixnum arg-buf-ptr))
+                                 (tmp-syms
+                                  (let loop ((ps params) (i 0) (acc '()))
+                                    (if (null? ps)
+                                        (reverse acc)
+                                        (loop (cdr ps) (+ i 1) (cons (%cng-tier1-sym-append i) acc)))))
+                                 (load-binds
+                                  (let loop ((ts tmp-syms) (i 0) (acc '()))
+                                    (if (null? ts)
+                                        (reverse acc)
+                                        (loop (cdr ts)
+                                              (+ i 1)
+                                              (cons (list (car ts)
+                                                          (list '%raw-load
+                                                                (list '%ptr-add 0 arg-buf-addr)
+                                                                (* i 8)))
+                                                    acc)))))
+                                 (core-expr
+                                  (list 'letrec closure-bindings
+                                        (cons fname tmp-syms)))
+                                 (core-plus-gvars
+                                  (if (null? gvar-binds)
+                                      core-expr
+                                      (list 'let gvar-binds core-expr)))
+                                 (wrapped-expr
+                                  (if (null? load-binds)
+                                      core-plus-gvars
+                                      (list 'let load-binds core-plus-gvars)))
+                                 (compiled
+                                  (let ((prev-fast (car *cng-tier1-fast-compile*)))
+                                    (set-car! *cng-tier1-fast-compile* #t)
+                                    (guard (ex (else
+                                                (set-car! *cng-tier1-fast-compile* prev-fast)
+                                                (list '%cng-error ex)))
+                                      (let ((res (%cng-compile-native-slab-with-fenv
+                                                  wrapped-expr
+                                                  '()
+                                                  (%cng-session-fenv session))))
+                                        (set-car! *cng-tier1-fast-compile* prev-fast)
+                                        res)))))
+                            (if (or (not (pair? compiled))
+                                    (not (eq? (car compiled) '%cng-native-compiled)))
+                                'tier1-disabled
+                                (let* ((code-len (bytevector-length (list-ref compiled 4)))
+                                       (slab-ptr (list-ref compiled 1))
+                                       (entry-off (list-ref compiled 3))
+                                       (heap-limit-off (list-ref compiled 5))
+                                       (final-r12-off (list-ref compiled 6))
+                                       (entry-ptr (%ptr-add slab-ptr entry-off))
+                                       (hooks (car *cng-host-heap-hooks*))
+                                       (use-hooks? (pair? hooks)))
+                                  (if (and any-allocs?
+                                           (not use-hooks?)
+                                           (not (and (integer? heap-limit-off)
+                                                     (integer? final-r12-off))))
+                                      'tier1-disabled
+                                      (let* ((hs (if (or use-hooks? any-allocs?)
+                                                     #f
+                                                     (%cng-session-ensure-heap! session)))
+                                             (heap-cur (if hs (list-ref hs 1) 0))
+                                             (heap-end (if hs (list-ref hs 2) 0))
+                                             (hlim-ptr (if any-allocs? (%get-heap-limit-ptr) 0))
+                                             (slab-hlim-ptr (if (integer? heap-limit-off) (%ptr-add slab-ptr heap-limit-off) 0))
+                                             (slab-r12-ptr (if (integer? final-r12-off) (%ptr-add slab-ptr final-r12-off) 0)))
+                                        (if (and (not use-hooks?) (not any-allocs?) (integer? heap-limit-off) hs)
+                                            (%raw-store! slab-hlim-ptr 0 heap-end))
+                                        (if (pair? callees)
+                                            (vm-tier1-register-transitive-proto! proto))
+                                        (set-car! (%cng-session-misses-box session)
+                                                  (+ (car (%cng-session-misses-box session)) 1))
+                                        (set-car! (%cng-session-bytes-box session)
+                                                  (+ (car (%cng-session-bytes-box session)) code-len))
+                                        (%cng-cache-insert! session (list '%tier1-proto proto) compiled)
+                                        (cond
+                                          (use-hooks?
+                                           (lambda (stack arg-base argc)
+                                             (if (or (< argc 0) (> argc 8))
+                                                 (error "ulisp-jit: tier1 argc out of bounds (CWE-787)" argc))
+                                             (let copy ((i 0))
+                                               (if (< i argc)
+                                                   (begin
+                                                     (%raw-store! arg-buf-ptr (* i 8) (vector-ref stack (+ arg-base i)))
+                                                     (copy (+ i 1)))))
+                                             (%cng-exec-native-slab! session compiled)))
+                                          (any-allocs?
+                                           (vector entry-ptr hlim-ptr arg-buf-ptr slab-hlim-ptr slab-r12-ptr))
+                                          (else
+                                           (vector entry-ptr heap-cur arg-buf-ptr #f #f)))))))))))))))))

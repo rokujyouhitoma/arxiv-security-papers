@@ -276,6 +276,133 @@ if ! "$ULISP_DIR/bin/ulisp-vm" --load-ubc "$UBC_BAD_OP" > "$TEST_TMP/bad3.out" 2
 fi
 assert_true ".ubc tamper rejected on invalid opcode via verify-bytecode-proto" "$bad_op_rejected"
 
+echo "--- Group 11: Tiered JIT External Symbol & Pure Named-Let Promotion (Issue #1078) ---"
+TIER1_SRC="$TEST_TMP/tier1_cov.scm"
+TIER1_ERR="$TEST_TMP/tier1_err.log"
+cat << 'EOF' > "$TIER1_SRC"
+(define (hot-tier1-fn xs target s)
+  (let loop ((cur xs) (idx 0) (acc 0))
+    (if (null? cur)
+        (if (and (equal? target (cadddr xs))
+                 (assq 'b '((a . 1) (b . 2)))
+                 (pair? (memq 'y '(x y z)))
+                 (string=? s "kv")
+                 (= (length xs) 4)
+                 (eqv? (caddr xs) 3))
+            acc
+            -1)
+        (loop (cdr cur) (+ idx 1) (+ acc (car cur))))))
+
+(let lp ((k 0) (res 0))
+  (if (= k 80)
+      res
+      (let ((tmp (list 1 2 3 (+ 4 0))))
+        (lp (+ k 1) (hot-tier1-fn tmp 4 "kv")))))
+EOF
+
+tier1_ok=0
+tier1_stats_ok=0
+TIER1_OUT="$("$ULISP_DIR/bin/ulisp-jit" --mode=tiered --stats -p "$TIER1_SRC" 2> "$TIER1_ERR" || true)"
+if [ "$TIER1_OUT" = "10" ] && ! grep -q "Unbound Symbol" "$TIER1_ERR"; then
+    tier1_ok=1
+fi
+if grep -qE "promotions=[1-9][0-9]* dispatches=[1-9][0-9]*" "$TIER1_ERR"; then
+    tier1_stats_ok=1
+fi
+assert_true "bin/ulisp-jit --mode=tiered resolves equal?/memq/assq/named-let with 0 Unbound Symbol errors" "$tier1_ok"
+assert_true "bin/ulisp-jit --mode=tiered reports promotions>=1 and dispatches>=1" "$tier1_stats_ok"
+
+tier1_gc_ok=0
+TIER1_GC_OUT="$(ULISP_GC_PROFILE=standard "$ULISP_DIR/bin/ulisp-jit" --mode=tiered -p "$TIER1_SRC" 2> "$TEST_TMP/tier1_gc_err.log" || true)"
+if [ "$TIER1_GC_OUT" = "10" ] && ! grep -q "Unbound Symbol" "$TEST_TMP/tier1_gc_err.log"; then
+    tier1_gc_ok=1
+fi
+assert_true "bin/ulisp-jit --mode=tiered survives ULISP_GC_PROFILE=standard (4MB nursery) under host allocation stress" "$tier1_gc_ok"
+
+TIER1_TRANS_SRC="$TEST_TMP/tier1_trans.scm"
+cat <<'EOF' > "$TIER1_TRANS_SRC"
+(define (pure-leaf a b)
+  (if (even? a) (+ a b) (- a b)))
+
+(define (pure-caller x y)
+  (if (positive? x)
+      (+ (pure-leaf x y) (pure-leaf (+ x 1) y))
+      0))
+
+(define first-sum
+  (let lp ((k 0) (acc 0))
+    (if (= k 60)
+        acc
+        (lp (+ k 1) (+ acc (pure-caller 4 1))))))
+
+(set! pure-leaf (lambda (a b) (+ (* a b) 10)))
+
+(define second-val (pure-caller 4 1))
+(+ first-sum second-val)
+EOF
+
+tier1_trans_ok=0
+TIER1_TRANS_OUT="$("$ULISP_DIR/bin/ulisp-jit" --mode=tiered --stats -p "$TIER1_TRANS_SRC" 2> "$TEST_TMP/tier1_trans_err.log" || true)"
+if [ "$TIER1_TRANS_OUT" = "569" ] && \
+   ! grep -q "Unbound Symbol" "$TEST_TMP/tier1_trans_err.log" && \
+   grep -qE "promotions=[1-9][0-9]* dispatches=[1-9][0-9]*" "$TEST_TMP/tier1_trans_err.log"; then
+    tier1_trans_ok=1
+fi
+assert_true "bin/ulisp-jit --mode=tiered promotes transitive pure callees and invalidates on set!" "$tier1_trans_ok"
+
+TIER1_ALLOC_SRC="$TEST_TMP/tier1_alloc_gc.scm"
+cat <<'EOF' > "$TIER1_ALLOC_SRC"
+(define (make-pair-chain n)
+  (let loop ((i 0) (acc '()))
+    (if (= i n)
+        (car (car acc))
+        (loop (+ i 1) (cons (list i (+ i 1)) acc)))))
+
+(let outer ((k 0) (sum 0))
+  (if (= k 400)
+      sum
+      (outer (+ k 1) (+ sum (make-pair-chain 700)))))
+EOF
+
+tier1_alloc_gc_ok=0
+TIER1_ALLOC_OUT="$(ULISP_GC_PROFILE=standard "$ULISP_DIR/bin/ulisp-jit" --mode=tiered --tier1-threshold=16 --stats -p "$TIER1_ALLOC_SRC" 2> "$TEST_TMP/tier1_alloc_err.log" || true)"
+if [ "$TIER1_ALLOC_OUT" = "279600" ] && \
+   ! grep -q "Unbound Symbol" "$TEST_TMP/tier1_alloc_err.log" && \
+   grep -qE "promotions=[1-9][0-9]* dispatches=[1-9][0-9]*" "$TEST_TMP/tier1_alloc_err.log"; then
+    tier1_alloc_gc_ok=1
+fi
+assert_true "bin/ulisp-jit --mode=tiered allocating cons/list survives 4MB nursery GC (>19MB allocs)" "$tier1_alloc_gc_ok"
+
+TIER1_GVAR_SRC="$TEST_TMP/tier1_gvar_sym.scm"
+cat <<'EOF' > "$TIER1_GVAR_SRC"
+(define *gbox* (cons 10 '()))
+(define *gmult* 2)
+
+(define (use-gvar-and-sym sym)
+  (+ (* (car *gbox*) *gmult*)
+     (string-length (symbol->string sym))))
+
+(define p1
+  (let lp ((k 0) (acc 0))
+    (if (= k 50)
+        acc
+        (lp (+ k 1) (+ acc (use-gvar-and-sym 'alpha))))))
+
+(set-car! *gbox* 20)
+(set! *gmult* 3)
+(define p2 (use-gvar-and-sym 'beta))
+(+ p1 p2)
+EOF
+
+tier1_gvar_ok=0
+TIER1_GVAR_OUT="$("$ULISP_DIR/bin/ulisp-jit" --mode=tiered --tier1-threshold=16 --stats -p "$TIER1_GVAR_SRC" 2> "$TEST_TMP/tier1_gvar_err.log" || true)"
+if [ "$TIER1_GVAR_OUT" = "1314" ] && \
+   ! grep -q "Unbound Symbol" "$TEST_TMP/tier1_gvar_err.log" && \
+   grep -qE "promotions=[1-9][0-9]* dispatches=[1-9][0-9]*" "$TEST_TMP/tier1_gvar_err.log"; then
+    tier1_gvar_ok=1
+fi
+assert_true "bin/ulisp-jit --mode=tiered promotes global reads + symbol->string with live updates" "$tier1_gvar_ok"
+
 # Cleanup temporary test files
 rm -rf "$TEST_TMP"
 

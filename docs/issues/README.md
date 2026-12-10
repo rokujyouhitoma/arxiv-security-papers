@@ -10,13 +10,13 @@
 | **1022** | Gauche 0.9.15 Phase G0 ベースライン確立・`ulisp-cc` ギャップ実測および Phase G1 統合計画 | Feature | New | [1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md](1022-gauche-0915-phase-g0-baseline-and-ulisp-cc-gap-measurement.md) |
 | **1066** | R6RS `syntax-case` / 手続き的マクロ基盤の実装 ＆ 処理系標準構文としての `define-macro` サポート | Feature | New | [1066-implement-r6rs-syntax-case-and-native-define-macro.md](1066-implement-r6rs-syntax-case-and-native-define-macro.md) |
 | **1077** | `bin/ulisp-cng` によるインメモリ一括 CNG コンパイル ＆ 常駐バッチ実行での Stage 1 高速化（Gauche 撃破） | Feature | New | [1077-implement-whole-module-cng-batch-bootstrap-to-beat-gauche.md](1077-implement-whole-module-cng-batch-bootstrap-to-beat-gauche.md) |
-| **1078** | `bin/ulisp-jit --mode=tiered` の Tier-1 ネイティブ昇格適用拡大 ＆ ブートストラップワーカー共有 | Feature | New | [1078-expand-tiered-jit-promotion-coverage-for-bootstrap-compiler.md](1078-expand-tiered-jit-promotion-coverage-for-bootstrap-compiler.md) |
 | **1080** | 巨大 3 コンパイラモジュール分割 ＆ 並列 Stage 1 クリティカルパス最適化 | Feature | New | [1080-split-heavy-compiler-modules-for-parallel-stage1-balance.md](1080-split-heavy-compiler-modules-for-parallel-stage1-balance.md) |
 
 ## 2. 完了・クローズ済み Issue 一覧 (Closed Issues)
 
 | Issue ID | タイトル | 種別 | 完了日 | 詳細リンク |
 | :---: | --- | :--- | :---: | :---: |
+| **1078** | `bin/ulisp-jit --mode=tiered` の Tier-1 ネイティブ昇格適用拡大 ＆ ブートストラップワーカー共有（`Unbound Symbol: equal?` 0 件・4 MB Nursery `cons`/`list`/グローバル参照・`lib/list.scm` **`5.65s`–`5.72s` < Gauche `5.83s`**・3 段階 `--with-ulisp-jit` **`13:03.43`–`13:42.54`**・`stage2 == stage3` ELF 完全一致・27/27 diagnostics＋923/923×4 R7RS） | Feature | 2026-12-10 | [1078-expand-tiered-jit-promotion-coverage-for-bootstrap-compiler.md](closed/1078-expand-tiered-jit-promotion-coverage-for-bootstrap-compiler.md) |
 | **1079** | `bin/ulisp-vm` バイトコード実行エンジン高速化（専用命令 32..63・直接ループ／`for-each`/`map` インライン化・`LSET0-POP`・`.ubc` キャッシュ、`lib/list.scm` `11.46s` [`2.45x`]・3 段階 `--with-ulisp-vm` **`17:15.62` [`3.58x`]**・`stage2 == stage3` ELF 完全一致） | Feature | 2026-12-10 | [1079-optimize-ulisp-bytecode-vm-dispatch-superinstructions-and-cache.md](closed/1079-optimize-ulisp-bytecode-vm-dispatch-superinstructions-and-cache.md) |
 | **1076** | `bin/ulisp-vm` セルフホスト Stage 1 完走に向けたインライン GC 回収・ライトバリア・VM レキシカルスロット回収 ＆ メモリ上限最適化（`--with-ulisp-vm` 3 段階不動点検証 `1:01:46` 完走・`stage2 == stage3` ELF 一致・MaxRSS 2.59 GB・4 MB Nursery 回帰・全 923 R7RS＋Pure-AOT 全 PASS） | Bug / Perf | 2026-12-09 | [1076-enable-gc-reclamation-for-ulisp-vm-full-stage1-bootstrap.md](closed/1076-enable-gc-reclamation-for-ulisp-vm-full-stage1-bootstrap.md) |
 | **1072** | `bootstrap.sh` / `Makefile` への ULisp インタプリタ群ブートストラップ経路（`--with-ulisp-vm` / `--with-ulisp-jit` / `--with-ulisp-cng`）追加（`--with-ulisp-*`・`test_bootstrap_diagnostics` 17/17・`--with-ulisp-vm` 3 段階不動点検証完走・#1076 完了） | Feature | 2026-12-09 | [1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md](closed/1072-add-ulisp-interpreter-bootstrap-modes-in-makefile.md) |

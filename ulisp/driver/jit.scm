@@ -926,7 +926,8 @@
             port-read-u8 port-peek-u8 port-char-ready? port-u8-ready?
             port-read-bytevector port-read-bytevector! port-open?
             string->number-core %number? %complex? %real? %rational? %integer?
-            %exact? %inexact? %exact-integer? %eqv? %eval-equal?
+            %exact? %inexact? %exact-integer? %eqv? %eval-equal? equal?
+            cadddr cddddr caaar caadr cadar cdaar cdadr cddar list? symbol->string
             bytevector-copy-range bytevector-copy-range! bytevector-append2
             string-copy-range string-copy-range! string-fill-range!
             vector-copy-range vector-copy-range! make-vector-fill make-bytevector-fill
@@ -1165,6 +1166,13 @@
   (cond
     ((not (pair? x)) #f)
     ((eq? (car x) 'quote) #f)
+    ((and (eq? (car x) 'case) (pair? (cdr x)))
+     (or (%tiered-uses-dynamic-macro? (cadr x) glob-env)
+         (let cloop ((cs (cddr x)))
+           (and (pair? cs)
+                (or (and (pair? (car cs))
+                         (%tiered-uses-dynamic-macro? (cdar cs) glob-env))
+                    (cloop (cdr cs)))))))
     ((memq (car x) '(define-syntax let-syntax letrec-syntax syntax-rules define-record-type
                       delay delay-force with-exception-handler raise raise-continuable
                       guard rationalize call/cc call-with-current-continuation))
@@ -1184,11 +1192,12 @@
      (or (%tiered-uses-dynamic-macro? (car x) glob-env)
          (%tiered-uses-dynamic-macro? (cdr x) glob-env)))))
 
-(define (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold)
+(define (run-tiered-jit-execute-ubc load-ubc forms print-result? show-stats? fuel-limit tier1-threshold)
   (set-car! *cng-native-exec-enabled* #t)
   (register-core-anf-trace-hook! #f)
   (vm-tier1-reset-stats!)
   (set-car! *vm-tier1-threshold* tier1-threshold)
+  (set-car! *vm-tier1-track-stats* (if show-stats? #t #f))
   (let* ((sess-box (cons #f '()))
          (ensure-sess
           (lambda ()
@@ -1198,51 +1207,66 @@
                   (let ((s (cng-make-session)))
                     (set-car! sess-box s)
                     s)))))
-         (promoter
-          (lambda (proto)
-            (%cng-promote-vm-proto! (ensure-sess) proto)))
          (vm-fuel (if (eq? fuel-limit 'default) *vm-default-fuel* fuel-limit))
          (glob-env (%vm-make-global-env))
+         (promoter
+          (lambda (proto)
+            (%cng-promote-vm-proto! (ensure-sess) proto glob-env)))
+         (ubc-entries
+          (if load-ubc
+              (guard (ex (else
+                          (cli-stderr-line "ulisp-jit: .ubc verification failed (CWE-502/CWE-829)")
+                          (exit 1)))
+                (%vm-load-ubc-entries load-ubc))
+              #f))
          (flat (%tiered-flatten-begins forms)))
     (set-car! *vm-tier1-promoter* promoter)
-    (%eval-set-foreign-apply-hook!
-     (lambda (proc args)
-       (if (vm-closure? proc)
-           (vm-apply-closure proc args glob-env (cons vm-fuel '()))
-           (error "ulisp-jit: not a procedure" proc))))
     (let ((eval-res
            (guard (ex (else
                        (%eval-set-foreign-apply-hook! #f)
                        (set-car! *vm-tier1-promoter* #f)
+                       (set-car! *vm-tier1-track-stats* #f)
                        (if (car sess-box) (cng-close-session! (car sess-box)))
                        (cng-free-tier1-arg-buf!)
                        (raise ex)))
-             (let loop ((fs flat) (last-val (if #f #f)))
-               (if (null? fs)
-                   last-val
-                   (let ((f (car fs)))
-                     (if (and (pair? f) (eq? (car f) 'begin))
-                         (loop (append (%tiered-flatten-begins (cdr f)) (cdr fs)) last-val)
-                         (let* ((use-eval? (%tiered-uses-dynamic-macro? f glob-env))
-                                (compiled (if use-eval?
-                                              '(%vm-compile-fallback dynamic)
-                                              (guard (cex (else (list '%vm-compile-fallback cex)))
-                                                (list '%vm-compiled (vm-compile-form f glob-env))))))
-                           (let ((v (if (and (not use-eval?) (eq? (car compiled) '%vm-compiled))
-                                        (vm-run (cadr compiled) glob-env vm-fuel)
-                                        (eval f glob-env))))
-                             (loop (cdr fs) v))))))))))
+             (let ((ubc-res (if ubc-entries
+                                (%vm-exec-ubc-entries! ubc-entries glob-env vm-fuel #f)
+                                (if #f #f))))
+               (if (null? flat)
+                   ubc-res
+                   (begin
+                     (%eval-set-foreign-apply-hook!
+                      (lambda (proc args)
+                        (if (vm-closure? proc)
+                            (vm-apply-closure proc args glob-env (cons vm-fuel '()))
+                            (error "ulisp-jit: not a procedure" proc))))
+                     (let loop ((fs flat) (last-val ubc-res))
+                       (if (null? fs)
+                           last-val
+                           (let ((f (car fs)))
+                             (if (and (pair? f) (eq? (car f) 'begin))
+                                 (loop (append (%tiered-flatten-begins (cdr f)) (cdr fs)) last-val)
+                                 (let* ((use-eval? (%tiered-uses-dynamic-macro? f glob-env))
+                                        (compiled (if use-eval?
+                                                      '(%vm-compile-fallback dynamic)
+                                                      (guard (cex (else (list '%vm-compile-fallback cex)))
+                                                        (list '%vm-compiled (vm-compile-form f glob-env))))))
+                                   (let ((v (if (and (not use-eval?) (eq? (car compiled) '%vm-compiled))
+                                                (vm-run (cadr compiled) glob-env vm-fuel)
+                                                (eval f glob-env))))
+                                     (loop (cdr fs) v)))))))))))))
       (%eval-set-foreign-apply-hook! #f)
       (set-car! *vm-tier1-promoter* #f)
+      (set-car! *vm-tier1-track-stats* #f)
       (let* ((sess (car sess-box))
              (stats (if sess (cng-session-stats sess) #f))
              (code-bytes (if stats (cdr (assq 'total-code-bytes stats)) 0)))
-        (if sess (cng-close-session! sess))
-        (cng-free-tier1-arg-buf!)
         (if print-result?
             (begin
               (write eval-res)
               (newline)))
+        (if sess (cng-close-session! sess))
+        (cng-free-tier1-arg-buf!)
         (if show-stats?
             (let ((ep (current-error-port)))
               (display " [Tiered JIT Stats] promotions=" ep)
@@ -1256,6 +1280,9 @@
         (flush-output-port)
         0))))
 
+(define (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold)
+  (run-tiered-jit-execute-ubc #f forms print-result? show-stats? fuel-limit tier1-threshold))
+
 (define (main)
   (let* ((argv (command-line))
          (parsed (cli-parse-interpreter-args argv 'unified (cli-default-unified-mode argv)))
@@ -1267,6 +1294,8 @@
          (fuel-limit (cli-opts-fuel-limit parsed))
          (tier1-threshold (cli-opts-tier1-threshold parsed))
          (max-stack (cli-opts-max-stack parsed))
+         (emit-ubc (cli-opts-emit-ubc parsed))
+         (load-ubc (cli-opts-load-ubc parsed))
          (ssot-fuel (if (eq? fuel-limit 'default) #f fuel-limit)))
     (cond
       ((eq? input-mode 'help)
@@ -1296,22 +1325,37 @@
                     (let ((fs (read-all-forms-from-port p)))
                       (close-port p)
                       fs)))
+                 (load-ubc '())
                  (else
                   (read-all-forms-from-port (current-input-port)))))
               (forms (append action-forms main-forms)))
-         (if (null? forms)
-             (begin
-               (if show-stats?
-                   (cli-stderr-line "ulisp-jit: No input expressions provided."))
-               0)
-             (if (is-compile-request? forms)
-                 (run-aot-compile forms)
-                 (cond
-                   ((eq? exec-mode 'cng) (run-cng-execute forms print-result? show-stats?))
-                   ((eq? exec-mode 'cng-pure) (run-cng-execute-opts forms print-result? show-stats? #t))
-                   ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms print-result? show-stats? ssot-fuel))
-                   ((eq? exec-mode 'tiered) (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold))
-                   (else (run-trace-jit-execute forms print-result? show-stats? ssot-fuel))))))))))
+         (cond
+           (emit-ubc
+            (if (null? forms)
+                (begin
+                  (cli-stderr-line "ulisp-jit: --emit-ubc requires non-empty input forms")
+                  (exit 1)))
+            (%vm-emit-ubc! forms emit-ubc (%vm-make-global-env))
+            (if show-stats?
+                (let ((ep (current-error-port)))
+                  (display " [Tiered JIT Stats] emitted ubc cache\n" ep)
+                  (flush-output-port ep)))
+            0)
+           (load-ubc
+            (run-tiered-jit-execute-ubc load-ubc forms print-result? show-stats? fuel-limit tier1-threshold))
+           ((null? forms)
+            (if show-stats?
+                (cli-stderr-line "ulisp-jit: No input expressions provided."))
+            0)
+           ((is-compile-request? forms)
+            (run-aot-compile forms))
+           (else
+            (cond
+              ((eq? exec-mode 'cng) (run-cng-execute forms print-result? show-stats?))
+              ((eq? exec-mode 'cng-pure) (run-cng-execute-opts forms print-result? show-stats? #t))
+              ((eq? exec-mode 'eval) (run-eval-no-jit-execute forms print-result? show-stats? ssot-fuel))
+              ((eq? exec-mode 'tiered) (run-tiered-jit-execute forms print-result? show-stats? fuel-limit tier1-threshold))
+              (else (run-trace-jit-execute forms print-result? show-stats? ssot-fuel))))))))))
 
 (main)
 

@@ -654,7 +654,7 @@ if [ "${BOOTSTRAP_MODULAR:-0}" = "1" ]; then
     elif [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
         prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
-        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
+        STAGE1_COMPILE_CMD="env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB=${ULISP_COMPILER_ARENA_MB:-128} ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited $ULISP_DIR/bin/ulisp-jit --mode=tiered --tier1-threshold=8192 --max-stack 524288 --fuel unlimited $BUILD_DIR/compiler_r7rs_expanded.scm"
         STAGE1_HOST_LABEL="ULisp JIT"
     elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
         ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
@@ -777,8 +777,8 @@ elif [ "${BOOTSTRAP_WITH_ULISP_VM:-0}" = "1" ]; then
 elif [ "${BOOTSTRAP_WITH_ULISP_JIT:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"
     prepare_ulisp_expanded_compiler "$ULISP_DIR/bin/ulisp-jit"
-    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp JIT ($ULISP_DIR/bin/ulisp-jit)..."
-    run_stage "Stage 1 (ULisp JIT)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
+    echo "[1/3] Stage 1: Compiling $BOOTSTRAP_TARGET_NAME using ULisp JIT --mode=tiered ($ULISP_DIR/bin/ulisp-jit)..."
+    run_stage "Stage 1 (ULisp JIT)" "$STAGE1_ASM" env ULISP_GC_PROFILE=compiler ULISP_COMPILER_ARENA_MB="${ULISP_COMPILER_ARENA_MB:-128}" ULISP_CNG_PROFILE=bootstrap ULISP_VM_MAX_STACK=524288 ULISP_VM_FUEL=unlimited "$ULISP_DIR/bin/ulisp-jit" --mode=tiered --tier1-threshold=8192 --max-stack 524288 --fuel unlimited "$BUILD_DIR/compiler_r7rs_expanded.scm"
     compile_asm "Stage 1 (ULisp JIT)" "$STAGE1_ASM" "$BUILD_DIR/scheme-stage1" "$BOOTSTRAP_INPUT" "$BOOT_BIN"
 elif [ "${BOOTSTRAP_WITH_ULISP_NO_JIT:-0}" = "1" ]; then
     ensure_ulisp_interp_bin "$ULISP_DIR/bin/ulisp-jit" "bin/ulisp-jit"

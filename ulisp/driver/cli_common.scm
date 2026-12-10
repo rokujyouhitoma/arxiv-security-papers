@@ -327,7 +327,7 @@
                  ((and (eq? kind 'vm) (string=? a "--verify-only"))
                   (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack #t
                         rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?))
-                 ((and (eq? kind 'vm) (cli-str-starts-with? a "--emit-ubc="))
+                 ((and (memq kind '(vm unified)) (cli-str-starts-with? a "--emit-ubc="))
                   (let ((p (substring a 11 (string-length a))))
                     (cond
                       ((vector-ref ubc-box 1)
@@ -340,7 +340,7 @@
                        (vector-set! ubc-box 0 p)
                        (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
                              rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?)))))
-                 ((and (eq? kind 'vm) (string=? a "--emit-ubc"))
+                 ((and (memq kind '(vm unified)) (string=? a "--emit-ubc"))
                   (cond
                     ((not (pair? (cdr xs)))
                      (mk-err (string-append prog ": --emit-ubc requires a file path argument")
@@ -355,7 +355,7 @@
                      (vector-set! ubc-box 0 (cadr xs))
                      (loop (cddr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
                            rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?))))
-                 ((and (eq? kind 'vm) (cli-str-starts-with? a "--load-ubc="))
+                 ((and (memq kind '(vm unified)) (cli-str-starts-with? a "--load-ubc="))
                   (let ((p (substring a 11 (string-length a))))
                     (cond
                       ((vector-ref ubc-box 0)
@@ -368,7 +368,7 @@
                        (vector-set! ubc-box 1 p)
                        (loop (cdr xs) quiet? no-print? exec-mode fuel-limit tier1-threshold max-stack verify-only?
                              rev-actions action-count rev-prepends rev-appends path-count rev-fops fop-count print-result? show-stats?)))))
-                 ((and (eq? kind 'vm) (string=? a "--load-ubc"))
+                 ((and (memq kind '(vm unified)) (string=? a "--load-ubc"))
                   (cond
                     ((not (pair? (cdr xs)))
                      (mk-err (string-append prog ": --load-ubc requires a file path argument")
@@ -546,6 +546,8 @@
   (display "  --no-jit, --jit=off        Disable JIT completely (pure Core ANF interpreter, mmap=0)\n")
   (display "  --pure-aot, --no-fallback  Disable SSOT fallback in CNG (pure AOT compilation only)\n")
   (display "  --mode=cng|trace|eval|tiered Select execution engine explicitly\n")
+  (display "  --emit-ubc <path>          Compile input to verified .ubc bytecode cache and exit\n")
+  (display "  --load-ubc <path>          Verify and execute precompiled .ubc bytecode cache\n")
   (display "  --tier1-threshold <N>      Set Tier-0 VM -> Tier-1 CNG promotion threshold (default 32)\n")
   (display "  --fuel <N|0|unlimited>     Limit evaluation steps (0 or unlimited disables fuel limit)\n")
   (display "  --max-stack <N>            Set VM operand stack size limit (512..1048576, default 16384)\n")

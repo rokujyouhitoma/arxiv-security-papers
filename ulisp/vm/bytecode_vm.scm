@@ -38,35 +38,125 @@
 (define *vm-tier1-threshold* (cons 32 '()))
 (define *vm-tier1-promotions* (cons 0 '()))
 (define *vm-tier1-dispatches* (cons 0 '()))
+(define *vm-tier1-track-stats* (cons #f '()))
+(define *vm-tier1-transitive-protos* (cons '() '()))
+(define *vm-tier1-fallback-sentinel* (cons '%tier1-fallback '()))
 
 (define (vm-tier1-reset-stats!)
   (set-car! *vm-tier1-promotions* 0)
-  (set-car! *vm-tier1-dispatches* 0))
+  (set-car! *vm-tier1-dispatches* 0)
+  (set-car! *vm-tier1-transitive-protos* '()))
+
+(define (vm-tier1-register-transitive-proto! proto)
+  (set-car! *vm-tier1-transitive-protos*
+            (cons proto (car *vm-tier1-transitive-protos*))))
+
+(define (%vm-tier1-invalidate-transitive!)
+  (let loop ((ps (car *vm-tier1-transitive-protos*)))
+    (if (pair? ps)
+        (begin
+          (vm-proto-set-tier1-entry! (car ps) 'tier1-disabled)
+          (loop (cdr ps)))))
+  (set-car! *vm-tier1-transitive-protos* '()))
+
+(define (%vm-tier1-store-args! arg-buf stack arg-base argc)
+  (if (or (< argc 0) (> argc 8))
+      (error "ulisp-vm: tier1 argc out of bounds (CWE-787)" argc))
+  (let copy ((i 0))
+    (if (< i argc)
+        (begin
+          (%raw-store! arg-buf (* i 8) (vector-ref stack (+ arg-base i)))
+          (copy (+ i 1))))))
+
+(define (%vm-tier1-call-alloc-vec t1-vec stack arg-base argc)
+  (let* ((hcur (%get-heap-ptr))
+         (hend (%raw-load (vector-ref t1-vec 1) 0))
+         (hcur-addr (%to-fixnum hcur))
+         (hend-addr (%to-fixnum hend)))
+    (if (< (- hend-addr hcur-addr) 524288)
+        *vm-tier1-fallback-sentinel*
+        (begin
+          (%raw-store! (vector-ref t1-vec 3) 0 hend)
+          (let ((arg-buf (vector-ref t1-vec 2)))
+            (cond
+              ((= argc 0) #f)
+              ((= argc 1) (%raw-store! arg-buf 0 (vector-ref stack arg-base)))
+              ((= argc 2)
+               (%raw-store! arg-buf 0 (vector-ref stack arg-base))
+               (%raw-store! arg-buf 8 (vector-ref stack (+ arg-base 1))))
+              ((= argc 3)
+               (%raw-store! arg-buf 0 (vector-ref stack arg-base))
+               (%raw-store! arg-buf 8 (vector-ref stack (+ arg-base 1)))
+               (%raw-store! arg-buf 16 (vector-ref stack (+ arg-base 2))))
+              (else
+               (%vm-tier1-store-args! arg-buf stack arg-base argc))))
+          (let* ((res (%jit-call-raw1 (vector-ref t1-vec 0) hcur))
+                 (nr12 (%raw-load (vector-ref t1-vec 4) 0))
+                 (nr12-addr (%to-fixnum nr12)))
+            (if (and (>= nr12-addr hcur-addr) (<= nr12-addr hend-addr))
+                (let ((rem (bitwise-and nr12-addr 7)))
+                  (%set-heap-ptr! (if (= rem 0) nr12 (%ptr-add nr12 (- 8 rem))))))
+            res)))))
+
+(define (%vm-tier1-call-vec t1-vec stack arg-base argc)
+  (if (vector-ref t1-vec 3)
+      (%vm-tier1-call-alloc-vec t1-vec stack arg-base argc)
+      (begin
+        (%vm-tier1-store-args! (vector-ref t1-vec 2) stack arg-base argc)
+        (%jit-call-raw1 (vector-ref t1-vec 0) (vector-ref t1-vec 1)))))
 
 (define (%vm-try-tier1-call cproto stack arg-base argc)
   (let ((entry (vm-proto-tier1-entry cproto)))
     (cond
+      ((vector? entry)
+       (let ((v (%vm-tier1-call-vec entry stack arg-base argc)))
+         (if (eq? v *vm-tier1-fallback-sentinel*)
+             #f
+             (begin
+               (if (car *vm-tier1-track-stats*)
+                   (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+               (cons '%tier1-ok v)))))
       ((procedure? entry)
-       (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1))
-       (cons '%tier1-ok (entry stack arg-base argc)))
+       (let ((v (entry stack arg-base argc)))
+         (if (eq? v *vm-tier1-fallback-sentinel*)
+             #f
+             (begin
+               (if (car *vm-tier1-track-stats*)
+                   (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+               (cons '%tier1-ok v)))))
       ((eq? entry 'tier1-disabled)
        #f)
       ((not (vm-proto-tier1-meta cproto))
        (vm-proto-set-tier1-entry! cproto 'tier1-disabled)
        #f)
       (else
-       (let ((cnt (+ (vm-proto-call-count cproto) 1)))
+       (let* ((cnt (+ (vm-proto-call-count cproto) 1))
+              (meta (vm-proto-tier1-meta cproto))
+              (has-loop? (if (and (pair? meta)
+                                  (pair? (cddddr meta))
+                                  (pair? (cdr (cddddr meta))))
+                             (cadr (cddddr meta))
+                             #f))
+              (base-th (car *vm-tier1-threshold*))
+              (eff-th (if (and has-loop? (> base-th 256)) 256 base-th)))
          (vm-proto-set-call-count! cproto cnt)
-         (if (< cnt (car *vm-tier1-threshold*))
+         (if (< cnt eff-th)
              #f
              (let* ((promoter (car *vm-tier1-promoter*))
                     (promoted (if (procedure? promoter) (promoter cproto) #f)))
-               (if (procedure? promoted)
+               (if (or (vector? promoted) (procedure? promoted))
                    (begin
                      (vm-proto-set-tier1-entry! cproto promoted)
                      (set-car! *vm-tier1-promotions* (+ (car *vm-tier1-promotions*) 1))
-                     (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1))
-                     (cons '%tier1-ok (promoted stack arg-base argc)))
+                     (let ((v (if (vector? promoted)
+                                  (%vm-tier1-call-vec promoted stack arg-base argc)
+                                  (promoted stack arg-base argc))))
+                       (if (eq? v *vm-tier1-fallback-sentinel*)
+                           #f
+                           (begin
+                             (if (car *vm-tier1-track-stats*)
+                                 (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                             (cons '%tier1-ok v)))))
                    (begin
                      (vm-proto-set-tier1-entry! cproto 'tier1-disabled)
                      #f)))))))))
@@ -296,10 +386,10 @@
 
 (define (%vm-maybe-gc!)
   (let ((t (+ (vector-ref *vm-gc-tick-box* 0) 1)))
-    (if (>= t 16384)
+    (if (>= t 65536)
         (begin
           (vector-set! *vm-gc-tick-box* 0 0)
-          (gc-reclaim-if-over! 64))
+          (gc-reclaim-if-over! 128))
         (vector-set! *vm-gc-tick-box* 0 t))))
 
 (define (%vm-acquire-buf!)
@@ -328,6 +418,7 @@
          (init-fuel (car fuel-box))
          (unlimited-fuel? (not init-fuel))
          (has-tier1? (if (car *vm-tier1-promoter*) #t #f))
+         (track-t1-stats? (if (car *vm-tier1-track-stats*) #t #f))
          (max-cd (vm-get-max-call-depth))
          (gc-tick-box *vm-gc-tick-box*)
          (buf-entry (%vm-acquire-buf!))
@@ -415,6 +506,8 @@
                        (let* ((ci (vector-ref code (+ pc 1)))
                               (sym (vector-ref (vector-ref vstate 1) ci))
                               (val (vector-ref stack (- sp 1))))
+                         (if (pair? (car *vm-tier1-transitive-protos*))
+                             (%vm-tier1-invalidate-transitive!))
                          (%r7rs-env-set! glob-env sym val)
                          (loop sp fp stack code loc-base (+ pc 2))))
                       ;; 7: GDEF [const-idx]
@@ -422,6 +515,9 @@
                        (let* ((ci (vector-ref code (+ pc 1)))
                               (sym (vector-ref (vector-ref vstate 1) ci))
                               (val (vector-ref stack (- sp 1))))
+                         (if (and (pair? (car *vm-tier1-transitive-protos*))
+                                  (%r7rs-env-find-cell glob-env sym))
+                             (%vm-tier1-invalidate-transitive!))
                          (%r7rs-env-define! glob-env sym val)
                          (loop sp fp stack code loc-base (+ pc 2))))))
                 (if (< op 12)
@@ -463,10 +559,10 @@
                       ;; 12: CALL [argc]
                       ((= op 12)
                        (let ((t (+ (vector-ref gc-tick-box 0) 1)))
-                         (if (>= t 32768)
+                         (if (>= t 65536)
                              (begin
                                (vector-set! gc-tick-box 0 0)
-                               (gc-reclaim-if-over! 64))
+                               (gc-reclaim-if-over! 128))
                              (vector-set! gc-tick-box 0 t)))
                        (if (not unlimited-fuel?)
                            (let ((cur-f (vector-ref vstate 5)))
@@ -488,50 +584,85 @@
                                 (let ((arity (vm-proto-arity cproto)))
                                   (if (not (= argc arity))
                                       (error "ulisp-vm: arity mismatch" (vm-proto-name cproto)))
-                                  (let ((t1-res (if has-tier1?
-                                                    (%vm-try-tier1-call cproto stack arg-base argc)
-                                                    #f)))
-                                    (if t1-res
+                                  (let* ((t1-entry (if has-tier1?
+                                                       (vm-proto-tier1-entry cproto)
+                                                       'tier1-disabled))
+                                         (t1-res
+                                          (cond
+                                            ((vector? t1-entry)
+                                             (let ((slab-hlim (vector-ref t1-entry 3)))
+                                               (if (not slab-hlim)
+                                                   (begin
+                                                     (let ((arg-buf (vector-ref t1-entry 2)))
+                                                       (cond
+                                                         ((= argc 0) #f)
+                                                         ((= argc 1) (%raw-store! arg-buf 0 (vector-ref stack arg-base)))
+                                                         ((= argc 2)
+                                                          (%raw-store! arg-buf 0 (vector-ref stack arg-base))
+                                                          (%raw-store! arg-buf 8 (vector-ref stack (+ arg-base 1))))
+                                                         ((= argc 3)
+                                                          (%raw-store! arg-buf 0 (vector-ref stack arg-base))
+                                                          (%raw-store! arg-buf 8 (vector-ref stack (+ arg-base 1)))
+                                                          (%raw-store! arg-buf 16 (vector-ref stack (+ arg-base 2))))
+                                                         (else (%vm-tier1-store-args! arg-buf stack arg-base argc))))
+                                                     (if track-t1-stats?
+                                                         (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                                                     (%jit-call-raw1 (vector-ref t1-entry 0) (vector-ref t1-entry 1)))
+                                                   (let ((av (%vm-tier1-call-alloc-vec t1-entry stack arg-base argc)))
+                                                     (if (and track-t1-stats? (not (eq? av *vm-tier1-fallback-sentinel*)))
+                                                         (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                                                     av))))
+                                            ((procedure? t1-entry)
+                                             (let ((cv (t1-entry stack arg-base argc)))
+                                               (if (and track-t1-stats? (not (eq? cv *vm-tier1-fallback-sentinel*)))
+                                                   (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                                               cv))
+                                            ((eq? t1-entry 'tier1-disabled)
+                                             *vm-tier1-fallback-sentinel*)
+                                            (else
+                                             (let ((tr (%vm-try-tier1-call cproto stack arg-base argc)))
+                                               (if tr (cdr tr) *vm-tier1-fallback-sentinel*))))))
+                                    (if (not (eq? t1-res *vm-tier1-fallback-sentinel*))
                                         (begin
-                                          (vector-set! stack (- arg-base 1) (cdr t1-res))
+                                          (vector-set! stack (- arg-base 1) t1-res)
                                           (loop arg-base fp stack code loc-base (+ pc 2)))
                                         (let* ((frames-cur (vector-ref vstate 4))
-                                               (fcap-slots (vector-length frames-cur))
-                                               (fb (* fp *vm-frame-stride*))
-                                               (frames (if (> (+ fb *vm-frame-stride*) fcap-slots)
-                                                           (let ((nf (%vm-grow-vector frames-cur (* fcap-slots 2))))
-                                                             (vector-set! vstate 4 nf)
-                                                             nf)
-                                                           frames-cur))
-                                               (cur-proto (vector-ref vstate 0))
-                                               (cur-env (vector-ref vstate 3))
-                                               (c-env (vm-closure-env callee)))
-                                          (vector-set! frames fb (+ pc 2))
-                                          (vector-set! frames (+ fb 1) cur-proto)
-                                          (vector-set! frames (+ fb 2) cur-env)
-                                          (vector-set! frames (+ fb 3) (- arg-base 1))
-                                          (vector-set! frames (+ fb 4) loc-base)
-                                          (if (not (eq? cproto cur-proto))
-                                              (begin
-                                                (vector-set! vstate 0 cproto)
-                                                (vector-set! vstate 1 (vm-proto-consts cproto))
-                                                (vector-set! vstate 2 (vm-proto-gcache cproto))))
-                                          (if (not (eq? c-env cur-env))
-                                              (vector-set! vstate 3 c-env))
-                                          (let* ((next-code (if (eq? cproto cur-proto) code (vm-proto-code cproto)))
-                                                 (num-locals (vm-proto-num-locals cproto))
-                                                 (new-sp (+ arg-base num-locals))
-                                                 (st2 (if (< (+ new-sp 272) (vector-length stack))
-                                                          stack
-                                                          (%vm-ensure-stack! stack (+ new-sp 256)))))
-                                            (if (> new-sp sp)
-                                                (%vm-clear-stack-range! st2 sp new-sp))
-                                            (loop new-sp
-                                                  (+ fp 1)
-                                                  st2
-                                                  next-code
-                                                  arg-base
-                                                  0))))))
+                                                     (fcap-slots (vector-length frames-cur))
+                                                     (fb (* fp *vm-frame-stride*))
+                                                     (frames (if (> (+ fb *vm-frame-stride*) fcap-slots)
+                                                                 (let ((nf (%vm-grow-vector frames-cur (* fcap-slots 2))))
+                                                                   (vector-set! vstate 4 nf)
+                                                                   nf)
+                                                                 frames-cur))
+                                                     (cur-proto (vector-ref vstate 0))
+                                                     (cur-env (vector-ref vstate 3))
+                                                     (c-env (vm-closure-env callee)))
+                                                (vector-set! frames fb (+ pc 2))
+                                                (vector-set! frames (+ fb 1) cur-proto)
+                                                (vector-set! frames (+ fb 2) cur-env)
+                                                (vector-set! frames (+ fb 3) (- arg-base 1))
+                                                (vector-set! frames (+ fb 4) loc-base)
+                                                (if (not (eq? cproto cur-proto))
+                                                    (begin
+                                                      (vector-set! vstate 0 cproto)
+                                                      (vector-set! vstate 1 (vm-proto-consts cproto))
+                                                      (vector-set! vstate 2 (vm-proto-gcache cproto))))
+                                                (if (not (eq? c-env cur-env))
+                                                    (vector-set! vstate 3 c-env))
+                                                (let* ((next-code (if (eq? cproto cur-proto) code (vm-proto-code cproto)))
+                                                       (num-locals (vm-proto-num-locals cproto))
+                                                       (new-sp (+ arg-base num-locals))
+                                                       (st2 (if (< (+ new-sp 272) (vector-length stack))
+                                                                stack
+                                                                (%vm-ensure-stack! stack (+ new-sp 256)))))
+                                                  (if (> new-sp sp)
+                                                      (%vm-clear-stack-range! st2 sp new-sp))
+                                                  (loop new-sp
+                                                        (+ fp 1)
+                                                        st2
+                                                        next-code
+                                                        arg-base
+                                                        0))))))
                                 (let* ((frames-cur (vector-ref vstate 4))
                                        (fcap-slots (vector-length frames-cur))
                                        (fb (* fp *vm-frame-stride*))
@@ -577,12 +708,6 @@
                             (error "ulisp-vm: attempt to call non-procedure" callee)))))
                       ;; 13: TAILCALL [argc]
                       ((= op 13)
-                       (let ((t (+ (vector-ref gc-tick-box 0) 1)))
-                         (if (>= t 32768)
-                             (begin
-                               (vector-set! gc-tick-box 0 0)
-                               (gc-reclaim-if-over! 64))
-                             (vector-set! gc-tick-box 0 t)))
                        (if (not unlimited-fuel?)
                            (let ((cur-f (vector-ref vstate 5)))
                              (if cur-f
@@ -601,11 +726,46 @@
                                   (let ((arity (vm-proto-arity cproto)))
                                     (if (not (= argc arity))
                                         (error "ulisp-vm: arity mismatch" (vm-proto-name cproto)))
-                                    (let ((t1-res (if has-tier1?
-                                                      (%vm-try-tier1-call cproto stack arg-base argc)
-                                                      #f)))
-                                      (if t1-res
-                                          (let ((res (cdr t1-res)))
+                                    (let* ((t1-entry (if has-tier1?
+                                                         (vm-proto-tier1-entry cproto)
+                                                         'tier1-disabled))
+                                           (t1-res
+                                            (cond
+                                              ((vector? t1-entry)
+                                               (let ((slab-hlim (vector-ref t1-entry 3)))
+                                                 (if (not slab-hlim)
+                                                     (begin
+                                                       (let ((arg-buf (vector-ref t1-entry 2)))
+                                                         (cond
+                                                           ((= argc 0) #f)
+                                                           ((= argc 1) (%raw-store! arg-buf 0 (vector-ref stack arg-base)))
+                                                           ((= argc 2)
+                                                            (%raw-store! arg-buf 0 (vector-ref stack arg-base))
+                                                            (%raw-store! arg-buf 8 (vector-ref stack (+ arg-base 1))))
+                                                           ((= argc 3)
+                                                            (%raw-store! arg-buf 0 (vector-ref stack arg-base))
+                                                            (%raw-store! arg-buf 8 (vector-ref stack (+ arg-base 1)))
+                                                            (%raw-store! arg-buf 16 (vector-ref stack (+ arg-base 2))))
+                                                           (else (%vm-tier1-store-args! arg-buf stack arg-base argc))))
+                                                       (if track-t1-stats?
+                                                           (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                                                       (%jit-call-raw1 (vector-ref t1-entry 0) (vector-ref t1-entry 1)))
+                                                     (let ((av (%vm-tier1-call-alloc-vec t1-entry stack arg-base argc)))
+                                                       (if (and track-t1-stats? (not (eq? av *vm-tier1-fallback-sentinel*)))
+                                                           (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                                                       av))))
+                                              ((procedure? t1-entry)
+                                               (let ((cv (t1-entry stack arg-base argc)))
+                                                 (if (and track-t1-stats? (not (eq? cv *vm-tier1-fallback-sentinel*)))
+                                                     (set-car! *vm-tier1-dispatches* (+ (car *vm-tier1-dispatches*) 1)))
+                                                 cv))
+                                              ((eq? t1-entry 'tier1-disabled)
+                                               *vm-tier1-fallback-sentinel*)
+                                              (else
+                                               (let ((tr (%vm-try-tier1-call cproto stack arg-base argc)))
+                                                 (if tr (cdr tr) *vm-tier1-fallback-sentinel*))))))
+                                      (if (not (eq? t1-res *vm-tier1-fallback-sentinel*))
+                                          (let ((res t1-res))
                                             (if (= fp 0)
                                                 (begin
                                                   (if (not unlimited-fuel?) (%vm-sync-fuel-out! vstate))
@@ -1072,6 +1232,30 @@
   (let* ((proto (vm-closure-proto closure))
          (init-env (%vm-bind-closure-frame-list proto args (vm-closure-env closure))))
     (vm-execute-proto-with-env proto init-env glob-env fuel-box)))
+
+(define (%vm-exec-ubc-entries! entries glob-env fuel verify-only?)
+  (if (not verify-only?)
+      (%eval-set-foreign-apply-hook!
+       (lambda (proc args)
+         (if (vm-closure? proc)
+             (vm-apply-closure proc args glob-env (cons fuel '()))
+             (error "ulisp-vm: not a procedure" proc)))))
+  (let ((res
+         (guard (ex (else
+                     (%eval-set-foreign-apply-hook! #f)
+                     (raise ex)))
+           (let loop ((es entries) (last-res (if #f #f)))
+             (if (null? es)
+                 last-res
+                 (let ((e (car es)))
+                   (if verify-only?
+                       (loop (cdr es) 'VERIFIED)
+                       (let ((v (if (eq? (car e) 'bc)
+                                    (vm-run (cdr e) glob-env fuel)
+                                    (eval (cdr e) glob-env))))
+                         (loop (cdr es) v)))))))))
+    (%eval-set-foreign-apply-hook! #f)
+    res))
 
 (define (%vm-run-core proto glob-env fuel)
   (let ((chk (verify-bytecode-proto proto)))
