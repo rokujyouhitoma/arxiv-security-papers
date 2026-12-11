@@ -739,6 +739,11 @@
                                                           (list '%raw-asm (string-append "    add rsp, " shift-str)))
                                                     (append r11-calc
                                                             (list (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
+                                                                  (list 'jcc 'jbe lbl-fast-sym)
+                                                                  (list '%raw-asm (string-append "    sub rsp, " shift-str))
+                                                                  (list '%raw-asm "    call ulisp_grow_nursery_for_large_alloc")
+                                                                  (list '%raw-asm (string-append "    add rsp, " shift-str))
+                                                                  (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
                                                                   (list '%raw-asm "    ja ulisp_oom_panic")
                                                                   (list 'jmp lbl-fast-sym))))
                                             (car *x86-cold-asm-insts*)))
@@ -760,6 +765,11 @@
                                                         (list '%raw-asm (string-append "    add rsp, " shift-str)))
                                                   (append r11-calc
                                                           (append (list (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
+                                                                        (list '%raw-asm (string-append "    jbe " lbl-fast))
+                                                                        (list '%raw-asm (string-append "    sub rsp, " shift-str))
+                                                                        (list '%raw-asm "    call ulisp_grow_nursery_for_large_alloc")
+                                                                        (list '%raw-asm (string-append "    add rsp, " shift-str))
+                                                                        (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
                                                                         (list '%raw-asm "    ja ulisp_oom_panic")
                                                                         (list '%raw-asm (string-append lbl-fast ":")))
                                                                   store-inst))))))))))

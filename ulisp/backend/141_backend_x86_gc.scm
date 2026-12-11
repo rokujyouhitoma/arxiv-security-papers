@@ -149,6 +149,61 @@
   (emit "    ret")
   (emit "")
 
+  ;; Temporary Nursery expansion for single large allocations (> base_nursery_size) (Issue #1081).
+  ;; Input: r11 = requested end address (r12 + total_bytes). Preserves all GPRs.
+  (emit "    .section .text.ulisp_grow_nursery_for_large_alloc,\"ax\",@progbits")
+  (emit "    .globl ulisp_grow_nursery_for_large_alloc")
+  (emit "    .weak ulisp_grow_nursery_for_large_alloc")
+  (emit "    .type ulisp_grow_nursery_for_large_alloc, @function")
+  (emit "ulisp_grow_nursery_for_large_alloc:")
+  (emit "    push rax")
+  (emit "    push rcx")
+  (emit "    push rdx")
+  (emit "    push rsi")
+  (emit "    lea rdx, [rip + ulisp_gc_state]")
+  (emit "    cmp qword ptr [rdx + 88], 1")
+  (emit "    jne .L_grow_nursery_ret")
+  (emit "    mov rcx, [rdx + 16]")              ; mature_from
+  (emit "    mov rsi, [rdx + 24]")              ; mature_to
+  (emit "    test rsi, rsi")
+  (emit "    jz .L_gn_have_ceil")
+  (emit "    cmp rsi, rcx")
+  (emit "    jae .L_gn_have_ceil")
+  (emit "    mov rcx, rsi")                     ; min(mature_from, mature_to)
+  (emit ".L_gn_have_ceil:")
+  (emit "    sub rcx, [rdx + 0]")               ; gap = min_mature - nursery_base
+  (emit "    mov rsi, [rdx + 96]")              ; max_size
+  (emit "    shr rsi, 1")                       ; cap = max_size / 2
+  (emit "    test rsi, rsi")
+  (emit "    jz .L_gn_cap_ok")
+  (emit "    cmp rsi, rcx")
+  (emit "    jae .L_gn_cap_ok")
+  (emit "    mov rcx, rsi")
+  (emit ".L_gn_cap_ok:")
+  (emit "    mov rax, r11")
+  (emit "    sub rax, [rdx + 0]")               ; needed = r11 - nursery_base
+  (emit "    test rax, rax")
+  (emit "    jle .L_grow_nursery_ret")
+  (emit "    cmp rax, rcx")                     ; CWE-190 guard before page-align add
+  (emit "    ja .L_grow_nursery_ret")
+  (emit "    add rax, 4095")
+  (emit "    and rax, -4096")
+  (emit "    cmp rax, rcx")
+  (emit "    ja .L_grow_nursery_ret")
+  (emit "    cmp rax, [rdx + 8]")
+  (emit "    jbe .L_grow_nursery_ret")
+  (emit "    mov [rdx + 8], rax")               ; nursery_size = needed
+  (emit "    add rax, [rdx + 0]")               ; new_limit = nursery_base + needed
+  (emit "    lea rsi, [rip + ulisp_heap_limit]")
+  (emit "    mov [rsi], rax")
+  (emit ".L_grow_nursery_ret:")
+  (emit "    pop rsi")
+  (emit "    pop rdx")
+  (emit "    pop rcx")
+  (emit "    pop rax")
+  (emit "    ret")
+  (emit "")
+
   (emit "    .section .text.ulisp_gc_collect,\"ax\",@progbits")
   (emit "    .globl ulisp_gc_collect")
   (emit "    .weak ulisp_gc_collect")
@@ -1557,6 +1612,22 @@
   (emit "    jle .L_gc_minor_skip_cumul")
   (emit "    add [r11 + 208], rax")             ; cumul_alloc_bytes += nursery_used
   (emit ".L_gc_minor_skip_cumul:")
+  (emit "    mov rcx, [r11 + 240]")             ; base_nursery_size (Issue #1081)
+  (emit "    test rcx, rcx")
+  (emit "    jz .L_gc_minor_no_shrink")
+  (emit "    mov rsi, [r11 + 8]")               ; cur_nursery_size
+  (emit "    cmp rsi, rcx")
+  (emit "    jbe .L_gc_minor_no_shrink")
+  (emit "    sub rsi, rcx")                     ; release_len = cur - base
+  (emit "    mov rdi, [r11 + 0]")
+  (emit "    add rdi, rcx")                     ; release_addr = nursery_base + base
+  (emit "    mov edx, 4")                       ; MADV_DONTNEED
+  (emit "    mov eax, 28")                      ; sys_madvise
+  (emit "    syscall")
+  (emit "    lea r11, [rip + ulisp_gc_state]")
+  (emit "    mov rcx, [r11 + 240]")
+  (emit "    mov [r11 + 8], rcx")               ; restore nursery_size = base_nursery_size
+  (emit ".L_gc_minor_no_shrink:")
   (emit "    mov r12, [r11 + 0]")              ; r12 = nursery_base
   (emit "    mov rax, r12")
   (emit "    add rax, [r11 + 8]")

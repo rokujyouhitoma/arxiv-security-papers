@@ -959,6 +959,7 @@
   (set-car! *cng-native-exec-enabled* #t)
   (register-core-anf-trace-hook! #f)
   (cng-set-host-export-map! (cng-load-host-export-map!))
+  (%cng-install-host-heap-hooks!)
   (%r7rs-set-eval-backend!
    (make-r7rs-core-anf-eval-backend
     (lambda (e env) (%eval-core e '() env))))
@@ -998,6 +999,7 @@
     (let* ((res (guard (ex (else
                             (set-car! *cng-ssot-session-sticky* #f)
                             (cng-set-ssot-fallback-hook! #f)
+                            (cng-set-host-heap-hooks! #f)
                             (cng-close-session! sess)
                             (raise ex)))
                   (cng-eval-program! sess flat-forms)))
@@ -1005,6 +1007,7 @@
            (stats (cng-session-stats sess)))
       (set-car! *cng-ssot-session-sticky* #f)
       (cng-set-ssot-fallback-hook! #f)
+      (cng-set-host-heap-hooks! #f)
       (if print-result?
           (begin
             (write res)
@@ -1124,6 +1127,7 @@
   (set-car! *cng-native-exec-enabled* #t)
   (register-core-anf-trace-hook! #f)
   (cng-set-host-export-map! (cng-load-host-export-map!))
+  (%cng-install-host-heap-hooks!)
   (%cng-install-host-heap-hooks!)
   (set-car! *cng-ssot-session-sticky* #f)
   (cng-set-ssot-fallback-hook! #f)

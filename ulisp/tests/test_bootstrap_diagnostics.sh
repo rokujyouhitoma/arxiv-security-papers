@@ -477,6 +477,139 @@ if ! "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --cng-batch "$TEST_TMP/cng_fa
 fi
 assert_true "bin/ulisp-cng --cng-batch propagates worker failure exit code" "$cng_neg_worker"
 
+echo "--- Group 13: Cooperative Host GC & Large-Object Nursery Expansion (Issue #1081) ---"
+LIST100K_PROG="$TEST_TMP/g13_list100k.scm"
+cat <<'EOF' > "$LIST100K_PROG"
+(define (iota n acc) (if (= n 0) acc (iota (- n 1) (cons n acc))))
+(define (sum-list lst acc) (if (pair? lst) (sum-list (cdr lst) (+ acc (car lst))) acc))
+(display (sum-list (iota 100000 '()) 0))
+(newline)
+EOF
+
+LIST300K_PROG="$TEST_TMP/g13_list300k.scm"
+cat <<'EOF' > "$LIST300K_PROG"
+(define (iota n acc) (if (= n 0) acc (iota (- n 1) (cons n acc))))
+(define (sum-list lst acc) (if (pair? lst) (sum-list (cdr lst) (+ acc (car lst))) acc))
+(display (sum-list (iota 300000 '()) 0))
+(newline)
+EOF
+
+SIEVE1M_PROG="$TEST_TMP/g13_sieve1m.scm"
+cat <<'EOF' > "$SIEVE1M_PROG"
+(define (sieve limit)
+  (let ((flags (make-vector (+ limit 1) #t)))
+    (define (mark j step) (if (<= j limit) (begin (vector-set! flags j #f) (mark (+ j step) step))))
+    (define (outer i count)
+      (if (> i limit) count
+          (if (vector-ref flags i)
+              (begin (if (<= (* i i) limit) (mark (* i i) i)) (outer (+ i 1) (+ count 1)))
+              (outer (+ i 1) count))))
+    (outer 2 0)))
+(display (sieve 1000000))
+(newline)
+EOF
+
+REPLARGE_PROG="$TEST_TMP/g13_rep_large.scm"
+cat <<'EOF' > "$REPLARGE_PROG"
+(define (run-rep n acc)
+  (if (= n 0) acc
+      (let ((v (make-vector 1000001 1)))
+        (vector-set! v 0 n)
+        (vector-set! v 1000000 n)
+        (run-rep (- n 1) (+ acc (+ (vector-ref v 0) (vector-ref v 1000000)))))))
+(display (run-rep 20 0))
+(newline)
+EOF
+
+CROSSWB_PROG="$TEST_TMP/g13_cross_wb.scm"
+cat <<'EOF' > "$CROSSWB_PROG"
+(define v (make-vector 100 0))
+(define (burn n acc) (if (= n 0) acc (burn (- n 1) (+ acc (car (cons n 1))))))
+(burn 250000 0)
+(vector-set! v 0 (cons 40 2))
+(burn 250000 0)
+(display (+ (car (vector-ref v 0)) (cdr (vector-ref v 0))))
+(newline)
+EOF
+
+g13_tiered_100k=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-jit" --mode=tiered --max-stack 524288 --fuel unlimited "$LIST100K_PROG" 2>/dev/null | tr -d '\r\n')" = "5000050000" ]; then
+    g13_tiered_100k=1
+fi
+assert_true "default GC: ulisp-jit --mode=tiered completes list(100k)" "$g13_tiered_100k"
+
+g13_cng_100k=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$LIST100K_PROG" 2>/dev/null | tr -d '\r\n')" = "5000050000" ]; then
+    g13_cng_100k=1
+fi
+assert_true "default GC: ulisp-cng completes list(100k)" "$g13_cng_100k"
+
+g13_tiered_300k=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-jit" --mode=tiered --max-stack 524288 --fuel unlimited "$LIST300K_PROG" 2>/dev/null | tr -d '\r\n')" = "45000150000" ]; then
+    g13_tiered_300k=1
+fi
+assert_true "default GC: ulisp-jit --mode=tiered completes list(300k) with Minor GC" "$g13_tiered_300k"
+
+g13_cng_300k=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$LIST300K_PROG" 2>/dev/null | tr -d '\r\n')" = "45000150000" ]; then
+    g13_cng_300k=1
+fi
+assert_true "default GC: ulisp-cng completes list(300k) with Minor GC" "$g13_cng_300k"
+
+g13_vm_sieve=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-vm" --max-stack 524288 --fuel unlimited "$SIEVE1M_PROG" 2>/dev/null | tr -d '\r\n')" = "78498" ]; then
+    g13_vm_sieve=1
+fi
+assert_true "default GC: ulisp-vm completes sieve(1M) (>4MB vector)" "$g13_vm_sieve"
+
+g13_tiered_sieve=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-jit" --mode=tiered --max-stack 524288 --fuel unlimited "$SIEVE1M_PROG" 2>/dev/null | tr -d '\r\n')" = "78498" ]; then
+    g13_tiered_sieve=1
+fi
+assert_true "default GC: ulisp-jit --mode=tiered completes sieve(1M) (>4MB vector)" "$g13_tiered_sieve"
+
+g13_cng_sieve=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$SIEVE1M_PROG" 2>/dev/null | tr -d '\r\n')" = "78498" ]; then
+    g13_cng_sieve=1
+fi
+assert_true "default GC: ulisp-cng completes sieve(1M) (>4MB vector)" "$g13_cng_sieve"
+
+g13_cng_wm_sieve=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" --cng-whole-module --max-stack 524288 --fuel unlimited "$SIEVE1M_PROG" 2>/dev/null | tr -d '\r\n')" = "78498" ]; then
+    g13_cng_wm_sieve=1
+fi
+assert_true "default GC: ulisp-cng --cng-whole-module completes sieve(1M) (>4MB vector)" "$g13_cng_wm_sieve"
+
+g13_rep_cng=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$REPLARGE_PROG" 2>/dev/null | tr -d '\r\n')" = "420" ]; then
+    g13_rep_cng=1
+fi
+assert_true "default GC: ulisp-cng reclaims 20x 8MB vectors (160MB cumulative) without OOM" "$g13_rep_cng"
+
+g13_rep_vm=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-vm" --max-stack 524288 --fuel unlimited "$REPLARGE_PROG" 2>/dev/null | tr -d '\r\n')" = "420" ]; then
+    g13_rep_vm=1
+fi
+assert_true "default GC: ulisp-vm reclaims 20x 8MB vectors (160MB cumulative) without OOM" "$g13_rep_vm"
+
+g13_wb_cng=0
+if [ "$(env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" --max-stack 524288 --fuel unlimited "$CROSSWB_PROG" 2>/dev/null | tr -d '\r\n')" = "42" ]; then
+    g13_wb_cng=1
+fi
+assert_true "default GC: ulisp-cng preserves cross-form mature write-barrier + Minor GC" "$g13_wb_cng"
+
+g13_cwe400_cng=0
+if ! env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-cng" -e "(display (vector-length (make-vector 100000000 #t)))" >/dev/null 2>&1; then
+    g13_cwe400_cng=1
+fi
+assert_true "default GC: ulisp-cng fails closed on >512MB vector allocation (CWE-400)" "$g13_cwe400_cng"
+
+g13_cwe400_vm=0
+if ! env -u ULISP_GC_PROFILE "$ULISP_DIR/bin/ulisp-vm" -e "(display (vector-length (make-vector 100000000 #t)))" >/dev/null 2>&1; then
+    g13_cwe400_vm=1
+fi
+assert_true "default GC: ulisp-vm fails closed on >512MB vector allocation (CWE-400)" "$g13_cwe400_vm"
+
 # Cleanup temporary test files
 rm -rf "$TEST_TMP"
 

@@ -72866,6 +72866,11 @@
                                                           (list '%raw-asm (string-append "    add rsp, " shift-str)))
                                                     (append r11-calc
                                                             (list (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
+                                                                  (list 'jcc 'jbe lbl-fast-sym)
+                                                                  (list '%raw-asm (string-append "    sub rsp, " shift-str))
+                                                                  (list '%raw-asm "    call ulisp_grow_nursery_for_large_alloc")
+                                                                  (list '%raw-asm (string-append "    add rsp, " shift-str))
+                                                                  (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
                                                                   (list '%raw-asm "    ja ulisp_oom_panic")
                                                                   (list 'jmp lbl-fast-sym))))
                                             (car *x86-cold-asm-insts*)))
@@ -72887,6 +72892,11 @@
                                                         (list '%raw-asm (string-append "    add rsp, " shift-str)))
                                                   (append r11-calc
                                                           (append (list (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
+                                                                        (list '%raw-asm (string-append "    jbe " lbl-fast))
+                                                                        (list '%raw-asm (string-append "    sub rsp, " shift-str))
+                                                                        (list '%raw-asm "    call ulisp_grow_nursery_for_large_alloc")
+                                                                        (list '%raw-asm (string-append "    add rsp, " shift-str))
+                                                                        (list '%raw-asm "    cmp r11, [rip + ulisp_heap_limit]")
                                                                         (list '%raw-asm "    ja ulisp_oom_panic")
                                                                         (list '%raw-asm (string-append lbl-fast ":")))
                                                                   store-inst))))))))))
@@ -76308,6 +76318,7 @@
        ;; Standard Profile (4MB Nursery, 64MB Mature, 1GB Max)
        (emit "    mov r12, 4194304")               ; nursery_size = 4MB
        (emit "    mov r13, 67108864")              ; mature_size = 64MB
+       (emit "    mov r9, 1073741824")             ; nursery_gap = 1GB (for temp large-alloc expansion)
        (emit "    mov rsi, 138444800")             ; total_mmap = ~132MB
        (emit "    mov r8, 1073741824")             ; max_mature = 1GB
        (emit "    xor r10, r10")                   ; profile_id = 0
@@ -76365,6 +76376,7 @@
        (emit "    mov r12, rax")
        (emit "    mov r13, rax")
        (emit ".L_arena_env_done:")
+       (emit "    mov r9, 4294967296")             ; nursery_gap = 4GB
        (emit "    mov rsi, 6442516480")            ; total_mmap = ~6.4GB + 64KB remset
        (emit "    mov r8, 8589934592")             ; max_mature = 8GB
        (emit "    mov r10, 1")                     ; profile_id = 1
@@ -76373,13 +76385,15 @@
        (emit ".L_profile_server:")
        (emit "    mov r12, 16777216")              ; nursery_size = 16MB
        (emit "    mov r13, 268435456")             ; mature_size = 256MB
+       (emit "    mov r9, 1073741824")             ; nursery_gap = 1GB
        (emit "    mov rsi, 553713664")             ; total_mmap = ~553MB
        (emit "    mov r8, 4294967296")             ; max_mature = 4GB
        (emit "    mov r10, 2")                     ; profile_id = 2
        (emit ".L_profile_setup:")
        (emit "    mov rax, [rbx + 0]")             ; restore mmap base address
        (emit "    mov [rbx + 8], r12")             ; nursery_size
-       (emit "    lea rdx, [rax + r12]")
+       (emit "    mov [rbx + 240], r12")           ; base_nursery_size (Issue #1081)
+       (emit "    lea rdx, [rax + r9]")            ; mature_from = base + nursery_gap
        (emit "    mov [rbx + 16], rdx")            ; mature_base
        (emit "    lea rcx, [rdx + r8]")
        (emit "    mov [rbx + 24], rcx")            ; mature_to = mature_from + max_size
@@ -76414,6 +76428,7 @@
        (emit "    mov qword ptr [rbx + 112], 4")   ; profile_id = 4
        (emit "    mov qword ptr [rbx + 128], 1")   ; stress_mode = 1
        (emit "    mov qword ptr [rbx + 224], 0")
+       (emit "    mov qword ptr [rbx + 240], 0")
        (emit "    lea rdx, [rip + ulisp_heap_limit]")
        (emit "    mov [rdx], rcx")                 ; limit = from + 64MB
        (emit ".L_gc_state_setup_done:")
@@ -76424,7 +76439,6 @@
        (emit "    mov qword ptr [rbx + 208], 0")   ; cumul_alloc_bytes = 0
        (emit "    mov qword ptr [rbx + 216], 0")   ; remset_overflow = 0
        (emit "    mov qword ptr [rbx + 232], 0")
-       (emit "    mov qword ptr [rbx + 240], 0")
        (emit "    mov qword ptr [rbx + 248], 0")))
     (emit "    call scheme_entry")
     (emit "    mov r15, rax")
@@ -76543,7 +76557,12 @@
               (emit "    .globl ulisp_alloc_slow_trampoline")
               (emit "    .weak ulisp_alloc_slow_trampoline")
               (emit "ulisp_alloc_slow_trampoline:")
-              (emit "    jmp ulisp_oom_panic"))))
+              (emit "    jmp ulisp_oom_panic")
+              (emit "    .section .text.ulisp_grow_nursery_for_large_alloc,\"ax\",@progbits")
+              (emit "    .globl ulisp_grow_nursery_for_large_alloc")
+              (emit "    .weak ulisp_grow_nursery_for_large_alloc")
+              (emit "ulisp_grow_nursery_for_large_alloc:")
+              (emit "    ret"))))
     ;; Emit GC routines for driver/standalone executables (slabs link to host GC in whole-module mode)
     (if (and (not (cng-jit-slab-mode?))
              (or (not (module-mode?)) (not (eq? gc-mode 'none))))
@@ -76687,7 +76706,7 @@
              "ulisp_gc_state" "ulisp_handler_chain" "ulisp_values_count" "ulisp_values_buf"
              "ulisp_safepoint_flag" "ulisp_peek_buf" "ulisp_has_peek"
              "ulisp_out_buf_len" "ulisp_out_buf" "ulisp_io_buf" "ulisp_stack_base"
-             "ulisp_heap_limit" "ulisp_alloc_slow_trampoline" "ulisp_gc_write_barrier"
+             "ulisp_heap_limit" "ulisp_alloc_slow_trampoline" "ulisp_grow_nursery_for_large_alloc" "ulisp_gc_write_barrier"
              "ulisp_gc_stress_mode" "ulisp_cng_globals_start" "ulisp_cng_globals_stop"
              "ulisp_fn_sys_initial_heap" "ulisp_initial_heap"))
           (let ((exports (reverse (car exports-box))))
@@ -77377,6 +77396,61 @@
   (emit "    mov r14, [rsp + 96]")
   (emit "    mov r15, [rsp + 104]")
   (emit "    add rsp, 120")
+  (emit "    ret")
+  (emit "")
+
+  ;; Temporary Nursery expansion for single large allocations (> base_nursery_size) (Issue #1081).
+  ;; Input: r11 = requested end address (r12 + total_bytes). Preserves all GPRs.
+  (emit "    .section .text.ulisp_grow_nursery_for_large_alloc,\"ax\",@progbits")
+  (emit "    .globl ulisp_grow_nursery_for_large_alloc")
+  (emit "    .weak ulisp_grow_nursery_for_large_alloc")
+  (emit "    .type ulisp_grow_nursery_for_large_alloc, @function")
+  (emit "ulisp_grow_nursery_for_large_alloc:")
+  (emit "    push rax")
+  (emit "    push rcx")
+  (emit "    push rdx")
+  (emit "    push rsi")
+  (emit "    lea rdx, [rip + ulisp_gc_state]")
+  (emit "    cmp qword ptr [rdx + 88], 1")
+  (emit "    jne .L_grow_nursery_ret")
+  (emit "    mov rcx, [rdx + 16]")              ; mature_from
+  (emit "    mov rsi, [rdx + 24]")              ; mature_to
+  (emit "    test rsi, rsi")
+  (emit "    jz .L_gn_have_ceil")
+  (emit "    cmp rsi, rcx")
+  (emit "    jae .L_gn_have_ceil")
+  (emit "    mov rcx, rsi")                     ; min(mature_from, mature_to)
+  (emit ".L_gn_have_ceil:")
+  (emit "    sub rcx, [rdx + 0]")               ; gap = min_mature - nursery_base
+  (emit "    mov rsi, [rdx + 96]")              ; max_size
+  (emit "    shr rsi, 1")                       ; cap = max_size / 2
+  (emit "    test rsi, rsi")
+  (emit "    jz .L_gn_cap_ok")
+  (emit "    cmp rsi, rcx")
+  (emit "    jae .L_gn_cap_ok")
+  (emit "    mov rcx, rsi")
+  (emit ".L_gn_cap_ok:")
+  (emit "    mov rax, r11")
+  (emit "    sub rax, [rdx + 0]")               ; needed = r11 - nursery_base
+  (emit "    test rax, rax")
+  (emit "    jle .L_grow_nursery_ret")
+  (emit "    cmp rax, rcx")                     ; CWE-190 guard before page-align add
+  (emit "    ja .L_grow_nursery_ret")
+  (emit "    add rax, 4095")
+  (emit "    and rax, -4096")
+  (emit "    cmp rax, rcx")
+  (emit "    ja .L_grow_nursery_ret")
+  (emit "    cmp rax, [rdx + 8]")
+  (emit "    jbe .L_grow_nursery_ret")
+  (emit "    mov [rdx + 8], rax")               ; nursery_size = needed
+  (emit "    add rax, [rdx + 0]")               ; new_limit = nursery_base + needed
+  (emit "    lea rsi, [rip + ulisp_heap_limit]")
+  (emit "    mov [rsi], rax")
+  (emit ".L_grow_nursery_ret:")
+  (emit "    pop rsi")
+  (emit "    pop rdx")
+  (emit "    pop rcx")
+  (emit "    pop rax")
   (emit "    ret")
   (emit "")
 
@@ -78788,6 +78862,22 @@
   (emit "    jle .L_gc_minor_skip_cumul")
   (emit "    add [r11 + 208], rax")             ; cumul_alloc_bytes += nursery_used
   (emit ".L_gc_minor_skip_cumul:")
+  (emit "    mov rcx, [r11 + 240]")             ; base_nursery_size (Issue #1081)
+  (emit "    test rcx, rcx")
+  (emit "    jz .L_gc_minor_no_shrink")
+  (emit "    mov rsi, [r11 + 8]")               ; cur_nursery_size
+  (emit "    cmp rsi, rcx")
+  (emit "    jbe .L_gc_minor_no_shrink")
+  (emit "    sub rsi, rcx")                     ; release_len = cur - base
+  (emit "    mov rdi, [r11 + 0]")
+  (emit "    add rdi, rcx")                     ; release_addr = nursery_base + base
+  (emit "    mov edx, 4")                       ; MADV_DONTNEED
+  (emit "    mov eax, 28")                      ; sys_madvise
+  (emit "    syscall")
+  (emit "    lea r11, [rip + ulisp_gc_state]")
+  (emit "    mov rcx, [r11 + 240]")
+  (emit "    mov [r11 + 8], rcx")               ; restore nursery_size = base_nursery_size
+  (emit ".L_gc_minor_no_shrink:")
   (emit "    mov r12, [r11 + 0]")              ; r12 = nursery_base
   (emit "    mov rax, r12")
   (emit "    add rax, [r11 + 8]")

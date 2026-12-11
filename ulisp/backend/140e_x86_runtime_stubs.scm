@@ -339,6 +339,7 @@
        ;; Standard Profile (4MB Nursery, 64MB Mature, 1GB Max)
        (emit "    mov r12, 4194304")               ; nursery_size = 4MB
        (emit "    mov r13, 67108864")              ; mature_size = 64MB
+       (emit "    mov r9, 1073741824")             ; nursery_gap = 1GB (for temp large-alloc expansion)
        (emit "    mov rsi, 138444800")             ; total_mmap = ~132MB
        (emit "    mov r8, 1073741824")             ; max_mature = 1GB
        (emit "    xor r10, r10")                   ; profile_id = 0
@@ -396,6 +397,7 @@
        (emit "    mov r12, rax")
        (emit "    mov r13, rax")
        (emit ".L_arena_env_done:")
+       (emit "    mov r9, 4294967296")             ; nursery_gap = 4GB
        (emit "    mov rsi, 6442516480")            ; total_mmap = ~6.4GB + 64KB remset
        (emit "    mov r8, 8589934592")             ; max_mature = 8GB
        (emit "    mov r10, 1")                     ; profile_id = 1
@@ -404,13 +406,15 @@
        (emit ".L_profile_server:")
        (emit "    mov r12, 16777216")              ; nursery_size = 16MB
        (emit "    mov r13, 268435456")             ; mature_size = 256MB
+       (emit "    mov r9, 1073741824")             ; nursery_gap = 1GB
        (emit "    mov rsi, 553713664")             ; total_mmap = ~553MB
        (emit "    mov r8, 4294967296")             ; max_mature = 4GB
        (emit "    mov r10, 2")                     ; profile_id = 2
        (emit ".L_profile_setup:")
        (emit "    mov rax, [rbx + 0]")             ; restore mmap base address
        (emit "    mov [rbx + 8], r12")             ; nursery_size
-       (emit "    lea rdx, [rax + r12]")
+       (emit "    mov [rbx + 240], r12")           ; base_nursery_size (Issue #1081)
+       (emit "    lea rdx, [rax + r9]")            ; mature_from = base + nursery_gap
        (emit "    mov [rbx + 16], rdx")            ; mature_base
        (emit "    lea rcx, [rdx + r8]")
        (emit "    mov [rbx + 24], rcx")            ; mature_to = mature_from + max_size
@@ -445,6 +449,7 @@
        (emit "    mov qword ptr [rbx + 112], 4")   ; profile_id = 4
        (emit "    mov qword ptr [rbx + 128], 1")   ; stress_mode = 1
        (emit "    mov qword ptr [rbx + 224], 0")
+       (emit "    mov qword ptr [rbx + 240], 0")
        (emit "    lea rdx, [rip + ulisp_heap_limit]")
        (emit "    mov [rdx], rcx")                 ; limit = from + 64MB
        (emit ".L_gc_state_setup_done:")
@@ -455,7 +460,6 @@
        (emit "    mov qword ptr [rbx + 208], 0")   ; cumul_alloc_bytes = 0
        (emit "    mov qword ptr [rbx + 216], 0")   ; remset_overflow = 0
        (emit "    mov qword ptr [rbx + 232], 0")
-       (emit "    mov qword ptr [rbx + 240], 0")
        (emit "    mov qword ptr [rbx + 248], 0")))
     (emit "    call scheme_entry")
     (emit "    mov r15, rax")
@@ -574,7 +578,12 @@
               (emit "    .globl ulisp_alloc_slow_trampoline")
               (emit "    .weak ulisp_alloc_slow_trampoline")
               (emit "ulisp_alloc_slow_trampoline:")
-              (emit "    jmp ulisp_oom_panic"))))
+              (emit "    jmp ulisp_oom_panic")
+              (emit "    .section .text.ulisp_grow_nursery_for_large_alloc,\"ax\",@progbits")
+              (emit "    .globl ulisp_grow_nursery_for_large_alloc")
+              (emit "    .weak ulisp_grow_nursery_for_large_alloc")
+              (emit "ulisp_grow_nursery_for_large_alloc:")
+              (emit "    ret"))))
     ;; Emit GC routines for driver/standalone executables (slabs link to host GC in whole-module mode)
     (if (and (not (cng-jit-slab-mode?))
              (or (not (module-mode?)) (not (eq? gc-mode 'none))))
@@ -718,7 +727,7 @@
              "ulisp_gc_state" "ulisp_handler_chain" "ulisp_values_count" "ulisp_values_buf"
              "ulisp_safepoint_flag" "ulisp_peek_buf" "ulisp_has_peek"
              "ulisp_out_buf_len" "ulisp_out_buf" "ulisp_io_buf" "ulisp_stack_base"
-             "ulisp_heap_limit" "ulisp_alloc_slow_trampoline" "ulisp_gc_write_barrier"
+             "ulisp_heap_limit" "ulisp_alloc_slow_trampoline" "ulisp_grow_nursery_for_large_alloc" "ulisp_gc_write_barrier"
              "ulisp_gc_stress_mode" "ulisp_cng_globals_start" "ulisp_cng_globals_stop"
              "ulisp_fn_sys_initial_heap" "ulisp_initial_heap"))
           (let ((exports (reverse (car exports-box))))

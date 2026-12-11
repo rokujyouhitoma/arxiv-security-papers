@@ -712,8 +712,26 @@
       (set-car! *compiler-suppress-diagnostics* prev-sup)
       compile-out)))
 
-(define (%cng-compile-native-slab-with-fenv raw-expr env-alist fenv . opt-r7rs-env)
-  (let* ((r7rs-env (if (pair? opt-r7rs-env) (car opt-r7rs-env) #f))
+(define (%cng-host-gc-ready?)
+  (let ((ext-fn (car *cng-host-export-map*)))
+    (and (procedure? ext-fn)
+         (ext-fn "ulisp_alloc_slow_trampoline")
+         (ext-fn "ulisp_heap_limit")
+         (ext-fn "ulisp_gc_write_barrier")
+         (ext-fn "ulisp_grow_nursery_for_large_alloc")
+         #t)))
+
+(define (%cng-compile-native-slab-with-fenv raw-expr env-alist fenv . opt-rest)
+  (let* ((r7rs-env (if (pair? opt-rest) (car opt-rest) #f))
+         (gc-override (if (and (pair? opt-rest) (pair? (cdr opt-rest)))
+                          (cadr opt-rest)
+                          #f))
+         (host-gc? (and (pair? (car *cng-host-heap-hooks*)) (%cng-host-gc-ready?)))
+         (slab-gc-mode (cond
+                         ((eq? gc-override 'all) (if (%cng-host-gc-ready?) 'all 'none))
+                         ((eq? gc-override 'none) 'none)
+                         (host-gc? 'all)
+                         (else 'none)))
          (expr (%cng-normalize-literals raw-expr))
          (filtered-env (%cng-filter-env-alist expr env-alist))
          (wrapped (if (null? filtered-env)
@@ -726,7 +744,7 @@
                             '__cng_r)
                       wrapped))
          (suppress? (if (procedure? (car *cng-ssot-fallback-hook*)) #t (car *compiler-suppress-diagnostics*))))
-    (%cng-build-native-slab-from-forms (list flushed) 'none fenv suppress?)))
+    (%cng-build-native-slab-from-forms (list flushed) slab-gc-mode fenv suppress?)))
 
 (define (%cng-compile-native-slab expr env-alist)
   (%cng-compile-native-slab-with-fenv expr env-alist #f))
@@ -736,48 +754,74 @@
          (slab-ptr (list-ref payload 1))
          (entry-off (list-ref payload 3))
          (heap-limit-off (list-ref payload 5))
-         (final-r12-off (list-ref payload 6)))
-    (if (pair? hooks)
-        (let* ((get-heap-fn (car hooks))
-               (set-heap-fn (cadr hooks))
-               (get-limit-fn (caddr hooks))
-               (heap-cur (get-heap-fn))
-               (heap-end (get-limit-fn)))
-          (if (integer? heap-limit-off)
-              (%raw-store! (%ptr-add slab-ptr heap-limit-off) 0 heap-end))
-          (let ((val (%jit-call-raw1 (%ptr-add slab-ptr entry-off) heap-cur)))
-            (if (integer? final-r12-off)
-                (let* ((new-r12 (%raw-load slab-ptr final-r12-off))
-                       (new-addr (%to-fixnum new-r12))
-                       (rem (modulo new-addr 8))
-                       (aligned-r12 (if (= rem 0)
-                                        new-r12
-                                        (%ptr-add new-r12 (- 8 rem)))))
-                  (if (not (= new-addr 0))
-                      (set-heap-fn aligned-r12))))
-            val))
-        (let ((hs (%cng-session-ensure-heap! session)))
-          (if (not hs)
-              (make-case-a-error 'cng-heap-mmap-error
-                                 "Failed to allocate Compile-and-Go scratch heap"
-                                 #f)
-              (let ((heap-cur (list-ref hs 1))
-                    (heap-end (list-ref hs 2)))
-                (if (integer? heap-limit-off)
-                    (%raw-store! (%ptr-add slab-ptr heap-limit-off) 0 heap-end))
-                (let ((val (%jit-call-raw1 (%ptr-add slab-ptr entry-off) heap-cur)))
-                  (if (integer? final-r12-off)
-                      (let* ((new-r12 (%raw-load slab-ptr final-r12-off))
-                             (new-addr (%to-fixnum new-r12))
-                             (cur-addr (%to-fixnum heap-cur))
-                             (end-addr (%to-fixnum heap-end))
-                             (rem (modulo new-addr 8))
-                             (aligned-r12 (if (= rem 0)
-                                              new-r12
-                                              (%ptr-add new-r12 (- 8 rem)))))
-                        (if (and (>= new-addr cur-addr) (<= (+ new-addr 8) end-addr))
-                            (set-car! (cdr hs) aligned-r12))))
-                  val)))))))
+         (final-r12-off (list-ref payload 6))
+         (ext-fn (car *cng-host-export-map*))
+         (start-e (and (procedure? ext-fn) (ext-fn "ulisp_cng_globals_start")))
+         (stop-e (and (procedure? ext-fn) (ext-fn "ulisp_cng_globals_stop")))
+         (gstart-off (if (> (length payload) 7) (list-ref payload 7) #f))
+         (gstop-off (if (> (length payload) 8) (list-ref payload 8) #f))
+         (has-globals? (and start-e stop-e (integer? gstart-off) (integer? gstop-off)))
+         (start-slot (if has-globals? (%ptr-add 0 (cdr start-e)) #f))
+         (stop-slot (if has-globals? (%ptr-add 0 (cdr stop-e)) #f))
+         (prev-start (if has-globals? (%raw-load start-slot 0) 0))
+         (prev-stop (if has-globals? (%raw-load stop-slot 0) 0)))
+    (if has-globals?
+        (begin
+          (%raw-store! start-slot 0 (%ptr-add slab-ptr gstart-off))
+          (%raw-store! stop-slot 0 (%ptr-add slab-ptr gstop-off))))
+    (let ((res
+           (guard (ex (else
+                       (if has-globals?
+                           (begin
+                             (%raw-store! start-slot 0 prev-start)
+                             (%raw-store! stop-slot 0 prev-stop)))
+                       (raise ex)))
+             (if (pair? hooks)
+                 (let* ((get-heap-fn (car hooks))
+                        (set-heap-fn (cadr hooks))
+                        (get-limit-fn (caddr hooks))
+                        (heap-cur (get-heap-fn))
+                        (heap-end (get-limit-fn)))
+                   (if (integer? heap-limit-off)
+                       (%raw-store! (%ptr-add slab-ptr heap-limit-off) 0 heap-end))
+                   (let ((val (%jit-call-raw1 (%ptr-add slab-ptr entry-off) heap-cur)))
+                     (if (integer? final-r12-off)
+                         (let* ((new-r12 (%raw-load slab-ptr final-r12-off))
+                                (new-addr (%to-fixnum new-r12))
+                                (rem (bitwise-and new-addr 7))
+                                (aligned-r12 (if (= rem 0)
+                                                 new-r12
+                                                 (%ptr-add new-r12 (- 8 rem)))))
+                           (if (not (= new-addr 0))
+                               (set-heap-fn aligned-r12))))
+                     val))
+                 (let ((hs (%cng-session-ensure-heap! session)))
+                   (if (not hs)
+                       (make-case-a-error 'cng-heap-mmap-error
+                                          "Failed to allocate Compile-and-Go scratch heap"
+                                          #f)
+                       (let ((heap-cur (list-ref hs 1))
+                             (heap-end (list-ref hs 2)))
+                         (if (integer? heap-limit-off)
+                             (%raw-store! (%ptr-add slab-ptr heap-limit-off) 0 heap-end))
+                         (let ((val (%jit-call-raw1 (%ptr-add slab-ptr entry-off) heap-cur)))
+                           (if (integer? final-r12-off)
+                               (let* ((new-r12 (%raw-load slab-ptr final-r12-off))
+                                      (new-addr (%to-fixnum new-r12))
+                                      (cur-addr (%to-fixnum heap-cur))
+                                      (end-addr (%to-fixnum heap-end))
+                                      (rem (bitwise-and new-addr 7))
+                                      (aligned-r12 (if (= rem 0)
+                                                       new-r12
+                                                       (%ptr-add new-r12 (- 8 rem)))))
+                                 (if (and (>= new-addr cur-addr) (<= (+ new-addr 8) end-addr))
+                                     (set-car! (cdr hs) aligned-r12))))
+                           val))))))))
+      (if has-globals?
+          (begin
+            (%raw-store! start-slot 0 prev-start)
+            (%raw-store! stop-slot 0 prev-stop)))
+      res)))
 
 (define (%cng-compile-expr-in-memory-with-fenv expr env-alist pc fenv)
   (let* ((wrapped (if (null? env-alist)
@@ -1062,31 +1106,7 @@
             compiled)))))
 
 (define (cng-exec-whole-module-slab! session payload)
-  (let* ((ext-fn (car *cng-host-export-map*))
-         (start-e (and ext-fn (ext-fn "ulisp_cng_globals_start")))
-         (stop-e (and ext-fn (ext-fn "ulisp_cng_globals_stop")))
-         (gstart-off (if (> (length payload) 7) (list-ref payload 7) #f))
-         (gstop-off (if (> (length payload) 8) (list-ref payload 8) #f))
-         (has-globals? (and start-e stop-e (integer? gstart-off) (integer? gstop-off)))
-         (start-slot (if has-globals? (%ptr-add 0 (cdr start-e)) #f))
-         (stop-slot (if has-globals? (%ptr-add 0 (cdr stop-e)) #f))
-         (slab-ptr (list-ref payload 1)))
-    (if has-globals?
-        (begin
-          (%raw-store! start-slot 0 (%ptr-add slab-ptr gstart-off))
-          (%raw-store! stop-slot 0 (%ptr-add slab-ptr gstop-off))))
-    (let ((res (guard (ex (else
-                           (if has-globals?
-                               (begin
-                                 (%raw-store! start-slot 0 0)
-                                 (%raw-store! stop-slot 0 0)))
-                           (raise ex)))
-                 (%cng-exec-native-slab! session payload))))
-      (if has-globals?
-          (begin
-            (%raw-store! start-slot 0 0)
-            (%raw-store! stop-slot 0 0)))
-      res)))
+  (%cng-exec-native-slab! session payload))
 
 ;;; -----------------------------------------------------------------------
 ;;; 5. Tiered JIT Promotion Bridge: Bytecode VM -> Native W^X Slab (#1031)
@@ -1291,6 +1311,9 @@
                                   (if (null? load-binds)
                                       core-plus-gvars
                                       (list 'let load-binds core-plus-gvars)))
+                                 (hooks (car *cng-host-heap-hooks*))
+                                 (use-hooks? (pair? hooks))
+                                 (tier1-host-gc? (and any-allocs? (not use-hooks?) (%cng-host-gc-ready?)))
                                  (compiled
                                   (let ((prev-fast (car *cng-tier1-fast-compile*)))
                                     (set-car! *cng-tier1-fast-compile* #t)
@@ -1300,7 +1323,9 @@
                                       (let ((res (%cng-compile-native-slab-with-fenv
                                                   wrapped-expr
                                                   '()
-                                                  (%cng-session-fenv session))))
+                                                  (%cng-session-fenv session)
+                                                  #f
+                                                  (if tier1-host-gc? 'all 'none))))
                                         (set-car! *cng-tier1-fast-compile* prev-fast)
                                         res)))))
                             (if (or (not (pair? compiled))
@@ -1311,20 +1336,19 @@
                                        (entry-off (list-ref compiled 3))
                                        (heap-limit-off (list-ref compiled 5))
                                        (final-r12-off (list-ref compiled 6))
-                                       (entry-ptr (%ptr-add slab-ptr entry-off))
-                                       (hooks (car *cng-host-heap-hooks*))
-                                       (use-hooks? (pair? hooks)))
+                                       (entry-ptr (%ptr-add slab-ptr entry-off)))
                                   (if (and any-allocs?
                                            (not use-hooks?)
-                                           (not (and (integer? heap-limit-off)
-                                                     (integer? final-r12-off))))
+                                           (or (not (integer? final-r12-off))
+                                               (and (not tier1-host-gc?)
+                                                    (not (integer? heap-limit-off)))))
                                       'tier1-disabled
                                       (let* ((hs (if (or use-hooks? any-allocs?)
                                                      #f
                                                      (%cng-session-ensure-heap! session)))
                                              (heap-cur (if hs (list-ref hs 1) 0))
                                              (heap-end (if hs (list-ref hs 2) 0))
-                                             (hlim-ptr (if any-allocs? (%get-heap-limit-ptr) 0))
+                                             (hlim-ptr (if (and any-allocs? (not tier1-host-gc?)) (%get-heap-limit-ptr) 0))
                                              (slab-hlim-ptr (if (integer? heap-limit-off) (%ptr-add slab-ptr heap-limit-off) 0))
                                              (slab-r12-ptr (if (integer? final-r12-off) (%ptr-add slab-ptr final-r12-off) 0)))
                                         (if (and (not use-hooks?) (not any-allocs?) (integer? heap-limit-off) hs)
@@ -1347,6 +1371,8 @@
                                                      (%raw-store! arg-buf-ptr (* i 8) (vector-ref stack (+ arg-base i)))
                                                      (copy (+ i 1)))))
                                              (%cng-exec-native-slab! session compiled)))
+                                          (tier1-host-gc?
+                                           (vector entry-ptr 0 arg-buf-ptr 'host-gc slab-r12-ptr))
                                           (any-allocs?
                                            (vector entry-ptr hlim-ptr arg-buf-ptr slab-hlim-ptr slab-r12-ptr))
                                           (else

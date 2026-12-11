@@ -69,14 +69,17 @@
           (copy (+ i 1))))))
 
 (define (%vm-tier1-call-alloc-vec t1-vec stack arg-base argc)
-  (let* ((hcur (%get-heap-ptr))
-         (hend (%raw-load (vector-ref t1-vec 1) 0))
+  (let* ((slab-hlim (vector-ref t1-vec 3))
+         (host-gc? (eq? slab-hlim 'host-gc))
+         (hcur (%get-heap-ptr))
+         (hend (if host-gc? #f (%raw-load (vector-ref t1-vec 1) 0)))
          (hcur-addr (%to-fixnum hcur))
-         (hend-addr (%to-fixnum hend)))
-    (if (< (- hend-addr hcur-addr) 524288)
+         (hend-addr (if host-gc? 0 (%to-fixnum hend))))
+    (if (and (not host-gc?) (< (- hend-addr hcur-addr) 524288))
         *vm-tier1-fallback-sentinel*
         (begin
-          (%raw-store! (vector-ref t1-vec 3) 0 hend)
+          (if (not host-gc?)
+              (%raw-store! slab-hlim 0 hend))
           (let ((arg-buf (vector-ref t1-vec 2)))
             (cond
               ((= argc 0) #f)
@@ -93,9 +96,13 @@
           (let* ((res (%jit-call-raw1 (vector-ref t1-vec 0) hcur))
                  (nr12 (%raw-load (vector-ref t1-vec 4) 0))
                  (nr12-addr (%to-fixnum nr12)))
-            (if (and (>= nr12-addr hcur-addr) (<= nr12-addr hend-addr))
-                (let ((rem (bitwise-and nr12-addr 7)))
-                  (%set-heap-ptr! (if (= rem 0) nr12 (%ptr-add nr12 (- 8 rem))))))
+            (if host-gc?
+                (if (not (= nr12-addr 0))
+                    (let ((rem (bitwise-and nr12-addr 7)))
+                      (%set-heap-ptr! (if (= rem 0) nr12 (%ptr-add nr12 (- 8 rem))))))
+                (if (and (>= nr12-addr hcur-addr) (<= nr12-addr hend-addr))
+                    (let ((rem (bitwise-and nr12-addr 7)))
+                      (%set-heap-ptr! (if (= rem 0) nr12 (%ptr-add nr12 (- 8 rem)))))))
             res)))))
 
 (define (%vm-tier1-call-vec t1-vec stack arg-base argc)
